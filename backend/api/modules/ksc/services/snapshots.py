@@ -27,6 +27,7 @@ from api.modules.ksc.findings_adapter import ADAPTER as FINDINGS_ADAPTER
 from api.modules.ksc.models import KscChange, KscFinding, KscHost, KscServer, KscSnapshot
 from api.modules.ksc.services.coverage import ad_computers_for
 from api.modules.ksc.services.policy_store import store_policies
+from api.platform.snapshot_history import refresh_history
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +84,9 @@ def _policy_stats(idx: ExportIndex) -> dict[str, int]:
 
 
 def _store(db: Session, snapshot: KscSnapshot, idx: ExportIndex, findings: list[Finding], cfg: KscConfig, handle: JobHandle | None = None) -> None:
+    from api.modules.vm.services.software import inventory_lock
+
+    inventory_lock(db)
     db.execute(delete(KscFinding).where(KscFinding.snapshot_id == snapshot.id))
     db.execute(delete(KscHost).where(KscHost.snapshot_id == snapshot.id))
     cov = idx.coverage
@@ -122,6 +126,7 @@ def _store(db: Session, snapshot: KscSnapshot, idx: ExportIndex, findings: list[
     snapshot.findings = len(findings)
     snapshot.stats_json = json.dumps({"checks": checks, "coverage": _coverage_stats(idx, cfg), "policies": _policy_stats(idx)}, ensure_ascii=False)
     snapshot.analyzer_version = ANALYZER_VERSION
+    refresh_history(db, KscSnapshot, KscSnapshot.server_id, snapshot.server_id, snapshot.collected_at)
 
 
 def import_export(
@@ -234,8 +239,9 @@ def delete_snapshot(db: Session, snapshot: KscSnapshot, data_dir: Path) -> None:
 
     inventory_lock(db)
     following = next_snapshot(db, snapshot)
+    changed_at = snapshot.collected_at
     db.delete(snapshot)
-    db.flush()
+    refresh_history(db, KscSnapshot, KscSnapshot.server_id, scope_id, changed_at)
     promoted = latest_snapshot(db, scope_id)
     if promoted is not None:
         rebuild_ksc(db, snapshot_id=promoted.id)

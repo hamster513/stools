@@ -30,6 +30,7 @@ from api.modules.ad.core.summary import build_summary
 from api.modules.ad.findings_adapter import ADAPTER as FINDINGS_ADAPTER
 from api.modules.ad.models import AdDomain, AdFinding, AdSnapshot
 from api.modules.ad.services.ca_data import effective_ca_data
+from api.platform.snapshot_history import refresh_history
 
 log = logging.getLogger(__name__)
 #: Сколько последних снапшотов домена показывает график оценки.
@@ -58,9 +59,14 @@ def _domain_for(db: Session, export: AdExport) -> AdDomain:
     return domain
 
 
+def _lock_history(db: Session, domain_id: int) -> None:
+    db.execute(select(func.pg_advisory_xact_lock(20261129, domain_id)))
+
+
 def _store_findings(
     db: Session, snapshot: AdSnapshot, findings: list[Finding], gaps: dict[str, str], summary: dict[str, Any], handle: JobHandle | None = None,
 ) -> None:
+    _lock_history(db, snapshot.domain_id)
     db.execute(delete(AdFinding).where(AdFinding.snapshot_id == snapshot.id))
     rows = (
         {
@@ -91,6 +97,7 @@ def _store_findings(
     # «Сырая» оценка для графика: статусы находок меняются позже и задним числом её не трогают.
     raw = domain_score((f.check, f.severity) for f in findings if not f.allowlisted)
     snapshot.score_json = json.dumps(raw, ensure_ascii=False)
+    refresh_history(db, AdSnapshot, AdSnapshot.domain_id, snapshot.domain_id, snapshot.collected_at)
 
 
 def analyze(export: AdExport, cfg: AdConfig, ca: CaData | None = None) -> tuple[ExportIndex, list[Finding]]:
@@ -186,7 +193,10 @@ def reanalyze(db: Session, handle: JobHandle | None, snapshot: AdSnapshot, cfg: 
 
 def delete_snapshot(db: Session, snapshot: AdSnapshot, data_dir: Path) -> None:
     path, scope_id = snapshot_path(data_dir, snapshot.id), snapshot.domain_id
+    _lock_history(db, scope_id)
+    changed_at = snapshot.collected_at
     db.delete(snapshot)
+    refresh_history(db, AdSnapshot, AdSnapshot.domain_id, scope_id, changed_at)
     db.commit()
     if path.exists():
         path.unlink()

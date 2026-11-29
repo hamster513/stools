@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from api.modules.ksc.core.software import normalize_inventory
@@ -35,4 +35,6 @@ def store_inventory(db: Session, snapshot, idx) -> None:
                 installed_on=dt.date.fromisoformat(row["installed_on"]) if row["installed_on"] else None,
                 install_dir=row["install_dir"], raw_json=json.dumps(row["raw"], ensure_ascii=False, default=str)))
     db.flush()
+    db.execute(text("SELECT stools_refresh_software_catalog(:id)"), {"id": snapshot.id})
+    db.expire(snapshot, ["catalog_inventory_count"])
     rebuild_ksc(db, snapshot_id=snapshot.id)

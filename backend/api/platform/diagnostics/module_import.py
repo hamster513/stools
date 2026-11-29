@@ -197,8 +197,8 @@ def _identity(row, table):
     # evidence and stable snapshot/parent fields remain part of the fingerprint,
     # including creation timestamps to detect reuse of a deleted record's ID.
     derived = {
-        "ad_snapshot": {"findings", "stats_json", "analyzer_version", "unchecked_json", "ca_data_id", "summary_json", "score_json"},
-        "ksc_snapshot": {"hosts", "findings", "stats_json", "analyzer_version", "policy_store_version"},
+        "ad_snapshot": {"findings", "stats_json", "analyzer_version", "unchecked_json", "ca_data_id", "summary_json", "score_json", "history_counts"},
+        "ksc_snapshot": {"hosts", "findings", "stats_json", "analyzer_version", "policy_store_version", "history_counts", "catalog_inventory_count"},
     }.get(table.name, set())
     return _hash({key: value for key, value in row.items() if key not in derived})
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from api.db.models import Base, _utcnow
@@ -56,6 +57,8 @@ class KscSnapshot(Base):
     sha256: Mapped[str] = mapped_column(String(64), default="")
     hosts: Mapped[int] = mapped_column(Integer, default=0)
     findings: Mapped[int] = mapped_column(Integer, default=0)
+    history_counts: Mapped[dict | None] = mapped_column(JSONB)
+    catalog_inventory_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     #: {"checks": {code: {severity: n}}, "coverage": {...}}
     stats_json: Mapped[str] = mapped_column(Text, default="{}")
     analyzer_version: Mapped[str] = mapped_column(String(16), default="")

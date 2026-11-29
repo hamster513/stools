@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import Date, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import Date, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from api.db.models import Base
@@ -19,6 +20,21 @@ class KscSoftwareInventory(Base):
     os: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20))
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class KscSoftwareCatalogVersion(Base):
+    """One product version per snapshot. Resolve its hosts against current Assets links."""
+    __tablename__ = "ksc_software_catalog_version"
+    __table_args__ = (Index("ix_ksc_catalog_snapshot_product", "snapshot_id", "product_key", "vendor_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    snapshot_id: Mapped[int] = mapped_column(ForeignKey("ksc_snapshot.id", ondelete="CASCADE"))
+    vendor_key: Mapped[str] = mapped_column(Text)
+    product_key: Mapped[str] = mapped_column(Text)
+    version: Mapped[str] = mapped_column(Text)
+    publisher: Mapped[str] = mapped_column(Text)
+    search_terms: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    host_ids: Mapped[list[int]] = mapped_column(ARRAY(Integer))
 
 
 class KscSoftware(Base):

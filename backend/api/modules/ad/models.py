@@ -69,6 +69,7 @@ class AdSnapshot(Base):
     sha256: Mapped[str] = mapped_column(String(64), default="")
     objects: Mapped[int] = mapped_column(Integer, default=0)
     findings: Mapped[int] = mapped_column(Integer, default=0)
+    history_counts: Mapped[dict | None] = mapped_column(JSONB)
     #: {check: {severity: n}} — для обзора и списка снапшотов.
     stats_json: Mapped[str] = mapped_column(Text, default="{}")
     analyzer_version: Mapped[str] = mapped_column(String(16), default="")

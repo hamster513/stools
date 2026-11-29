@@ -69,6 +69,26 @@ def test_catalog_groups_versions_and_deduplicates_canonical_hosts(db_session,cli
     assert client_as({'ksc':'read'}).get('/api/assets/software/products').status_code==403
 
 
+def test_catalog_counts_follow_live_asset_links_without_reimport(db_session, client_as):
+    db = db_session
+    first, second, _, other_server, _ = fixture(db)
+    client = client_as({"assets": "read"})
+    def host_count():
+        rows = client.get("/api/assets/software/products", params={"q": "Widget"}).json()["items"]
+        return next(row["host_count"] for row in rows if row["vendor_key"] == "example")
+
+    link = db.scalars(select(AssetObservation).where(
+        AssetObservation.source == "ksc", AssetObservation.source_key == f"{other_server.id}:one")).one()
+    assert host_count() == 3
+    link.gone_at = dt.datetime.now(dt.UTC)
+    db.commit()
+    assert host_count() == 4
+    link.gone_at = None
+    link.asset_id = second.id
+    db.commit()
+    assert host_count() == 3
+
+
 def test_assets_assessment_checks_source_ownership_and_uses_latest(db_session,client_as):
     a,b,s1,s2,snap=fixture(db_session)
     client=client_as({'assets':'read'})

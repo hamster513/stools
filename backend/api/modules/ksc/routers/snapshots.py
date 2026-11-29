@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from api.collector_routes import (
     comparison_summary,
@@ -73,8 +73,16 @@ class SnapshotView(BaseModel):
 
 
 def _snapshot_view(db: Session, s: KscSnapshot) -> SnapshotView:
-    cmp_ = compare(db, s)
-    counts = severity_counts(db, s.id)
+    history = s.history_counts
+    if history is None:
+        # A snapshot created outside normal ingestion can lack a prepared comparison.
+        comparison = compare(db, s)
+        history = {
+            "previous_id": comparison.previous_id,
+            "new": comparison.new if comparison.previous_id else None,
+            "fixed": len(comparison.fixed) if comparison.previous_id else None,
+            "by_severity": severity_counts(db, s.id),
+        }
     return SnapshotView(
         id=s.id,
         server_id=s.server_id,
@@ -85,10 +93,10 @@ def _snapshot_view(db: Session, s: KscSnapshot) -> SnapshotView:
         filename=s.filename,
         hosts=s.hosts,
         findings=s.findings,
-        by_severity={sev: counts.get(sev, 0) for sev in SEVERITIES},
-        new=cmp_.new if cmp_.previous_id else None,
-        fixed=len(cmp_.fixed) if cmp_.previous_id else None,
-        previous_id=cmp_.previous_id,
+        by_severity={sev: history["by_severity"].get(sev, 0) for sev in SEVERITIES},
+        new=history["new"],
+        fixed=history["fixed"],
+        previous_id=history["previous_id"],
     )
 
 
@@ -133,7 +141,11 @@ def server_overview(server_id: int, db: Session = Depends(get_db), _user: AppUse
 
 @router.get("/snapshots", response_model=list[SnapshotView])
 def list_snapshots(server_id: int | None = None, db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user)) -> list[SnapshotView]:
-    stmt = select(KscSnapshot).order_by(KscSnapshot.collected_at.desc(), KscSnapshot.id.desc())
+    stmt = select(KscSnapshot).options(load_only(
+        KscSnapshot.id, KscSnapshot.server_id, KscSnapshot.collected_at, KscSnapshot.imported_at,
+        KscSnapshot.source, KscSnapshot.collector, KscSnapshot.filename, KscSnapshot.hosts,
+        KscSnapshot.findings, KscSnapshot.history_counts,
+    )).order_by(KscSnapshot.collected_at.desc(), KscSnapshot.id.desc())
     if server_id is not None:
         stmt = stmt.where(KscSnapshot.server_id == server_id)
     return [_snapshot_view(db, s) for s in db.execute(stmt).scalars()]

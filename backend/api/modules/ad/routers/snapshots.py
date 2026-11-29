@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy import Row, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from api.collector_routes import (
     comparison_summary,
@@ -88,8 +88,16 @@ class SnapshotView(BaseModel):
 
 
 def _snapshot_view(db: Session, s: AdSnapshot) -> SnapshotView:
-    cmp_ = compare(db, s)
-    counts = severity_counts(db, s.id)
+    history = s.history_counts
+    if history is None:
+        # A snapshot created outside normal ingestion can lack a prepared comparison.
+        comparison = compare(db, s)
+        history = {
+            "previous_id": comparison.previous_id,
+            "new": comparison.new if comparison.previous_id else None,
+            "fixed": len(comparison.fixed) if comparison.previous_id else None,
+            "by_severity": severity_counts(db, s.id),
+        }
     return SnapshotView(
         id=s.id,
         domain_id=s.domain_id,
@@ -100,10 +108,10 @@ def _snapshot_view(db: Session, s: AdSnapshot) -> SnapshotView:
         filename=s.filename,
         objects=s.objects,
         findings=s.findings,
-        by_severity={sev: counts.get(sev, 0) for sev in SEVERITIES},
-        new=cmp_.new if cmp_.previous_id else None,
-        fixed=len(cmp_.fixed) if cmp_.previous_id else None,
-        previous_id=cmp_.previous_id,
+        by_severity={sev: history["by_severity"].get(sev, 0) for sev in SEVERITIES},
+        new=history["new"],
+        fixed=history["fixed"],
+        previous_id=history["previous_id"],
     )
 
 
@@ -184,7 +192,11 @@ def _live_score(db: Session, domain_id: int, found: Sequence[Row[tuple[str, str,
 
 @router.get("/snapshots", response_model=list[SnapshotView])
 def list_snapshots(domain_id: int | None = None, db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user)) -> list[SnapshotView]:
-    stmt = select(AdSnapshot).order_by(AdSnapshot.collected_at.desc(), AdSnapshot.id.desc())
+    stmt = select(AdSnapshot).options(load_only(
+        AdSnapshot.id, AdSnapshot.domain_id, AdSnapshot.collected_at, AdSnapshot.imported_at,
+        AdSnapshot.source, AdSnapshot.collector, AdSnapshot.filename, AdSnapshot.objects,
+        AdSnapshot.findings, AdSnapshot.history_counts,
+    )).order_by(AdSnapshot.collected_at.desc(), AdSnapshot.id.desc())
     if domain_id is not None:
         stmt = stmt.where(AdSnapshot.domain_id == domain_id)
     return [_snapshot_view(db, s) for s in db.execute(stmt).scalars()]

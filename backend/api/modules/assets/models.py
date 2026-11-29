@@ -104,6 +104,7 @@ class Network(Base):
 
 class Asset(Base):
     __tablename__ = "asset"
+    __table_args__ = (Index("ix_asset_preserved_ips", "preserved_ips", postgresql_using="gin"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), default="")
@@ -112,6 +113,8 @@ class Asset(Base):
     fqdn: Mapped[str] = mapped_column(String(255), default="", index=True)
     domain: Mapped[str] = mapped_column(String(255), default="")
     ip: Mapped[str] = mapped_column(String(64), default="", index=True)
+    #: Адреса, подтверждённые аналитиком при объединении; импорт их не перезаписывает.
+    preserved_ips: Mapped[list[str]] = mapped_column(JSONType, default=list, server_default="[]")
     os: Mapped[str] = mapped_column(String(255), default="")
     network_id: Mapped[int | None] = mapped_column(
         ForeignKey("network.id", ondelete="SET NULL"), nullable=True, index=True,
