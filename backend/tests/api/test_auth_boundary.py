@@ -135,6 +135,7 @@ BUCKET: dict[tuple[str, str], str] = {
     ("POST", "/api/radar/nettrace/test"): "admin",
     ("POST", "/api/radar/nettrace/sync"): "write",
     ("POST", "/api/radar/nettrace/evaluations"): "write",
+    ("POST", "/api/radar/nettrace/publications/{device_id}/{index}/internet"): "write",
     ("POST", "/api/vm/refs/batches"): "admin",
     ("POST", "/api/radar/nginx/preview"): "write",
     ("POST", "/api/radar/nginx/import"): "write",
@@ -157,6 +158,9 @@ BUCKET: dict[tuple[str, str], str] = {
     ("DELETE", "/api/assets/assets/{asset_id}"): "write",
     ("PATCH", "/api/assets/assets/{asset_id}"): "write",
     ("POST", "/api/assets/assets/{asset_id}/merge"): "write",
+    ("POST", "/api/assets/host-links"): "write",
+    ("PUT", "/api/assets/host-links/{group_id}"): "write",
+    ("DELETE", "/api/assets/host-links/{group_id}"): "write",
     ("POST", "/api/assets/assets/{asset_id}/pin"): "write",
     ("POST", "/api/assets/assets/{asset_id}/sbom/scan"): "write",
     ("POST", "/api/assets/dns"): "admin",
@@ -370,8 +374,13 @@ def test_module_level_matrix(monkeypatch: pytest.MonkeyPatch, client_as: Any, ar
     mismatches = []
     for route, route_path, method in routes:
         expect_403 = rank(level) < rank(_expected(method, route_path))
-        if route_path in ("/api/assets/assets/{asset_id}/sbom/scan", "/api/assets/assets/{asset_id}/sbom/comparison"):
-            expect_403 = True  # Эта роль имеет права лишь в Assets, для находок нужен также VM read.
+        if route_path in (
+            "/api/assets/assets/{asset_id}/sbom/scan",
+            "/api/assets/assets/{asset_id}/sbom/comparison",
+            "/api/assets/assets/{asset_id}/sbom/components/{ref}/nvd",
+            "/api/assets/assets/{asset_id}/nat",
+        ):
+            expect_403 = True  # Роль только в Assets. Для SBOM нужен VM read, для NAT — Radar read.
         got = client.request(method, _sample(route, route_path)).status_code
         if (got == 403) != expect_403:
             mismatches.append((method, route_path, "403" if expect_403 else "не 403", got))
