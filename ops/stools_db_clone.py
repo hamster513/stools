@@ -133,6 +133,50 @@ def _fernet(secret):
     return Fernet(base64.urlsafe_b64encode(key))
 
 
+def _decrypt_original(value, source_secret):
+    if not value.startswith("enc:v1:"):
+        raise MaskError("Неизвестный формат зашифрованной исходной конфигурации. Поддерживается enc:v1.")
+    if not source_secret:
+        raise MaskError(
+            "Укажите исходный STOOLS_SESSION_SECRET через --source-secret-env. "
+            "Аргумент принимает имя переменной окружения с ключом исходного API."
+        )
+    try:
+        token = value[len("enc:v1:") :].encode("ascii")
+        return _fernet(source_secret).decrypt(token).decode("utf-8")
+    except MaskError:
+        raise
+    except Exception:  # Crypto and decoding errors can include input in their messages.
+        raise MaskError(
+            "Не удалось расшифровать исходную конфигурацию. Проверьте ключ исходного API "
+            "на момент шифрования и целостность записи."
+        ) from None
+
+
+def check_originals_key(pg, tables, source_secret):
+    for table in tables:
+        if not any(
+            c["name"] == "original_encrypted" and c["category"] == "S" and not c["generated"]
+            for c in table["columns"]
+        ):
+            continue
+        full = qualified(table)
+        field = full + '."original_encrypted"'
+        pg.phase(f"Проверка исходного ключа для {field}")
+        # Without a key, the format marker suffices to diagnose the failure.
+        sample = "original_encrypted" if source_secret else "left(original_encrypted, 7)"
+        value = pg.sql(
+            f"SELECT {sample} FROM {full} WHERE starts_with(original_encrypted::text, 'enc:') LIMIT 1",
+            SOURCE,
+        )
+        if value:
+            try:
+                _decrypt_original(value, source_secret)
+            except MaskError as error:
+                error.context.append(f"Предварительная проверка {field}.")
+                raise
+
+
 class Values:
     def __init__(self, rules, source_secret=None):
         self.rules = rules
@@ -153,22 +197,7 @@ class Values:
                 hashlib.sha256(cleaned.encode("utf-8")).hexdigest(),
             )
             return cleaned
-        if not value.startswith("enc:v1:") or not self.source_secret:
-            raise MaskError(
-                "Для сохранения зашифрованных исходных конфигураций задайте исходный STOOLS_SESSION_SECRET через --source-secret-env; ключ не передаётся в аргументах и не выводится."
-            )
-        try:
-            plain = (
-                _fernet(self.source_secret)
-                .decrypt(value[len("enc:v1:") :].encode("ascii"))
-                .decode("utf-8")
-            )
-        except MaskError:
-            raise
-        except Exception:  # noqa: BLE001 — optional crypto backends may include input in exceptions
-            raise MaskError(
-                "Не удалось расшифровать исходную конфигурацию; проверьте ключ и версию. Оригинал не будет пропущен в результат."
-            ) from None
+        plain = _decrypt_original(value, self.source_secret)
         cleaned = self.rules.walk(plain)
         self.reencrypted += 1
         result = "enc:v1:" + _fernet(self.target_secret).encrypt(
@@ -281,7 +310,7 @@ class Values:
                 raise
             return self.originals[row["original_encrypted"]][1]
         if name == "original_encrypted":
-            return self.encrypted_original(value)
+            return self.encrypted_original(value) if value else value
         if SECRET.fullmatch(name):
             self.credentials_reset += bool(value)
             return None if table == "app_user" and name == "password_hash" else ""
@@ -294,7 +323,12 @@ class Values:
         if column["category"] == "A":
             return self.rules.array(value, column["element"])
         if kind in ("json", "jsonb") or name.endswith("_json"):
-            return self.rules.json(value, secrets=True) if value.strip() else value
+            if not value.strip():
+                return value
+            return self.rules.json(
+                value, secrets=True,
+                ksc_software=(schema, table, name) == ("public", "ksc_software", "raw_json"),
+            )
         if kind == "xml":
             return self.rules.xml(value, secrets=True)
         if column["category"] == "S" or kind in (
@@ -335,13 +369,20 @@ def copy_text(value):
     )
 
 
-def copy_table(pg, table, values):
+def copy_table(pg, table, values, *, omit_nginx_source=False):
     columns = [c for c in table["columns"] if not c["generated"]]
     if not columns:
         raise MaskError("Таблица без записываемых столбцов пока не поддерживается.")
     expressions = []
+    null_flags = []
     for c in columns:
         name = identifier(c["name"])
+        if omit_nginx_source and c["name"] in ("original_encrypted", "sha256"):
+            # Both columns are NOT NULL. Keep the source and fingerprint out of the COPY stream.
+            expressions.append("''::text")
+            null_flags.append("0")
+            continue
+        null_flags.append("(" + name + " IS NULL)::int")
         expressions.append(
             "CASE WHEN "
             + name
@@ -353,11 +394,7 @@ def copy_table(pg, table, values):
             if c["category"] == "A"
             else name
         )
-    nulls = (
-        "array_to_string(ARRAY["
-        + ",".join("(" + identifier(c["name"]) + " IS NULL)::int" for c in columns)
-        + "],'')"
-    )
+    nulls = "array_to_string(ARRAY[" + ",".join(null_flags) + "],'')"
     read = (
         "COPY (SELECT "
         + ",".join(expressions + [nulls])
@@ -559,9 +596,13 @@ def schema_section(pg, section, work, rules):
         raise BackupError(f"{error}\n{context}", sql_line=error.sql_line) from None
 
 
-def clone(pg, rules, work, source_secret=None):
+def clone(pg, rules, work, source_secret=None, *, skip_nginx_originals=False):
     pg.phase("Подготовка обезличенной базы")
     tables = catalog(pg, SOURCE)
+    omitted_table = '"public"."radar_snapshot"' if skip_nginx_originals else None
+    if skip_nginx_originals:
+        pg.phase("Снимки nginx переносятся без исходных конфигураций и их SHA-256.")
+    check_originals_key(pg, (t for t in tables if qualified(t) != omitted_table), source_secret)
     before = counts(pg, SOURCE, tables)
     sequences = sequence_values(pg, SOURCE)
     pg.phase("Создание базы назначения", announce=False)
@@ -572,7 +613,10 @@ def clone(pg, rules, work, source_secret=None):
         name = qualified(table)
         pg.phase(f"Обезличивание: таблица {number}/{len(tables)} {name}")
         try:
-            copied = copy_table(pg, table, values) if before[name] else 0
+            copied = (
+                copy_table(pg, table, values, omit_nginx_source=(name == omitted_table))
+                if before[name] else 0
+            )
             if copied != before[name]:
                 raise MaskError("Количество перенесённых строк не совпало с исходным.")
             pg.note(f"Скопировано строк из {name}: {copied}")

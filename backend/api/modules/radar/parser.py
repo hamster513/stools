@@ -18,9 +18,16 @@ MAX_NODES = 20000
 MAX_DEPTH = 48
 MAX_OUTPUT_ITEMS = 30000
 MAX_OUTPUT_CHARS = 8 * 1024 * 1024
-SAFE = frozenset(['listen', 'server_name', 'location', 'upstream', 'server', 'proxy_pass', 'fastcgi_pass', 'grpc_pass', 'uwsgi_pass', 'scgi_pass', 'root', 'alias', 'return', 'rewrite', 'allow', 'deny', 'satisfy', 'auth_basic', 'auth_basic_user_file', 'auth_request', 'internal', 'ssl_certificate', 'ssl_certificate_key', 'ssl_protocols', 'ssl_ciphers', 'ssl_verify_client', 'ssl_client_certificate', 'proxy_ssl_verify', 'proxy_ssl_server_name', 'proxy_ssl_name', 'proxy_read_timeout', 'proxy_connect_timeout', 'proxy_send_timeout', 'client_max_body_size', 'proxy_http_version', 'proxy_set_header', 'add_header', 'error_page', 'try_files', 'index', 'resolver', 'real_ip_header', 'set_real_ip_from', 'real_ip_recursive', 'limit_req', 'limit_conn', 'limit_req_zone', 'limit_conn_zone', 'proxy_bind', 'proxy_method', 'proxy_pass_request_headers', 'proxy_pass_request_body', 'proxy_intercept_errors', 'proxy_redirect', 'proxy_next_upstream', 'ip_hash', 'least_conn', 'hash', 'keepalive', 'include'])
+PARSER_VERSION = 3
+WALLARM_MODULE = 'ngx_http_wnode_module.so'
+WALLARM_VALUES = {'wallarm_mode': {'off', 'monitoring', 'safe_blocking', 'block'},
+                  'wallarm_mode_allow_override': {'off', 'strict', 'on'}}
+SAFE = frozenset(['listen', 'server_name', 'location', 'upstream', 'server', 'proxy_pass', 'fastcgi_pass', 'grpc_pass', 'uwsgi_pass', 'scgi_pass', 'root', 'alias', 'return', 'rewrite', 'allow', 'deny', 'satisfy', 'auth_basic', 'auth_basic_user_file', 'auth_request', 'internal', 'ssl_certificate', 'ssl_certificate_key', 'ssl_protocols', 'ssl_ciphers', 'ssl_verify_client', 'ssl_client_certificate', 'proxy_ssl_verify', 'proxy_ssl_server_name', 'proxy_ssl_name', 'proxy_read_timeout', 'proxy_connect_timeout', 'proxy_send_timeout', 'client_max_body_size', 'proxy_http_version', 'proxy_set_header', 'add_header', 'error_page', 'try_files', 'index', 'resolver', 'real_ip_header', 'set_real_ip_from', 'real_ip_recursive', 'limit_req', 'limit_conn', 'limit_req_zone', 'limit_conn_zone', 'proxy_bind', 'proxy_method', 'proxy_pass_request_headers', 'proxy_pass_request_body', 'proxy_intercept_errors', 'proxy_redirect', 'proxy_next_upstream', 'ip_hash', 'least_conn', 'hash', 'keepalive', 'include']) | WALLARM_VALUES.keys()
 # Header values, freeform auth realms, maps, set and embedded code can contain credentials.
-HIDDEN = {'proxy_set_header', 'add_header', 'auth_basic', 'ssl_certificate_key'}
+# Retain names for the inventory, keeping free-form arguments (paths, cache keys) private.
+STATUS_HANDLERS = {'stub_status', 'wallarm_status'}
+SAFE |= STATUS_HANDLERS | {'access_log', 'proxy_cache_bypass', 'disable_acl'}
+HIDDEN = STATUS_HANDLERS | {'access_log', 'proxy_cache_bypass', 'disable_acl', 'proxy_set_header', 'add_header', 'auth_basic', 'ssl_certificate_key'}
 PASS = {'proxy_pass', 'fastcgi_pass', 'grpc_pass', 'uwsgi_pass', 'scgi_pass'}
 GROUPS = ({'allow', 'deny'}, {'proxy_set_header'}, {'add_header'}, {'root', 'alias'})
 
@@ -36,6 +43,8 @@ class Node:
     file: str
     line: int
     children: list[Node] | None = None
+    scope: str = ''
+    location: str = ''
 
 
 @dataclass
@@ -155,9 +164,20 @@ def _clean_url(value: str) -> str:
     return prefix + authority.rsplit('@', 1)[-1] + slash + path
 
 
+def _loads_wallarm(n: Node) -> bool:
+    return (n.name == 'load_module' and n.children is None and len(n.args) == 1
+            and '$' not in n.args[0] and posixpath.basename(n.args[0]) == WALLARM_MODULE)
+
+
 def _setting(n: Node) -> dict[str, Any]:
     value = ' '.join(n.args)
-    if n.name not in SAFE or n.name in HIDDEN:
+    if _loads_wallarm(n):
+        return {'name': 'load_module', 'value': WALLARM_MODULE, 'file': n.file, 'line': n.line}
+    if n.name in WALLARM_VALUES and (len(n.args) != 1 or value not in WALLARM_VALUES[n.name]):
+        value = '[значение не распознано]'
+    elif n.name == 'disable_acl' and n.args in (['on'], ['off']):
+        value = n.args[0]
+    elif n.name not in SAFE or n.name in HIDDEN:
         value = '[значение скрыто]'
     elif n.name == 'return':
         value = _clean_url(n.args[0]) if n.args else ''
@@ -166,7 +186,9 @@ def _setting(n: Node) -> dict[str, Any]:
     elif n.name in PASS or n.name in {'rewrite', 'proxy_redirect', 'auth_request', 'error_page', 'try_files', 'index'}:
         value = ' '.join(_clean_url(arg) for arg in n.args)
     name = n.name if n.name in SAFE or n.name in {'http', 'events', 'stream', 'mail', 'map', 'geo', 'if', 'set'} else '[директива скрыта]'
-    return {'name': name, 'value': value, 'file': n.file, 'line': n.line}
+    return {'name': name, 'value': value, 'file': n.file, 'line': n.line,
+            **({'scope': n.scope} if n.scope else {}),
+            **({'location': n.location} if n.location and n.name in WALLARM_VALUES else {})}
 
 
 def _effective(parent: list[Node], own: list[Node]) -> list[Node]:
@@ -202,6 +224,15 @@ def _endpoint(value: str, hostname: str, scheme: str = 'http') -> dict[str, Any]
     return {'address': cleaned, 'host': host, 'port': port, 'local': local, 'dynamic': dynamic}
 
 
+def _removed_prefix(location: Node, rewrite: Node) -> str | None:
+    if location.name != 'location' or len(location.args) != 1:
+        return None
+    match = re.fullmatch(r'(/[A-Za-z0-9_/-]*[A-Za-z0-9_-])/', location.args[0])
+    if match and rewrite.args == ['^' + match[1] + '(/.*)$', '$1', 'break']:
+        return match[1]
+    return None
+
+
 def parse_dump(filename: str, text: str) -> dict[str, Any]:
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,249}\.conf', filename, re.IGNORECASE):
         raise ParseError('Имя файла: имя сервера.conf, без путей и специальных символов')
@@ -224,6 +255,7 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
     warnings: list[str] = []
     opaque_files: set[str] = set()
     used_files = {main}
+    missing_include = False
     expanded = 0
     output_items = 0
     output_chars = 0
@@ -245,8 +277,9 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
     def present(nodes: list[Node]) -> list[dict[str, Any]]:
         return [checked(_setting(n)) for n in nodes]
 
-    def expand(nodes: list[Node], stack: tuple[str, ...], depth: int = 0, opaque: bool = False) -> list[Node]:
-        nonlocal expanded
+    def expand(nodes: list[Node], stack: tuple[str, ...], depth: int = 0, opaque: bool = False,
+               scope: str = 'main', location: str = '') -> list[Node]:
+        nonlocal expanded, missing_include
         if depth > MAX_DEPTH:
             raise ParseError('Превышена вложенность include/блоков')
         result = []
@@ -261,6 +294,7 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
                 matches = sorted(f for f in files if len(f.split('/')) == len(pattern.split('/'))
                                  and all(fnmatch.fnmatchcase(part, pat) for part, pat in zip(f.split('/'), pattern.split('/'), strict=True)))
                 if not matches:
+                    missing_include = True
                     warnings.append(f'{n.file}:{n.line}: include {n.args[0]} отсутствует в выгрузке; полнота не подтверждена')
                 for match in matches:
                     if match in stack:
@@ -268,33 +302,77 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
                     used_files.add(match)
                     if opaque:
                         opaque_files.add(match)
-                    result.extend(expand(files[match], (*stack, match), depth+1, opaque))
+                    result.extend(expand(files[match], (*stack, match), depth+1, opaque, scope, location))
             else:
-                result.append(Node(n.name, n.args, n.file, n.line, expand(n.children, stack, depth+1, opaque or n.name not in {'http', 'server', 'location', 'upstream', 'events'}) if n.children is not None else None))
+                children = None
+                if n.children is not None:
+                    hidden = opaque or n.name not in {'http', 'server', 'location', 'upstream', 'events'}
+                    children = expand(n.children, stack, depth+1, hidden, n.name,
+                                      ' '.join(n.args) if n.name == 'location' and not hidden else '')
+                result.append(Node(n.name, n.args, n.file, n.line, children, scope, location))
         return result
 
     tree = expand(files[main], (main,))
+    modules = [checked(_setting(n)) for n in tree if _loads_wallarm(n)]
+    http_contexts = []
     servers: list[dict[str, Any]] = []
+    streams: list[dict[str, Any]] = []
+
+    def targets_for(p: Node, pools: dict[str, list[Node]], scheme: str, member_scheme: str) -> list[dict[str, Any]]:
+        endpoint = _endpoint(p.args[0], hostname, scheme)
+        pool_name = p.args[0].lower() if member_scheme == 'tcp' else endpoint['host']
+        if pool_name in pools and not endpoint['dynamic']:
+            targets = []
+            for member in pools[pool_name]:
+                if member.args:
+                    params = member.args[1:]
+                    if member_scheme == 'tcp':
+                        params = [v for v in params if v in {'down', 'backup', 'resolve'}
+                                  or re.fullmatch(r'(?:weight|max_conns|max_fails|fail_timeout)=[0-9]+[smh]?', v)]
+                    targets.append(checked({**_endpoint(member.args[0], hostname, member_scheme),
+                                            'parameters': ' '.join(params), 'file': member.file, 'line': member.line}))
+            return targets
+        if endpoint['dynamic']:
+            warnings.append(f'{p.file}:{p.line}: динамический backend, адрес не вычислен')
+        return [checked({**endpoint, 'parameters': '', 'file': p.file, 'line': p.line})]
+
     for context in tree:
-        if context.name in {'stream', 'mail'}:
+        if context.name == 'mail':
             warnings.append(f'{context.name}: этот контекст пока не участвует в построении маршрутов')
-        if context.name != 'http' or context.children is None:
+        if context.name not in {'http', 'stream'} or context.children is None:
             continue
         defaults = _effective([], context.children)
+        if context.name == 'http':
+            http_contexts.append({'file': context.file, 'line': context.line, 'settings': present(defaults)})
         pools: dict[str, list[Node]] = {}
         for n in context.children:
             if n.name == 'upstream' and n.args and n.children is not None:
-                pools[n.args[0]] = [c for c in n.children if c.name == 'server']
+                pools[n.args[0].lower()] = [c for c in n.children if c.name == 'server']
         for server in context.children:
             if server.name != 'server' or server.children is None:
+                continue
+            if context.name == 'stream':
+                listeners = [' '.join(n.args) for n in server.children if n.name == 'listen']
+                proxy = next((n for n in server.children if n.name == 'proxy_pass' and n.args), None)
+                for n in server.children:
+                    if n.name not in {'listen', 'proxy_pass', 'proxy_responses', 'proxy_timeout', 'proxy_connect_timeout',
+                                      'ssl_preread', 'access_log', 'error_log', 'allow', 'deny'}:
+                        warnings.append(f'{n.file}:{n.line}: обработка директивы stream требует проверки')
+                if not proxy:
+                    warnings.append(f'{server.file}:{server.line}: назначение stream не определено')
+                streams.append(checked({'listen': listeners, 'destination': _setting(proxy)['value'] if proxy else '',
+                                        'targets': targets_for(proxy, pools, 'tcp', 'tcp') if proxy else [],
+                                        'file': server.file, 'line': server.line}))
                 continue
             effective = _effective(defaults, server.children)
             routes: list[dict[str, Any]] = []
             server_returns = [n for n in server.children if n.name == 'return']
 
+            server_transition = any(n.name in {'rewrite', 'if'} for n in server.children)
+
             def route(node: Node, inherited: list[Node], ancestry: list[str],
                       pools: dict[str, list[Node]] = pools, routes: list[dict[str, Any]] = routes,
-                      server_returns: list[Node] = server_returns) -> None:
+                      server_returns: list[Node] = server_returns, server_transition: bool = server_transition) -> None:
                 own = node.children or []
                 settings = _effective(inherited, own)
                 match = ' '.join(node.args) if node.name == 'location' else '(server)'
@@ -309,23 +387,27 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
                 if passes and not returns:
                     p = passes[-1]
                     if p.args:
-                        endpoint = _endpoint(p.args[0], hostname, 'http' if p.name == 'proxy_pass' else 'tcp')
-                        pool_name = endpoint['host']
-                        if pool_name in pools:
-                            reserve(len(pools[pool_name]))
-                            for member in pools[pool_name]:
-                                if member.args:
-                                    targets.append(checked({**_endpoint(member.args[0], hostname, 'http'), 'parameters': ' '.join(member.args[1:]), 'file': member.file, 'line': member.line}))
-                        else:
-                            targets.append(checked({**endpoint, 'parameters': '', 'file': p.file, 'line': p.line}))
-                        if endpoint['dynamic']:
-                            warnings.append(f'{p.file}:{p.line}: динамический backend, адрес не вычислен')
-                if any(n.name not in SAFE and n.name not in {'location', 'include', 'if'} for n in own):
-                    warnings.append(f'{node.file}:{node.line}: есть неподдержанные директивы/обработчики; влияние на маршрут не вычислено')
-                if any(n.name in {'if', 'rewrite', 'try_files', 'error_page'} for n in own + settings):
-                    warnings.append(f'{node.file}:{node.line}: условные/внутренние переходы требуют проверки, показана конфигурация')
+                        targets = targets_for(p, pools, 'http' if p.name == 'proxy_pass' else 'tcp', 'http')
+                handlers = [n for n in own if n.name in STATUS_HANDLERS]
+                if handlers and not (returns or passes):
+                    action, directive = 'status', handlers[0]
+                removed_prefix = None
+                transitions = [n for n in settings if n.name in {'rewrite', 'try_files', 'error_page'}]
+                conditions = [n for n in own if n.name == 'if']
+                if (len(transitions) == 1 and transitions[0].name == 'rewrite' and transitions[0] in own
+                        and not conditions and not server_transition
+                        and len(passes) == 1 and passes[0].name == 'proxy_pass' and len(passes[0].args) == 1
+                        and '$' not in passes[0].args[0] and action == 'proxy'):
+                    removed_prefix = _removed_prefix(node, transitions[0])
+                for n in own:
+                    if n.name not in SAFE and n.name not in {'location', 'include', 'if'}:
+                        warnings.append(f'{n.file}:{n.line}: влияние неподдержанной директивы на маршрут не вычислено')
+                if not removed_prefix:
+                    for n in transitions + conditions:
+                        warnings.append(f'{n.file}:{n.line}: {n.name} требует проверки пути запроса')
                 routes.append(checked({'match': match, 'parents': ancestry, 'action': action,
-                               'destination': _setting(directive)['value'] if directive else '', 'targets': targets,
+                               'destination': (directive.name if action == 'status' else _setting(directive)['value']) if directive else '',
+                               'targets': targets, **({'removed_prefix': removed_prefix} if removed_prefix else {}),
                                'settings': present(settings), 'file': node.file, 'line': node.line}))
                 for child in own:
                     if child.name == 'location':
@@ -336,8 +418,8 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
                             'listen': [' '.join(n.args) for n in effective if n.name == 'listen'],
                             'exposure': 'unknown', 'settings': present(effective), 'routes': routes,
                             'file': server.file, 'line': server.line})
-    if not servers:
-        warnings.append('HTTP server-блоки не найдены; проверьте полноту выгрузки')
+    if not servers and not streams:
+        warnings.append('Блоки server в http или stream не найдены; проверьте полноту выгрузки')
     sources = []
 
     def source_nodes(nodes: list[Node], depth: int = 0, hidden: bool = False) -> list[dict[str, Any]]:
@@ -351,5 +433,6 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
 
     for path, nodes in files.items():
         sources.append({'path': path, 'directives': source_nodes(nodes, hidden=path in opaque_files or path not in used_files)})
-    return {'hostname': hostname, 'servers': servers, 'sources': sources, 'warnings': list(dict.fromkeys(warnings)),
-            'exposure': 'unknown', 'parser_version': 1}
+    return {'hostname': hostname, 'servers': servers, 'streams': streams, 'sources': sources, 'warnings': list(dict.fromkeys(warnings)),
+            'exposure': 'unknown', 'parser_version': PARSER_VERSION, 'http_contexts': http_contexts,
+            'wallarm': {'modules': modules, 'includes_complete': not missing_include}}

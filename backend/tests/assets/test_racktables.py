@@ -167,6 +167,29 @@ def test_rerun_updates_networks_keeps_manual_and_marks_gone(assets_admin: TestCl
     assert db_session.execute(select(AssetRacktables)).scalar_one().last_run_at is not None
 
 
+def test_import_after_manual_merge_does_not_recreate_replaced_asset(assets_admin, rt, db_session):
+    conn = connect(assets_admin, rt)
+    assert run(assets_admin, conn['id'])['status'] == 'done'
+    rows = {o.source_key: o for o in db_session.scalars(select(AssetObservation).where(AssetObservation.source == 'rt'))}
+    target, replaced = rows['10.10.0.11'].asset_id, rows['10.10.0.12'].asset_id
+    response = assets_admin.post(f'/api/assets/assets/{target}/merge', json={'other_id': replaced})
+    assert response.status_code == 200, response.text
+    rt.addresses = [a for a in rt.addresses if a['ip_address'] != '10.10.0.12']
+    assert run(assets_admin, conn['id'])['status'] == 'done'
+    rt.add_address('10.10.0.12', 'different-rack-format')
+    for _ in range(2):
+        assert run(assets_admin, conn['id'])['status'] == 'done'
+    db_session.expire_all()
+    returned = db_session.scalar(select(AssetObservation).where(AssetObservation.source == 'rt', AssetObservation.source_key == '10.10.0.12'))
+    assert returned.asset_id == target and returned.gone_at is None
+    assert db_session.get(Asset, replaced).merged_into == target
+    live_ids = set(db_session.scalars(select(Asset.id).where(Asset.merged_into.is_(None))))
+    assert len(live_ids) == 2 and target in live_ids and replaced not in live_ids
+    card = assets_admin.get(f'/api/assets/assets/{target}').json()
+    assert '10.10.0.12' in card['preserved_ips']
+    assert not any(d['field'] == 'ip' for d in card['discrepancies'])
+
+
 def test_rerun_replaces_tag_ids_with_names(assets_admin: TestClient, rt: FakeRacktables, db_session: Session) -> None:
     # Прежний разбор записывал номера тегов; следующий импорт перезаписывает их именами.
     conn = connect(assets_admin, rt)

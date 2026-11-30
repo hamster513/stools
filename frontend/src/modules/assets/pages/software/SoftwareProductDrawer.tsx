@@ -51,7 +51,7 @@ export function SoftwareProductDrawer({ vendorKey, productKey, versionFilter, on
         <Button ref={closeRef} aria-label="Закрыть ПО" variant="ghost" onClick={onClose}><X size={16} aria-hidden /></Button>
       </header>
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4 text-xs">
-        {versionFilter.version_op && <p className="break-all text-text-secondary">Показаны только версии {versionFilter.version_op === 'gt' ? 'выше' : 'ниже'} {versionFilter.version_value} и хосты с этими версиями.</p>}
+        {versionFilter.version_op && <p className="break-all text-text-secondary">Условие по версии: {versionFilter.version_op === 'eq' ? 'равно' : versionFilter.version_op === 'gt' ? 'выше' : 'ниже'} {versionFilter.version_value}. Показаны подходящие версии и хосты.</p>}
         <section aria-label="Версии ПО" className="space-y-2">
           <h3 className="font-semibold">Версии{versions.data ? ` · ${versions.data.total}` : ''}</h3>
           <Button variant={version === null ? 'primary' : 'secondary'} aria-pressed={version === null} onClick={() => selectVersion(null)}>{allVersions}</Button>

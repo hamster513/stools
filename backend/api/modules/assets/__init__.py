@@ -11,6 +11,7 @@ from fastapi import APIRouter
 from api.jobs import make_jobs_router
 from api.modules.assets import data_status as data_status  # регистрирует провайдера свежести данных
 from api.modules.assets import models as models  # таблицы должны попасть в metadata
+from api.modules.assets import topology_models as topology_models
 from api.modules.assets.findings_adapter import ADAPTER as FINDINGS_ADAPTER
 from api.modules.assets.models import AssetJob
 from api.modules.assets.routers import (

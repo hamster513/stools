@@ -25,6 +25,77 @@ def rules(**kwargs):
 
 
 class RulesTests(unittest.TestCase):
+    def test_preserve_case_separates_host_keys_and_reuses_policy_spelling(self):
+        r = rules(
+            case_sensitive=False,
+            replacements=[
+                {"from": "corp.example", "to": "lab.invalid", "preserve_case": True},
+                {"from": "alice", "to": "person-001"},
+            ],
+        )
+        spellings = ["corp.example", "CORP.EXAMPLE", "Corp.Example", "cOrP.eXAMpLe"]
+        aliases = [r.text(f"node.{name}|10.10.1.7").split("|")[0] for name in spellings]
+        self.assertEqual(aliases[:2], ["node.lab.invalid", "node.LAB.INVALID"])
+        self.assertEqual(len(set(aliases)), len(spellings))
+        self.assertEqual({name.casefold() for name in aliases}, {"node.lab.invalid"})
+        self.assertEqual(
+            r.walk(
+                {
+                    "hosts": ["node." + name for name in reversed(spellings)],
+                    "action": "allow",
+                }
+            ),
+            {"hosts": list(reversed(aliases)), "action": "allow"},
+        )
+        self.assertEqual(r.text("ALICE alice"), "person-001 person-001")
+        with self.assertRaisesRegex(mask.MaskError, r"replacements\[0\]\.to"):
+            r.text("node.LaB.InVaLiD")
+
+    def test_short_alias_uses_distinct_spellings_and_fails_closed_when_full(self):
+        r = rules(
+            case_sensitive=False,
+            replacements=[
+                {"from": "other", "to": "unused"},
+                {"from": "sensitive", "to": "x-β", "preserve_case": True},
+            ],
+        )
+        forms = ["sensitive", "sensitivE", "sensitiVe", "sensitIve"]
+        aliases = {form: r.text(form) for form in forms}
+        self.assertEqual(set(aliases.values()), {"x-β", "X-β", "x-Β", "X-Β"})
+        self.assertEqual(
+            [r.text(v) for v in reversed(forms)], list(reversed(list(aliases.values())))
+        )
+        with self.assertRaisesRegex(mask.MaskError, r"replacements\[1\]\.to") as caught:
+            r.text("sensiTive")
+        self.assertNotIn("sensitive", str(caught.exception).casefold())
+        self.assertNotIn("x-β", str(caught.exception).casefold())
+
+    def test_preserve_case_requires_boolean_and_case_insensitive_matching(self):
+        for sensitive, option in [(False, "true"), (True, True)]:
+            with (
+                self.subTest(sensitive=sensitive, option=option),
+                self.assertRaisesRegex(mask.MaskError, r"replacements\[0\]"),
+            ):
+                rules(
+                    case_sensitive=sensitive,
+                    replacements=[
+                        {"from": "private", "to": "alias", "preserve_case": option}
+                    ],
+                )
+
+    def test_case_alias_keeps_configured_spelling_and_unicode_length(self):
+        r = rules(
+            case_sensitive=False,
+            replacements=[{"from": "Priv", "to": "ßx", "preserve_case": True}],
+        )
+        self.assertEqual(r.text("Priv"), "ßx")
+        self.assertEqual(r.text("PRIV"), "ßX")
+        with self.assertRaisesRegex(mask.MaskError, r"replacements\[0\]\.to"):
+            rules(
+                case_sensitive=False,
+                replacements=[{"from": "Priv", "to": "ß123", "preserve_case": True}],
+            )
+
     def test_consistent_names_domains_and_addresses(self):
         r = rules()
         self.assertEqual(

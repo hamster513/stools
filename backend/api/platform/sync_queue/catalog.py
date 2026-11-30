@@ -62,7 +62,7 @@ def authorized(task: Task, access: Access, *, configure: bool = False, options: 
 
 
 def is_queueable(module: str, kind: str) -> bool:
-    return ((module == "radar" and kind == "nettrace_sync")
+    return ((module == "radar" and kind in ("nettrace_sync", "scanfactory_sync"))
             or (module in ("ad", "ksc") and kind == "collect")
             or (module == "assets" and kind in ("sync", "dns", "rt"))
             or (module == "vm" and (kind in ("import_vm", "harbor", "trends_pull") or kind.startswith("ref_")))

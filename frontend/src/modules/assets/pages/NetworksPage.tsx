@@ -38,6 +38,7 @@ import { fromWire, listFrom, toggleValue, toWire, valueChips } from '@/platform/
 import { FacetRow, FacetSection } from './AssetsPage'
 import { NetworkDrawer } from './NetworkDrawer'
 import { ZoneRulesPanel } from './ZoneRulesPanel'
+import { DockerNetworksPanel } from './DockerNetworksPanel'
 
 const ROW_HEIGHT = 40
 
@@ -140,6 +141,7 @@ function NetworksTable({ items, selectedIndex, onSelectIndex, onOpen, onReachEnd
               <div className="min-w-0 truncate px-2 font-mono text-text" title={n.cidr}>{n.cidr}</div>
               <div className="flex min-w-0 items-center gap-1 px-2">
                 <span className="min-w-0 truncate text-text" title={n.title}>{n.title || '—'}</span>
+                {n.docker_host_count > 0 && <span className="shrink-0 rounded border border-grid px-1 text-[10px] text-primary" title={`Docker-адреса на хостах: ${n.docker_host_count}`}>Docker · {num(n.docker_host_count)}</span>}
                 {n.origin === 'racktables' && <span className="shrink-0 rounded border border-grid px-1 text-[10px] text-text-secondary">RT</span>}
               </div>
               <div className="min-w-0 truncate px-2 text-text-secondary" title={n.zone ? `${n.zone_title || n.zone} · ${ZONE_SOURCE_LABELS[n.zone_source]}` : undefined}>
@@ -264,7 +266,7 @@ function NetworksTab({ drawerOpen, onOpen, onCreate, onCloseDrawer }: { drawerOp
 export function NetworksPage() {
   const params = useSearchParams()
   const { navigate } = useRouter()
-  const [tab, setTab] = useState<'list' | 'rules'>(() => (params.get('tab') === 'rules' ? 'rules' : 'list'))
+  const [tab, setTab] = useState<'list' | 'rules' | 'docker'>(() => (params.get('tab') === 'docker' ? 'docker' : params.get('tab') === 'rules' ? 'rules' : 'list'))
   const [openId, setOpenId] = useState<number | null>(() => (Number(params.get('id')) > 0 ? Number(params.get('id')) : null))
   // Не null — открыта карточка новой сети с этим CIDR (ссылка «создать сеть» из карточки актива или кнопка).
   const [newCidr, setNewCidr] = useState<string | null>(() => params.get('new'))
@@ -286,11 +288,13 @@ export function NetworksPage() {
         <h1 className="text-sm font-semibold text-text">Сети</h1>
         <div role="tablist" className="flex gap-1">
           <button type="button" role="tab" aria-selected={tab === 'list'} className={tabClass(tab === 'list')} onClick={() => setTab('list')}>Сети</button>
+          <button type="button" role="tab" aria-selected={tab === 'docker'} className={tabClass(tab === 'docker')} onClick={() => { closeDrawer(); setTab('docker') }}>Docker-сети</button>
           <button type="button" role="tab" aria-selected={tab === 'rules'} className={tabClass(tab === 'rules')} onClick={() => setTab('rules')}>Правила групп</button>
         </div>
       </header>
       {tab === 'list'
         ? <NetworksTab drawerOpen={openId !== null || newCidr !== null} onOpen={openCard} onCreate={() => { setOpenId(null); setNewCidr('') }} onCloseDrawer={closeDrawer} />
+        : tab === 'docker' ? <DockerNetworksPanel />
         : <div className="min-h-0 flex-1 bg-app-bg"><ZoneRulesPanel /></div>}
       <NetworkDrawer networkId={openId} newCidr={newCidr} onClose={closeDrawer} onOpen={openCard} />
     </div>

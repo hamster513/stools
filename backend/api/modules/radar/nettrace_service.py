@@ -31,9 +31,20 @@ ALWAYS_LIMITATIONS = ['single_source_address', 'source_port_not_evaluated', 'ret
                       'connection_state_not_modelled', 'translated_port_not_computed']
 
 
+def connection_ready(row: NettraceConfig | None) -> bool:
+    return bool(row and row.enabled and row.url and row.token_encrypted)
+
+
+def saved_snapshot(db: Session, row: NettraceConfig | None) -> NettraceSnapshot | None:
+    if row is None or row.latest_snapshot_id is None:
+        return None
+    snap = db.get(NettraceSnapshot, row.latest_snapshot_id)
+    return snap if snap and snap.generation == row.generation else None
+
+
 def config(db: Session, generation: int | None = None, *, locked: bool = False) -> NettraceConfig:
     row = db.get(NettraceConfig, 1, populate_existing=True, with_for_update=locked)
-    if row is None or not row.enabled or not row.url or not row.token_encrypted:
+    if row is None or not connection_ready(row):
         raise NettraceError('Подключение NetTrace не настроено или отключено')
     if generation is not None and row.generation != generation:
         raise NettraceError('Подключение NetTrace изменилось. Запустите задачу заново')
@@ -237,6 +248,8 @@ def evaluate(db: Session, evaluation_id: int, handle: JobHandle | None = None) -
     with make_client(db, row, handle) as client:
         for attempt in range(2):
             before = snapshot_set(client.request('GET', '/snapshot-set'))
+            if record.snapshot_set_id and record.snapshot_set_id != before['id']:
+                raise NettraceError('Набор снимков публикации изменился. Обновите NetTrace и повторите проверку')
             cached = db.scalar(select(NettraceEvaluation).where(NettraceEvaluation.id != evaluation_id,
                 NettraceEvaluation.generation == generation, NettraceEvaluation.request_hash == record.request_hash,
                 NettraceEvaluation.snapshot_set_id == before['id'], NettraceEvaluation.consistent.is_(True),

@@ -122,6 +122,7 @@ class PinIn(BaseModel):
 
 class MergeIn(BaseModel):
     other_id: int
+    preserve_ips: bool = True
 
 
 def _errors(fn: Any, *args: Any) -> Any:
@@ -216,6 +217,8 @@ def get_assets(
     login = user.login
     start_snapshot(db)
     items, total, facets = list_assets(db, **filters, limit=limit, offset=offset, login=login)
+    from api.modules.assets.services.topology import enrich_list
+    enrich_list(db, items)
     body = {"total": total, "items": items, "facets": facets if offset == 0 else None}
     if ad is not None and offset == 0:
         body["ad_cell"] = assets_check(db, ad)
@@ -310,6 +313,16 @@ def bulk_discrepancies(
     return {"changed": changed}
 
 
+@router.get("/assets/merge-suggestions")
+def get_merge_suggestions(
+    q: str = Query(default="", max_length=255), limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0), db: Session = Depends(get_db),
+    _user: AppUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    from api.modules.assets.services.merge_suggestions import merge_suggestions
+    return merge_suggestions(db, q, limit, offset)
+
+
 @router.get("/assets/{asset_id}")
 def get_asset(asset_id: int, db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user)) -> dict[str, Any]:
     return dict(_errors(asset_detail, db, asset_id))
@@ -330,7 +343,7 @@ def patch_asset(asset_id: int, payload: AssetPatch, db: Session = Depends(get_db
 def bulk_delete(payload: IdsIn, db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user)) -> dict[str, int]:
     """Удаление вручную: актив с наблюдениями исчезает; если источник его ещё видит — вернётся при синхронизации."""
     _no_running_sync(db)
-    deleted = delete_assets(db, payload.ids)
+    deleted = _errors(delete_assets, db, payload.ids)
     from api.modules.assets.services.read_model import refresh_small
     refresh_small(db)
     db.commit()
@@ -340,7 +353,7 @@ def bulk_delete(payload: IdsIn, db: Session = Depends(get_db), _user: AppUser = 
 @router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_asset(asset_id: int, db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user)) -> Response:
     _no_running_sync(db)
-    if delete_assets(db, [asset_id]) == 0:
+    if _errors(delete_assets, db, [asset_id]) == 0:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="актив не найден")
     from api.modules.assets.services.read_model import refresh_small
     refresh_small(db)
@@ -371,7 +384,7 @@ def _no_running_sync(db: Session) -> None:
 @router.post("/assets/{asset_id}/merge")
 def merge(asset_id: int, payload: MergeIn, db: Session = Depends(get_db), user: AppUser = Depends(get_current_user)) -> dict[str, Any]:
     _no_running_sync(db)
-    _errors(merge_assets, db, asset_id, payload.other_id, user.login)
+    _errors(merge_assets, db, asset_id, payload.other_id, user.login, payload.preserve_ips)
     from api.modules.assets.services.read_model import refresh_small
     refresh_small(db)
     db.commit()
@@ -455,3 +468,60 @@ def lookup(
     if source == "ksc" and server_id is not None:
         key = f"{server_id}:{key}"
     return {"asset_id": _errors(lookup_asset, db, source, key)}
+
+
+class EndpointIn(BaseModel):
+    kind: Literal["vip"]
+    address: str = Field(min_length=1, max_length=64)
+    target_ip: str = Field(default="", max_length=64)
+    target_host_id: int | None = None
+
+
+class HostLinkIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    note: str = Field(default="", max_length=5000)
+    member_ids: list[int] = Field(min_length=2, max_length=50)
+    endpoints: list[EndpointIn] = Field(default_factory=list, max_length=100)
+    revision: int | None = None
+
+
+@router.post("/host-links")
+def create_host_links(payload: HostLinkIn, db: Session = Depends(get_db), user: AppUser = Depends(get_current_user)) -> dict[str, Any]:
+    from api.modules.assets.services.topology import save_group
+    _no_running_sync(db)
+    result = _errors(save_group, db, payload.model_dump(), user.login)
+    db.commit()
+    return dict(result)
+
+
+@router.put("/host-links/{group_id}")
+def update_host_links(group_id: int, payload: HostLinkIn, db: Session = Depends(get_db), user: AppUser = Depends(get_current_user)) -> dict[str, Any]:
+    from api.modules.assets.services.topology import save_group
+    _no_running_sync(db)
+    result = _errors(save_group, db, payload.model_dump(), user.login, group_id)
+    db.commit()
+    return dict(result)
+
+
+@router.delete("/host-links/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_host_links(group_id: int, revision: int, db: Session = Depends(get_db), user: AppUser = Depends(get_current_user)) -> Response:
+    from api.modules.assets.topology_models import HostLinkGroup
+    _no_running_sync(db)
+    group = db.scalar(select(HostLinkGroup).where(HostLinkGroup.id == group_id).with_for_update())
+    if group is None:
+        raise HTTPException(404, "Связка не найдена")
+    if group.revision != revision:
+        raise HTTPException(409, "Связка уже изменена; откройте свежую карточку")
+    db.delete(group)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/assets/{asset_id}/nat")
+def asset_nat_rules(asset_id: int, offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100),
+                    db: Session = Depends(get_db), access: dict[str, str] = Depends(current_access)) -> dict[str, Any]:
+    from api.modules.assets.services.nettrace_nat import asset_nat
+    from api.platform.services.access import allows
+    if not allows(access, "assets", "read") or not allows(access, "radar", "read"):
+        raise HTTPException(403, "Для правил NetTrace нужны права чтения Активов и Радара")
+    return asset_nat(db, asset_id, offset, limit)

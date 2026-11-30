@@ -1,5 +1,4 @@
 import io
-import json
 import urllib.error
 
 import pytest
@@ -8,6 +7,7 @@ from api.db.models import AppSetting
 from api.llm_settings import load_llm
 from kbaudit.attack import openrouter
 from kbaudit.attack.provider import ModelError, OllamaCompletion, OllamaEmbedder, OllamaSettings
+
 
 @pytest.fixture(autouse=True)
 def clear_model_cache():
@@ -66,7 +66,7 @@ def test_provider_routes_to_openrouter_and_orders_embeddings(monkeypatch):
             return {"data": [{"index": 1, "embedding": [3, 4]}, {"index": 0, "embedding": [1, 2]}]}
         return {"choices": [{"message": {"content": '{"ok":true}'}}]}
     monkeypatch.setattr(openrouter, "request", request)
-    monkeypatch.setattr(openrouter, "_model_parameters", lambda bucket: {"qwen3:8b-q4_K_M": ["structured_outputs"]})
+    monkeypatch.setattr(openrouter, "_model_parameters", lambda bucket, proxy: {"qwen3:8b-q4_K_M": ["structured_outputs"]})
     settings = OllamaSettings(provider="openrouter", base_url="https://openrouter.ai/api/v1", api_key=KEY)
     assert OllamaCompletion(settings).complete("test", {"type": "object"}) == '{"ok":true}'
     assert OllamaEmbedder(settings).embed(["a", "b"]) == [[1, 2], [3, 4]]
@@ -101,7 +101,7 @@ def test_transport_fixed_destination_auth_and_safe_errors(monkeypatch):
 ])
 def test_free_model_format_matches_capabilities(monkeypatch, parameters, expected):
     model = "google/gemma-4-31b-it:free"
-    monkeypatch.setattr(openrouter, "_model_parameters", lambda bucket: {model: parameters})
+    monkeypatch.setattr(openrouter, "_model_parameters", lambda bucket, proxy: {model: parameters})
     bodies = []
     def request(path, **kwargs):
         bodies.append(kwargs["body"])
@@ -121,7 +121,7 @@ def test_free_model_format_matches_capabilities(monkeypatch, parameters, expecte
 
 def test_free_model_in_catalog(monkeypatch):
     model = "google/gemma-4-31b-it:free"
-    monkeypatch.setattr(openrouter, "request", lambda path: {"data": [
+    monkeypatch.setattr(openrouter, "request", lambda path, **kwargs: {"data": [
         {"id": model, "supported_parameters": ["response_format"], "architecture": {"output_modalities": ["text"]}},
         {"id": "image-only", "architecture": {"output_modalities": ["image"]}},
     ]} if path == "/models" else {"data": []})

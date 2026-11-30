@@ -21,7 +21,8 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -32,6 +33,8 @@ from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 Json = dict[str, Any]
 Progress = Callable[[str], None]
+StreamResult = tuple[int, dict[str, str], Iterable[bytes]]
+Stream = Callable[[Request], AbstractContextManager[StreamResult]]
 
 MANIFEST_NAME = "stools-reference-update.json"
 MAX_BUNDLE_BYTES = 524288000
@@ -128,11 +131,17 @@ class HttpClient:
 
     def __init__(self, *, opener: Callable[..., Any] | None = None,
                  sleep: Callable[[float], None] = time.sleep, progress: Progress | None = None,
-                 proxies: dict[str, str] | None = None) -> None:
+                 proxies: dict[str, str] | None = None, stream: Stream | None = None) -> None:
+        self.stream = stream or self._stream
         self.opener = opener or (build_opener(ProxyHandler(proxies)).open if proxies is not None else urlopen)
         self.sleep = sleep
         self.progress = progress or (lambda message: None)
         self.last_nvd: float | None = None
+
+    @contextmanager
+    def _stream(self, request: Request) -> Iterator[StreamResult]:
+        with self.opener(request, timeout=60) as reply:
+            yield reply.status, dict(reply.headers), iter(lambda: reply.read(1024 * 1024), b"")
 
     def __call__(self, url: str, headers: dict[str, str]) -> HttpResponse:
         for attempt in range(4):
@@ -143,19 +152,16 @@ class HttpClient:
                 self.last_nvd = time.monotonic()
             try:
                 request = Request(url, headers={"User-Agent": "STools-reference-updates/1", **headers})
-                with self.opener(request, timeout=60) as reply:
+                with self.stream(request) as (status, response_headers, chunks):
                     parts = []
                     size = 0
-                    while True:
+                    for chunk in chunks:
                         self.progress("Reading " + url.split("?", 1)[0])
-                        chunk = reply.read(1024 * 1024)
-                        if not chunk:
-                            break
                         size += len(chunk)
                         if size > MAX_RESPONSE_BYTES:
                             raise ValueError("upstream response exceeds safe size limit")
                         parts.append(chunk)
-                    return HttpResponse(reply.status, dict(reply.headers), b"".join(parts))
+                    return HttpResponse(status, response_headers, b"".join(parts))
             except HTTPError as exc:
                 if exc.code == 304:
                     return HttpResponse(304, dict(exc.headers), b"")
@@ -225,6 +231,9 @@ class GitAdvisorySource:
             # Credentials stay in child environment, never argv or progress text.
             env = {key: value for key, value in env.items()
                    if not key.lower().endswith("_proxy") or key.lower() == "no_proxy"}
+            if "no_proxy" in self.proxies:
+                env.pop("NO_PROXY", None)
+                env["no_proxy"] = self.proxies["no_proxy"]
             for scheme in ("http", "https"):
                 if scheme in self.proxies:
                     env[scheme + "_proxy"] = self.proxies[scheme]

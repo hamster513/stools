@@ -1,8 +1,11 @@
+import { HostNatPanel } from './HostNat'
+import { HostLinksPanel } from './HostLinks'
 import { SiemLogons } from './SiemLogons'
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Download, Monitor, Pin, PinOff, Trash2, X, Merge } from 'lucide-react'
 import { HostSbomPanel } from './HostSbomPanel'
 import { SoftwareInventory } from './SoftwareInventory'
+import { isDockerHostIp, isVisibleHostIp } from './hostIpVisibility'
 import { DrawerTabs } from '@/platform/tabs/DrawerTabs'
 import { ApiRequestError } from '@/api/client'
 import { useQueryClient } from '@tanstack/react-query'
@@ -57,19 +60,20 @@ function day(iso: string | null): string {
 }
 
 function title(a: { id: number; name: string; fqdn: string; ip: string }): string {
-  return a.name || a.fqdn || a.ip || `хост #${a.id}`
+  return a.name || a.fqdn || (isVisibleHostIp(a.ip) ? a.ip : '') || `хост #${a.id}`
 }
 
 export function SectionTitle({ children }: { children: ReactNode }) {
   return <div className="mt-4 mb-1 text-[11px] font-semibold tracking-wide text-text-secondary uppercase">{children}</div>
 }
 
-function Confirm({ label, text, action, danger, pending, error, onConfirm, onCancel }: { label: string; text: string; action: string; danger?: boolean; pending: boolean; error?: string; onConfirm: () => void; onCancel: () => void }) {
+function Confirm({ label, text, action, danger, pending, error, children, onConfirm, onCancel }: { label: string; text: string; action: string; danger?: boolean; pending: boolean; error?: string; children?: ReactNode; onConfirm: () => void; onCancel: () => void }) {
   return (
     <div role="dialog" aria-label={label} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div className="w-full max-w-md rounded border border-grid bg-surface p-4">
         <div className="mb-2 text-sm font-semibold text-text">{label}</div>
         <p className="mb-4 text-xs text-text-secondary">{text}</p>
+        {children}
         {error && <p role="alert" className="mb-3 text-xs text-kind-1">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button onClick={onCancel}>Отмена</Button>
@@ -122,6 +126,13 @@ function DiscrepancyList({ a }: { a: AssetDetail }) {
 
 function CanonicalCard({ a, write }: { a: AssetDetail; write: boolean }) {
   const pin = usePinField(a.id)
+  const dockerNetworks = a.docker_networks ?? []
+  const visibleIp = (ip: string) => isVisibleHostIp(ip) && !isDockerHostIp(ip, dockerNetworks)
+  const virtualIps = new Set((a.address_networks ?? []).filter(n => n.role !== 'host').map(n => n.ip))
+  const additionalIps = [...new Set([
+    ...(a.preserved_ips ?? []),
+    ...a.observations.filter(o => !o.gone_at).flatMap(o => [o.ip, ...o.ips]),
+  ])].filter(ip => visibleIp(ip) && ip !== a.ip && !virtualIps.has(ip))
   return (
     <>
       <dl className="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1">
@@ -129,8 +140,8 @@ function CanonicalCard({ a, write }: { a: AssetDetail; write: boolean }) {
           const pinned = Boolean(a.pinned[field])
           return (
             <span key={field} className="contents">
-              <dt className="text-text-secondary">{label}</dt>
-              <dd className={cn('break-all text-text', mono && 'font-mono')}>{a[field] || '—'}</dd>
+              <dt className="text-text-secondary">{field === 'ip' ? 'Основной IP' : label}</dt>
+              <dd className={cn('break-all text-text', mono && 'font-mono')}>{field === 'ip' && !visibleIp(a.ip) ? '—' : a[field] || '—'}</dd>
               <dd>
                 {write ? (
                   <button
@@ -151,19 +162,36 @@ function CanonicalCard({ a, write }: { a: AssetDetail; write: boolean }) {
             </span>
           )
         })}
-        <dt className="text-text-secondary">Сеть</dt>
-        <dd className="col-span-2 text-text">
-          {a.network ? (
-            <>
-              <Link to={`/assets/networks?id=${a.network.id}`} className="font-mono hover:text-primary hover:underline">{a.network.cidr}</Link>
-              {a.network.title && ` — ${a.network.title}`}
-              {a.network_manual && <span className="text-text-secondary"> (задана вручную)</span>}
-            </>
-          ) : '—'}
-          {/* Адрес не входит ни в одну сеть: создать её тут же; после сохранения хост привяжется сам. */}
-          {!a.network && a.ip && write && (
-            <Link to={`/assets/networks?new=${encodeURIComponent(defaultCidr(a.ip))}`} className="ml-2 text-[11px] text-primary hover:underline">создать сеть {defaultCidr(a.ip)}</Link>
-          )}
+        {additionalIps.length > 0 && <>
+          <dt className="self-start text-text-secondary" title="Адреса из текущих записей источников и сохранённые при объединении">Дополнительные IP</dt>
+          <dd className="col-span-2 break-all font-mono text-text">{additionalIps.map(ip => <div key={ip}>{ip}</div>)}</dd>
+        </>}
+        {dockerNetworks.length > 0 && <>
+          <dt className="self-start text-text-secondary">Docker-сети</dt>
+          <dd className="col-span-2 text-text">
+            <details>
+              <summary className="cursor-pointer text-primary">Показать ({dockerNetworks.length})</summary>
+              <p className="mt-1 text-[11px] text-text-secondary">Определены по наличию Docker и диапазону 172.17–172.31. Границы /16 заданы правилом классификации; маска интерфейса не известна.</p>
+              <ul className="mt-1 space-y-1">
+                {dockerNetworks.map(network => <li key={network.cidr}>
+                  <span className="font-mono">{network.cidr}</span><span className="ml-2 text-[11px] text-text-secondary">Docker · {{ vm_software: 'ПО MaxPatrol', ksc_software: 'ПО KSC', vm_docker: 'инвентаризация Docker MaxPatrol' }[network.source]}</span>
+                  <div className="font-mono text-text-secondary">{network.ips.join(', ')}</div>
+                </li>)}
+              </ul>
+            </details>
+          </dd>
+        </>}
+        <dt className="self-start text-text-secondary">Сети адресов</dt>
+        <dd className="col-span-2 space-y-2 text-text">
+          {(a.address_networks ?? []).map(row => <div key={row.ip}>
+            <span className="font-mono">{row.ip}</span>{row.role !== 'host' && <span className="ml-2 text-text-secondary">{row.role.toUpperCase()}</span>}
+            <span className="mx-2 text-text-secondary">→</span>
+            {row.network ? <><Link to={`/assets/networks?id=${row.network.id}`} className="font-mono text-primary hover:underline">{row.network.cidr}</Link>
+              {row.network.title && <span className="ml-1">— {row.network.title}</span>}
+              {row.network.zone && <span className="ml-1 text-text-secondary">· {row.network.zone}</span>}</> : <span className="text-text-secondary">сеть не описана</span>}
+            {row.ip === a.ip && a.network_manual && <span className="text-text-secondary"> (задана вручную)</span>}
+          </div>)}
+          {!a.network && visibleIp(a.ip) && write && <Link to={`/assets/networks?new=${encodeURIComponent(defaultCidr(a.ip))}`} className="text-[11px] text-primary hover:underline">создать сеть {defaultCidr(a.ip)}</Link>}
         </dd>
         {/* Где хост — по группе его сети: группа и её признаки (расположение, доступ из интернета). */}
         {a.network && (
@@ -188,12 +216,15 @@ function CanonicalCard({ a, write }: { a: AssetDetail; write: boolean }) {
   )
 }
 
-function Cell({ o, field, mono }: { o: Observation; field: 'name' | 'fqdn' | 'ip'; mono?: boolean }) {
+function Cell({ o, field, mono, dockerNetworks = [] }: { o: Observation; field: 'name' | 'fqdn' | 'ip'; mono?: boolean; dockerNetworks?: AssetDetail['docker_networks'] }) {
   const mark = o.marks[field]
-  const values = field === 'ip' ? [...new Set([o.ip, ...o.ips].filter(Boolean))] : [o[field] || '—']
+  const values = field === 'ip' ? [...new Set([o.ip, ...o.ips].filter(isVisibleHostIp))] : [o[field] || '—']
+  const dockerIps = field === 'ip' ? values.filter(ip => isDockerHostIp(ip, dockerNetworks)) : []
+  const visibleValues = values.filter(value => !dockerIps.includes(value))
   return (
     <td className={cn('px-1.5 py-1 break-all', mono && 'font-mono', mark ? cn(MARK_TEXT[mark], 'font-semibold') : 'text-text')} title={mark === 'stale' ? 'устарело' : mark === 'conflict' ? 'расходится с другими источниками' : undefined}>
-      {values.length ? values.map((value) => <div key={value}>{value}</div>) : '—'}
+      {visibleValues.length ? visibleValues.map((value) => <div key={value}>{value}</div>) : dockerIps.length ? null : '—'}
+      {dockerIps.length > 0 && <div className="text-[11px] font-normal text-text-secondary" title="Адреса показаны в блоке «Docker-сети»">Docker</div>}
     </td>
   )
 }
@@ -224,10 +255,14 @@ function SourcesTable({ a, write, onDetach }: { a: AssetDetail; write: boolean; 
         <tbody>
           {a.observations.map((o) => (
             <tr key={o.id} className={cn('border-t border-grid align-top', o.gone_at && 'opacity-50')}>
-              <td className="truncate px-1.5 py-1 text-text" title={SOURCE_LABELS[o.source]}>{SOURCE_LABELS[o.source]}</td>
+              <td className="truncate px-1.5 py-1 text-text" title={o.source === 'dns'
+                ? [SOURCE_LABELS[o.source], `Запрос: ${o.source_key}`, typeof o.extra.server === 'string' && o.extra.server ? `DNS-сервер: ${o.extra.server}` : ''].filter(Boolean).join('\n')
+                : SOURCE_LABELS[o.source]}>
+                {SOURCE_LABELS[o.source]}{o.source === 'dns' && typeof o.extra.record_type === 'string' && o.extra.record_type && ` · ${o.extra.record_type}`}
+              </td>
               <Cell o={o} field="name" />
               <Cell o={o} field="fqdn" mono />
-              <Cell o={o} field="ip" mono />
+              <Cell o={o} field="ip" mono dockerNetworks={a.docker_networks ?? []} />
               <td className="px-1.5 py-1 break-words text-text-secondary">{o.os || '—'}</td>
               <td className="px-1.5 py-1 break-words text-text-secondary">{day(o.seen_at)}{o.gone_at && <div>пропал {day(o.gone_at)}</div>}</td>
               {canDetach && (
@@ -477,12 +512,14 @@ function MergePicker({ a, onPick, inputRef }: { a: AssetDetail; inputRef: RefObj
 export function AssetDrawer({ assetId, onClose, onOpenAsset, beforeContainers }: { assetId: number | null; onClose: () => void; onOpenAsset: (id: number) => void; beforeContainers: (id: number) => void }) {
   const open = assetId !== null
   const { write } = useCan()
+  const { read: radarRead } = useCan('radar')
   const { read: vmRead } = useCan('vm')
   const detail = useAsset(assetId)
   const merge = useMergeAssets(assetId ?? 0)
   const detach = useDetachObservation()
   const remove = useDeleteAsset()
   const [mergeWith, setMergeWith] = useState<{ id: number; label: string } | null>(null)
+  const [preserveIps, setPreserveIps] = useState(true)
   const [detaching, setDetaching] = useState<Observation | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [tab, setTab] = useState('overview')
@@ -534,15 +571,17 @@ export function AssetDrawer({ assetId, onClose, onOpenAsset, beforeContainers }:
                     </p>
                   )}
                   <CanonicalCard a={a} write={write && a.merged_into === null} />
+                  <HostLinksPanel key={`links:${a.id}`} onOpenAsset={onOpenAsset} a={a} write={write && a.merged_into === null} />
+                  {radarRead && a.merged_into === null && <HostNatPanel key={`nat:${a.id}`} assetId={a.id} onOpenAsset={onOpenAsset} />}
 
-                  {a.discrepancies.length > 0 && <DiscrepancyList key={a.id} a={a} />}
+                  {a.discrepancies.length > 0 && <DiscrepancyList key={`discrepancies:${a.id}`} a={a} />}
 
                   <SectionTitle>По источникам</SectionTitle>
                   <SourcesTable a={a} write={write && a.merged_into === null} onDetach={setDetaching} />
 
                   <LinksBlock a={a} beforeContainers={beforeContainers} />
                   <UsersBlock a={a} />
-                  <SiemLogons key={a.id} assetId={a.id} />
+                  <SiemLogons key={`logons:${a.id}`} assetId={a.id} />
 
                   <SectionTitle>Ручные поля</SectionTitle>
                   <ManualFields key={`${a.id}:${a.updated_at}`} a={a} write={write && a.merged_into === null} />
@@ -551,7 +590,7 @@ export function AssetDrawer({ assetId, onClose, onOpenAsset, beforeContainers }:
                     <>
                       <SectionTitle>Объединить записи хоста</SectionTitle>
                       <p className="mb-2 text-text-secondary">Выберите вторую запись того же хоста. Данные источников объединятся; имя, FQDN и домен из AD имеют приоритет. Закреплённые поля сохраняются.</p>
-                      <MergePicker a={a} onPick={(other) => { merge.reset(); setMergeWith(other) }} inputRef={mergeInputRef} />
+                      <MergePicker a={a} onPick={(other) => { merge.reset(); setPreserveIps(true); setMergeWith(other) }} inputRef={mergeInputRef} />
                       <SectionTitle>Удалить хост</SectionTitle>
                       <Button variant="ghost" className="text-risk-high" onClick={() => setDeleting(true)}><Trash2 size={13} aria-hidden /> Удалить хост</Button>
                     </>
@@ -571,8 +610,14 @@ export function AssetDrawer({ assetId, onClose, onOpenAsset, beforeContainers }:
           pending={merge.isPending}
           error={merge.error?.message}
           onCancel={() => setMergeWith(null)}
-          onConfirm={() => merge.mutate(mergeWith.id, { onSuccess: () => setMergeWith(null) })}
-        />
+          onConfirm={() => merge.mutate({ other_id: mergeWith.id, preserve_ips: preserveIps }, { onSuccess: () => setMergeWith(null) })}
+        >
+          <label className="mb-2 flex items-center gap-2 text-xs text-text">
+            <input type="checkbox" checked={preserveIps} disabled={merge.isPending} onChange={e => setPreserveIps(e.target.checked)} className="accent-primary" />
+            Сохранить IP
+          </label>
+          <p className="mb-4 text-xs text-text-secondary">Добавить адреса обеих записей в основной актив как подтверждённые. Они сохранятся при импорте и не будут считаться расхождением IP. Если выключить, адреса останутся в данных источников с обычной проверкой расхождений.</p>
+        </Confirm>
       )}
       {a && deleting && (
         <Confirm

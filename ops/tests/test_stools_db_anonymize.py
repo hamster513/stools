@@ -1,5 +1,6 @@
 """Opt-in real PostgreSQL pipeline checks using synthetic data only."""
 
+import base64
 import hashlib
 import json
 import os
@@ -52,6 +53,13 @@ class CliTests(unittest.TestCase):
             "stools_db_masking.py",
         ):
             ast.parse((OPS / name).read_text(), feature_version=(3, 7))
+
+    def test_unknown_original_encryption_format_is_distinct_from_a_missing_key(self):
+        for secret in (None, "sample-key"):
+            values = Values(Rules(CONFIG), secret)
+            with self.assertRaisesRegex(MaskError, "Неизвестный формат") as caught:
+                values.encrypted_original("enc:v9:private-data")
+            self.assertNotIn("private-data", str(caught.exception))
 
     def test_existing_output_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -141,6 +149,103 @@ class CliTests(unittest.TestCase):
             self.assertIn("ValueError", report)
             self.assertIn("test_python_debug_stack_omits_exception_values", report)
             self.assertNotIn("sensitive-exception-payload", report)
+
+    def test_ksc_software_instance_ids_keep_equality_and_binary_width(self):
+        values = Values(Rules(CONFIG))
+        column = {"name": "raw_json", "type": "text", "category": "S"}
+
+        def mask(raw, host=""):
+            wrapped = {"type": "binary", "value": base64.b64encode(raw).decode("ascii")}
+            row = json.dumps({"host": host, "InstanceID": wrapped})
+            result = json.loads(values.cell("ksc_software", column, row, {}, schema="public"))
+            self.assertEqual(result["InstanceID"]["type"], "binary")
+            if host:
+                self.assertEqual(result["host"], "pc.lab.example")
+            alias = base64.b64decode(result["InstanceID"]["value"], validate=True)
+            self.assertEqual(len(alias), len(raw))
+            if raw:
+                self.assertNotEqual(alias, raw)
+            return alias
+
+        self.assertEqual(len({mask(bytes([i])) for i in range(256)}), 256)
+        self.assertEqual(mask(b""), b"")
+        for raw in (b"ab", b"abc", bytes(range(16))):
+            self.assertEqual(mask(raw), mask(raw))
+        self.assertEqual(values.rules.changed_values, 0)
+        self.assertEqual(mask(b"x"), mask(b"x", "pc.corp.example"))
+
+    def test_ksc_user_sid_follows_ad_replacements(self):
+        # Revision 1, authority 5, subauthorities 21, 101, 202, 303 and RID 1104.
+        original = bytes.fromhex("0105000000000005 15000000 65000000 ca000000 2f010000 50040000")
+        mapped = bytes.fromhex("0105000000000005 15000000 94010000 f9010000 5e020000 50040000")
+        domain = "S-1-5-21-101-202-303-"
+        alias = "S-1-5-21-404-505-606-"
+        column = {"name": "raw_json", "type": "text", "category": "S"}
+        for replacements, expected_domain, expected_raw in (
+            (CONFIG["replacements"], domain, original),
+            ([{"from": domain, "to": alias}], alias, mapped),
+        ):
+            values = Values(Rules(dict(CONFIG, replacements=replacements)))
+            for rid in (1104, 1105):
+                suffix = rid.to_bytes(4, "little")
+                encoded = base64.b64encode(original[:-4] + suffix).decode("ascii")
+                row = json.dumps({"UserSid": {"type": "binary", "value": encoded}})
+                masked = json.loads(values.cell("ksc_software", column, row, {}, schema="public"))
+                expected = base64.b64encode(expected_raw[:-4] + suffix).decode("ascii")
+                self.assertEqual(masked["UserSid"], {"type": "binary", "value": expected})
+                ad = json.dumps({"objectSid": domain + str(rid)})
+                masked_ad = json.loads(values.cell("ad_snapshot", column, ad, {}, schema="public"))
+                self.assertEqual(masked_ad["objectSid"], expected_domain + str(rid))
+
+    def test_ksc_user_sid_rejects_invalid_data_and_unsafe_aliases(self):
+        raw = bytes.fromhex("0101000000000005 12000000")  # S-1-5-18
+        column = {"name": "raw_json", "type": "text", "category": "S"}
+
+        def wrapped(data):
+            return {"type": "binary", "value": base64.b64encode(data).decode("ascii")}
+
+        valid = wrapped(raw)
+        cases = [
+            ({"UserSid": wrapped(data)}, CONFIG, "ksc_software")
+            for data in (b"", b"opaque", bytes([2]) + raw[1:], raw + b"x", raw[:-1],
+                         bytes([1, 16]) + bytes(70))
+        ]
+        cases.extend((
+            ({"UserSid": {"type": "binary", "value": "bad!"}}, CONFIG, "ksc_software"),
+            ({"UserSid": dict(valid, extra="sensitive")}, CONFIG, "ksc_software"),
+            ({"nested": {"UserSid": valid}}, CONFIG, "ksc_software"),
+            ({"UserSid": valid}, CONFIG, "ad_snapshot"),
+            ({"UserSid": valid, "OtherBinary": valid}, CONFIG, "ksc_software"),
+        ))
+        for target in ("person-1", "S-1-5-32-544", "S-1-5-4294967296", "S-1-5-019"):
+            config = dict(CONFIG, replacements=[{"from": "S-1-5-18", "to": target}])
+            cases.append(({"UserSid": valid}, config, "ksc_software"))
+        for data, config, table in cases:
+            with self.subTest(data=data, table=table, rules=config["replacements"]), self.assertRaises(MaskError) as caught:
+                Values(Rules(config)).cell(table, column, json.dumps(data), {}, schema="public")
+            self.assertNotIn(valid["value"], str(caught.exception))
+            self.assertNotIn("S-1-5-18", str(caught.exception))
+
+    def test_ksc_software_binary_exception_is_scoped_and_validated(self):
+        values = Values(Rules(CONFIG))
+        wrapped = {"type": "binary", "value": "YQ=="}
+        row = {"InstanceID": wrapped}
+        for schema, table, name, data in (
+            ("other", "ksc_software", "raw_json", row),
+            ("public", "other", "raw_json", row),
+            ("public", "ksc_software", "other_json", row),
+            ("public", "ksc_software", "raw_json", {"nested": row}),
+            ("public", "ksc_software", "raw_json", [row]),
+            ("public", "ksc_software", "raw_json", {**row, "other": wrapped}),
+            ("public", "ksc_software", "raw_json", {"InstanceID": {**wrapped, "extra": "sensitive"}}),
+            ("public", "ksc_software", "raw_json", {"InstanceID": {**wrapped, "value": "sensitive!"}}),
+            ("public", "ksc_software", "raw_json", {"InstanceID": {**wrapped, "value": 1234}}),
+        ):
+            with self.subTest(schema=schema, table=table, name=name, data=data):
+                column = {"name": name, "type": "text", "category": "S"}
+                with self.assertRaises(MaskError) as caught:
+                    values.cell(table, column, json.dumps(data), {}, schema=schema)
+                self.assertNotIn("sensitive", str(caught.exception))
 
     def test_ghsa_prose_preserves_external_bounds_and_masks_explicit_values(self):
         values = Values(Rules(CONFIG))
@@ -443,6 +548,75 @@ INSERT INTO toolbox_settings VALUES(1,decode(repeat('ab',32),'hex'));
         self.assertEqual(metadata["ctype"], "C")
         self.assertEqual(resources(), before)
 
+    def test_vm_host_case_variants_survive_restore_with_observation_and_policy_links(
+        self,
+    ):
+        self.pg.run("createdb", "vm_case_fixture")
+        self.pg.sql(
+            """
+            CREATE TABLE vm_host(id integer PRIMARY KEY, hostname text NOT NULL, ip inet NOT NULL);
+            CREATE TABLE asset_observation(id integer PRIMARY KEY, host_id integer REFERENCES vm_host,
+                source text NOT NULL, source_key text NOT NULL,
+                CONSTRAINT uq_asset_observation_source_key UNIQUE(source, source_key));
+            CREATE TABLE policy(source text, source_key text, settings jsonb,
+                FOREIGN KEY(source, source_key) REFERENCES asset_observation(source, source_key));
+            INSERT INTO vm_host VALUES (1,'node.corp.example','10.10.1.7'), (2,'node.CORP.EXAMPLE','10.10.1.7');
+            INSERT INTO asset_observation SELECT 20+id,id,'vm',hostname||'|'||host(ip) FROM vm_host;
+            INSERT INTO policy SELECT o.source,o.source_key,jsonb_build_object('host',h.hostname,'action','allow')
+                FROM asset_observation o JOIN vm_host h ON h.id=o.host_id;
+        """,
+            "vm_case_fixture",
+        )
+        source, output = self.root / "vm-case-source", self.root / "vm-case-output"
+        backup(self.pg, source, "vm_case_fixture")
+        cfg = self.root / "vm-case-rules.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    **CONFIG,
+                    "case_sensitive": False,
+                    "replacements": [
+                        {
+                            "from": "corp.example",
+                            "to": "lab.invalid",
+                            "preserve_case": True,
+                        }
+                    ],
+                }
+            )
+        )
+        report = app.run(source, cfg, output)
+        self.assertTrue(report["restore_verified"])
+        self.assertEqual(report["rows"], 6)
+        with verified_backup(self.pg, output) as (_, stream):
+            self.pg.run("createdb", "vm_case_checked")
+            self.pg.run(
+                "pg_restore",
+                "--exit-on-error",
+                "--no-owner",
+                "--no-privileges",
+                "--dbname=vm_case_checked",
+                source=stream,
+            )
+        rows = json.loads(
+            self.pg.sql(
+                """
+            SELECT json_agg(json_build_array(o.id,h.id,o.source_key,p.settings->>'action') ORDER BY o.id)
+            FROM asset_observation o JOIN vm_host h ON h.id=o.host_id
+            JOIN policy p USING (source,source_key)
+            WHERE h.hostname=p.settings->>'host' AND o.source_key=h.hostname||'|'||host(h.ip);
+        """,
+                "vm_case_checked",
+            )
+        )
+        self.assertEqual(
+            rows,
+            [
+                [21, 1, "node.lab.invalid|10.200.1.7", "allow"],
+                [22, 2, "node.LAB.INVALID|10.200.1.7", "allow"],
+            ],
+        )
+
     def test_cli_diagnoses_post_data_without_disclosing_values_to_console(self):
         before = resources()
         source = self.root / "debug-backup"
@@ -560,13 +734,89 @@ INSERT INTO toolbox_settings VALUES(1,decode(repeat('ab',32),'hex'));
             self.hash,
         )
 
-    def test_missing_decryption_key_does_not_export_original_ciphertext(self):
+    def test_cli_skips_only_nginx_originals_and_restores_snapshot_links(self):
+        db = "skip_nginx_fixture"
+        self.pg.run("createdb", db)
+        self.pg.sql("""
+            CREATE TABLE radar_server(id int PRIMARY KEY, hostname text, latest_snapshot_id int);
+            CREATE TABLE radar_snapshot(id int PRIMARY KEY, server_id int REFERENCES radar_server,
+                filename text, sha256 varchar(64) NOT NULL, original_encrypted text NOT NULL, document jsonb);
+            CREATE TABLE radar_address_binding(server_id int REFERENCES radar_server, addresses jsonb);
+            INSERT INTO radar_server VALUES (7, 'edge.corp.example', 12);
+            INSERT INTO radar_snapshot VALUES
+                (11, 7, 'edge.corp.example.conf', repeat('a', 64), 'legacy private nginx text',
+                 '{"hostname":"edge.corp.example","port":8080}'),
+                (12, 7, 'edge.corp.example.conf', repeat('b', 64), 'enc:v1:unreadable-fixture',
+                 '{"hostname":"edge.corp.example","upstream":"10.10.1.7","port":8081}');
+            INSERT INTO radar_address_binding VALUES (7, '["10.10.1.7"]');
+        """, db)
+        source, out = self.root / "nginx-source", self.root / "nginx-omitted"
+        backup(self.pg, source, db)
+        command = [sys.executable, str(OPS / "stools_db_anonymize.py"), str(source),
+                   "--config", str(self.config), "--output", str(out), "--skip-nginx-originals"]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((out / "anonymization.json").read_text())
+        self.assertTrue(report["restore_verified"])
+        self.assertTrue(report["skip_nginx_originals"])
+        self.assertEqual(report["reencrypted_payloads"], 0)
+        self.assertEqual(report["tables"]['"public"."radar_snapshot"'], 2)
+
+        checked = "checked_nginx_omitted"
+        self.pg.run("createdb", checked)
+        with verified_backup(self.pg, out) as (_, stream):
+            self.pg.run("pg_restore", "--exit-on-error", "--dbname=" + checked, source=stream)
+        rows = json.loads(self.pg.sql("""
+            SELECT json_agg(json_build_array(s.id, h.id, h.latest_snapshot_id, h.hostname,
+                s.filename, s.original_encrypted, s.sha256, s.document, a.addresses) ORDER BY s.id)
+            FROM radar_snapshot s JOIN radar_server h ON s.server_id=h.id
+            JOIN radar_address_binding a ON a.server_id=h.id
+        """, checked))
+        host = "edge.lab.example"
+        self.assertEqual(rows, [
+            [11, 7, 12, host, host + ".conf", "", "", {"hostname": host, "port": 8080}, ["10.200.1.7"]],
+            [12, 7, 12, host, host + ".conf", "", "", {"hostname": host, "upstream": "10.200.1.7", "port": 8081}, ["10.200.1.7"]],
+        ])
+
+        self.pg.sql("CREATE SCHEMA archive; CREATE TABLE archive.radar_snapshot(original_encrypted text);"
+                    "INSERT INTO archive.radar_snapshot VALUES ('enc:v1:private-other-original')", db)
+        other = self.root / "other-original-source"
+        backup(self.pg, other, db)
+        with self.assertRaisesRegex(MaskError, "--source-secret-env") as caught:
+            app.run(other, self.config, self.root / "other-original-out", skip_nginx_originals=True)
+        self.assertIn('"archive"."radar_snapshot"."original_encrypted"', str(caught.exception))
+
+    def test_plain_radar_original_can_be_exported_without_a_key(self):
+        self.pg.run("createdb", "plain_radar_fixture")
+        self.pg.sql(
+            "CREATE TABLE radar_snapshot (id integer PRIMARY KEY, original_encrypted text, sha256 text); "
+            "INSERT INTO radar_snapshot VALUES (1, 'server corp.example', NULL), (2, NULL, NULL)",
+            "plain_radar_fixture",
+        )
+        source = self.root / "plain-radar-source"
+        backup(self.pg, source, "plain_radar_fixture")
+        result = app.run(source, self.config, self.root / "plain-radar-result")
+        self.assertTrue(result["restore_verified"])
+        self.assertEqual(result["rows"], 2)
+
+    def test_missing_or_wrong_key_stops_before_copying_any_table(self):
         before = resources()
-        out = self.root / "missing-key"
-        with self.assertRaises(MaskError):
-            app.run(self.original, self.config, out)
-        self.assertFalse(out.exists())
-        self.assertEqual(resources(), before)
+        env = "STOOLS_TEST_ANON_INVALID_KEY"
+        with patch.dict(os.environ, {env: "synthetic-wrong-key"}):
+            for name, key_env, expected in (
+                ("missing-key", None, "--source-secret-env"),
+                ("wrong-key", env, "расшифровать"),
+            ):
+                out = self.root / name
+                with self.subTest(name=name), patch("stools_db_clone.copy_table") as copy_table:
+                    with self.assertRaises(MaskError) as caught:
+                        app.run(self.original, self.config, out, source_secret_env=key_env)
+                    copy_table.assert_not_called()
+                    self.assertIn(expected, str(caught.exception))
+                    self.assertIn('"radar_snapshot"."original_encrypted"', str(caught.exception))
+                    self.assertNotIn("synthetic-wrong-key", str(caught.exception))
+                    self.assertFalse(out.exists())
+                    self.assertEqual(resources(), before)
 
     def test_cli_pinpoints_existing_destination_address_and_cleans_up(self):
         before = resources()
@@ -588,6 +838,8 @@ INSERT INTO toolbox_settings VALUES(1,decode(repeat('ab',32),'hex'));
             str(config),
             "--output",
             str(output),
+            "--source-secret-env",
+            "STOOLS_TEST_ANON_SOURCE_KEY",
         ]
         for detailed in (False, True):
             with self.subTest(detailed=detailed):

@@ -16,6 +16,23 @@ def ipv4(value: Any) -> str | None:
         return None
 
 
+def public_source(value: str) -> bool:
+    try:
+        addr = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return addr.is_global and not addr.is_multicast
+
+
+def publication_interfaces(pub: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, str]:
+    interfaces = {i['name']: i.get('zone_class') or 'unknown' for i in rows
+                  if isinstance(i, dict) and isinstance(i.get('name'), str) and i['name']}
+    ingress = pub.get('ingress_interface')
+    if isinstance(ingress, str) and ingress:
+        interfaces = {ingress: interfaces.get(ingress, 'unknown')}
+    return {name: zone for name, zone in interfaces.items() if zone in ('internet', 'unknown')}
+
+
 def parse_listener(value: str) -> dict[str, Any] | None:
     parts = value.split()
     if not parts or 'quic' in parts or '$' in value:
@@ -66,7 +83,28 @@ def match_sites(catalog: list[dict[str, Any]], address: str, port: int | None = 
     return result
 
 
-def _ports(value: Any) -> list[tuple[int, int]] | None:
+# Conventional service names are search aliases, not application fingerprints.
+SERVICE_PORTS = {
+    'http': 80, 'https': 443, 'ssh': 22, 'rdp': 3389, 'dns': 53, 'smtp': 25,
+    'smtps': 465, 'imap': 143, 'imaps': 993, 'ldap': 389, 'ldaps': 636,
+    'ftp': 21, 'smb': 445, 'ntp': 123, 'snmp': 161, 'postgresql': 5432, 'mysql': 3306,
+}
+
+
+def service_query(query: str) -> tuple[str | None, int | None]:
+    parts = query.strip().lower().split('/')
+    if len(parts) == 1 and parts[0] in ('tcp', 'udp'):
+        return parts[0], None
+    if len(parts) == 2 and parts[1] in ('tcp', 'udp'):
+        parts.reverse()
+    if len(parts) > 2 or (len(parts) == 2 and parts[0] not in ('tcp', 'udp')):
+        return None, None
+    value = parts[-1]
+    port = int(value) if re.fullmatch(r'[0-9]{1,5}', value) else SERVICE_PORTS.get(value)
+    return (parts[0] if len(parts) == 2 else None, port) if port and 1 <= port <= 65535 else (None, None)
+
+
+def port_ranges(value: Any) -> list[tuple[int, int]] | None:
     if not isinstance(value, str):
         return None
     if value.lower() == 'any':
@@ -90,7 +128,7 @@ def nat_candidates(catalog: list[dict[str, Any]], publication: dict[str, Any], r
         return [], ['Внутренний адрес NAT не является одиночным IPv4; автоматическая связь не построена.']
     if publication.get('protocol') not in ('tcp', 'any'):
         return [], ['Протокол публикации не сопоставляется с HTTP/TCP nginx.']
-    ports = _ports(publication.get('ports'))
+    ports = port_ranges(publication.get('ports'))
     # Raw service strings are not a structured translation contract.
     preserved = publication.get('kind') in ('static', 'identity', 'destination_nat') and rule is not None and str(rule.get('service', '')).lower() in ('original', 'any')
     if not preserved:

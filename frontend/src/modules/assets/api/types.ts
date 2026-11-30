@@ -88,6 +88,9 @@ export const CLUSTER_LABELS: Record<ClusterKind, string> = {
 }
 
 export interface AssetItem {
+  linked_groups?: string[]
+  endpoint_kind?: 'vip' | 'nat' | null
+  address_networks?: { ip: string; role: 'host' | 'vip' | 'nat'; network: { id: number; cidr: string; title: string; zone: string | null } | null }[]
   id: number
   cluster: ClusterKind | null
   name: string
@@ -229,6 +232,9 @@ export interface AssetLinks {
 }
 
 export interface AssetDetail extends AssetItem {
+  host_links?: import('../pages/HostLinks').HostLink[]
+  preserved_ips: string[]
+  docker_networks: { cidr: string; ips: string[]; source: 'vm_software' | 'ksc_software' | 'vm_docker' }[]
   network_manual: boolean
   note: string
   merged_into: number | null
@@ -347,6 +353,8 @@ export interface NetworkItem {
   implicit_tags: string[]
   /** Пусто — описана вручную; racktables — создана проходом RackTables, который обновляет её название, описание, VLAN и теги. */
   origin: NetworkOrigin
+  /** Хостов с подтверждёнными Docker-адресами внутри CIDR. */
+  docker_host_count: number
   /** Активов в сети (без слитых). */
   assets: number
 }
@@ -843,3 +851,23 @@ export interface GroupExpanded {
   dead_ends_total: number
   notes: string[]
 }
+
+export interface DockerNetworkSummary { cidr: string; host_count: number }
+export interface DockerNetworkHost {
+  id: number
+  name: string
+  fqdn: string
+  ip: string
+  ips: string[]
+  source: 'vm_software' | 'ksc_software' | 'vm_docker'
+}
+
+export interface MergeSuggestionHost {
+  id: number; name: string; fqdn: string; ip: string; last_seen: string | null
+  sources: AssetSource[]; ips: string[]
+}
+export interface MergeSuggestion {
+  left: MergeSuggestionHost; right: MergeSuggestionHost; preferred_id: number
+  confidence: 'high' | 'review'; reasons: string[]; warnings: string[]
+}
+export interface MergeSuggestions { items: MergeSuggestion[]; total: number; limited: boolean }

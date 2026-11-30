@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -27,7 +27,14 @@ from api.modules.radar.nettrace_client import (
     tls_context,
     validate_url,
 )
-from api.modules.radar.nettrace_service import config, make_client, request_hash
+from api.modules.radar.nettrace_service import (
+    config,
+    connection_ready,
+    make_client,
+    request_hash,
+    saved_snapshot,
+)
+from api.modules.radar.paths import port_ranges, public_source, publication_interfaces
 from api.platform.services.access import Access, allows
 from api.platform.sync_queue import service as queue
 from api.platform.sync_queue.models import SyncRun, SyncStep
@@ -138,13 +145,13 @@ def sync(db: DB, access: Rights, user: User) -> dict[str, int]:
 def inventory(db: DB, q: str = Query('', max_length=255), offset: int = Query(0, ge=0),
               limit: int = Query(50, ge=1, le=100)) -> dict[str, Any]:
     row = db.get(NettraceConfig, 1)
-    snap = db.get(NettraceSnapshot, row.latest_snapshot_id) if row and row.latest_snapshot_id else None
+    snap = saved_snapshot(db, row)
     if not snap or not row:
-        return {'configured': bool(row and row.enabled and row.token_encrypted), 'snapshot': None, 'total': 0, 'items': []}
+        return {'configured': connection_ready(row), 'snapshot': None, 'total': 0, 'items': []}
     query = select(NettraceDevice).where(NettraceDevice.snapshot_id == snap.id, NettraceDevice.name.icontains(q, autoescape=True))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     devices = db.scalars(query.order_by(NettraceDevice.name, NettraceDevice.id).limit(limit).offset(offset)).all()
-    return {'configured': True, 'snapshot': {'id': snap.id, 'snapshot_set_id': snap.snapshot_set_id,
+    return {'configured': connection_ready(row), 'snapshot': {'id': snap.id, 'snapshot_set_id': snap.snapshot_set_id,
             'collected_at': snap.collected_at, 'checked_at': row.synced_at, 'source': snap.snapshot_set, 'warnings': snap.warnings},
             'total': total, 'items': [{'id': d.id, 'device_id': d.device_id, 'name': d.name,
                 'device': d.document['device'], 'interfaces_count': len(d.document['interfaces']),
@@ -156,7 +163,8 @@ def inventory(db: DB, q: str = Query('', max_length=255), offset: int = Query(0,
 def device(device_id: int, db: DB) -> dict[str, Any]:
     row = db.get(NettraceConfig, 1)
     item = db.get(NettraceDevice, device_id)
-    if not item or not row or item.snapshot_id != row.latest_snapshot_id:
+    snap = saved_snapshot(db, row)
+    if not item or not snap or item.snapshot_id != snap.id:
         raise HTTPException(404, 'Устройство отсутствует в текущей синхронизации')
     return item.document
 
@@ -167,8 +175,13 @@ def create_evaluation(payload: PathRequest, db: DB, access: Rights, user: User) 
         cfg = config(db)
     except NettraceError as exc:
         raise HTTPException(400, str(exc)) from None
+    return _enqueue(payload, cfg, db, access, user)
+
+
+def _enqueue(payload: PathRequest, cfg: NettraceConfig, db: Session, access: Access, user: AppUser,
+             expected_set: str = '') -> dict[str, int]:
     body = payload.model_dump(mode='json', exclude_none=True)
-    item = NettraceEvaluation(generation=cfg.generation, request=body, request_hash=request_hash(body))
+    item = NettraceEvaluation(generation=cfg.generation, request=body, request_hash=request_hash(body), snapshot_set_id=expected_set)
     db.add(item)
     db.flush()
     run = queue.enqueue(db, [{'key': f'radar/nettrace_path/{item.id}'}], actor=user.login, user_id=user.id, access=access)
@@ -204,3 +217,66 @@ def evaluation(evaluation_id: int, db: DB) -> dict[str, Any]:
     if row is None:
         raise HTTPException(404, 'Расчёт не найден')
     return evaluation_view(db, row, full=True)
+
+class InternetCheck(StrictModel):
+    source: str = Field(max_length=15)
+    interface: str = Field(min_length=1, max_length=255)
+    protocol: Literal['tcp', 'udp']
+    port: int = Field(ge=1, le=65535, strict=True)
+
+
+def _internet_publication(db: Session, device_id: int, index: int, *, lock: bool = False) -> tuple[NettraceConfig, NettraceSnapshot, NettraceDevice, dict[str, Any], dict[str, str]]:
+    cfg = db.get(NettraceConfig, 1, with_for_update=lock)
+    device = db.get(NettraceDevice, device_id)
+    snap = saved_snapshot(db, cfg)
+    if not cfg or not snap or not device or device.snapshot_id != snap.id:
+        raise HTTPException(409, 'Публикации изменились. Откройте актуальный обзор.')
+    pubs = device.document.get('publications', [])
+    if not 0 <= index < len(pubs) or device.document.get('publications_meta', {}).get('status') != 'ok':
+        raise HTTPException(404, 'Публикация отсутствует в снимке')
+    pub = pubs[index]
+    return cfg, snap, device, pub, publication_interfaces(pub, device.document.get('interfaces', []))
+
+
+@router.get('/publications/{device_id}/{index}/internet')
+def internet_publication(device_id: int, index: int, db: DB) -> dict[str, Any]:
+    cfg, snap, device, pub, interfaces = _internet_publication(db, device_id, index)
+    ranges = port_ranges(pub.get('ports')) or []
+    request = NettraceEvaluation.request
+    rows = db.scalars(select(NettraceEvaluation).where(
+        NettraceEvaluation.generation == cfg.generation, NettraceEvaluation.snapshot_set_id == snap.snapshot_set_id,
+        request['source']['entry_device_id'].as_string() == device.device_id,
+        request['destination']['address'].as_string() == pub.get('external'),
+        request['source']['entry_interface'].as_string().in_(interfaces.keys()),
+    ).order_by(NettraceEvaluation.id.desc()).limit(50)).all() if interfaces and ranges else []
+    recent = []
+    for row in rows:
+        flow = row.request
+        if (public_source(flow['source']['address']) and pub.get('protocol') in ('any', flow['protocol'])
+                and any(lo <= flow['destination']['port'] <= hi for lo, hi in ranges)):
+            recent.append(evaluation_view(db, row))
+            if len(recent) == 10:
+                break
+    return {'configured': connection_ready(cfg), 'device_id': device.device_id, 'device_name': device.name, 'publication': pub, 'snapshot_set_id': snap.snapshot_set_id,
+            'interfaces': interfaces, 'known_ports': bool(ranges), 'recent': recent}
+
+
+@router.post('/publications/{device_id}/{index}/internet', status_code=202)
+def check_internet(device_id: int, index: int, payload: InternetCheck, db: DB, access: Rights, user: User) -> dict[str, int]:
+    cfg, snap, device, pub, interfaces = _internet_publication(db, device_id, index, lock=True)
+    if not connection_ready(cfg):
+        raise HTTPException(409, 'Для нового расчёта требуется активное подключение NetTrace')
+    if not public_source(payload.source):
+        raise HTTPException(422, 'Укажите один публичный IPv4 источника в интернете')
+    if payload.interface not in interfaces:
+        raise HTTPException(422, 'Выберите внешний входной интерфейс этой публикации')
+    if pub.get('protocol') not in ('any', payload.protocol) or not any(
+            lo <= payload.port <= hi for lo, hi in port_ranges(pub.get('ports')) or []):
+        raise HTTPException(422, 'Протокол или порт не входит в эту публикацию')
+    try:
+        request = PathRequest.model_validate({'source': {'address': payload.source, 'entry_device_id': device.device_id,
+            'entry_interface': payload.interface}, 'destination': {'address': pub['external'], 'port': payload.port},
+            'protocol': payload.protocol})
+    except (ValidationError, KeyError):
+        raise HTTPException(422, 'Для расчёта нужен одиночный IPv4 назначения и идентификатор firewall') from None
+    return _enqueue(request, cfg, db, access, user, snap.snapshot_set_id)

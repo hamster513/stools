@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from api.crypto import SecretUnreadable, decrypt
 from api.db.models import AppSetting
 from api.llm_tasks import TASKS, DataClass, TaskAssignment, TaskId, TaskInfo
+from api.outbound_proxy import StoredProxy, load_proxy
 from kbaudit.attack.provider import ModelError, OllamaSettings
 
 LLM_KEY = "llm"
@@ -29,6 +30,7 @@ class LlmSettings(BaseModel):
     has_api_key: bool = False
     api_keys: dict[str, bool] = Field(default_factory=dict)
     _stored_key: str = PrivateAttr(default="")
+    _outbound_proxy: StoredProxy = PrivateAttr(default_factory=StoredProxy)
     _stored_keys: dict[str, str] = PrivateAttr(default_factory=dict)
     tasks: dict[TaskId, TaskAssignment] = Field(default_factory=dict)
     base_url: str = ""
@@ -82,6 +84,7 @@ class LlmSettings(BaseModel):
         key = decrypt(self._stored_keys.get(config.provider, '')) if config.provider in REMOTE_URLS else ''
         provider = OllamaSettings(
             provider=config.provider, api_key=SecretStr(key),
+            outbound_proxy=self._outbound_proxy.url_for('llm') if config.provider in REMOTE_URLS else None,
             base_url=REMOTE_URLS.get(config.provider, self.base_url),
             model=config.model, embed_model=config.model,
             timeout=config.timeout, think=config.think,
@@ -104,6 +107,7 @@ class LlmSettings(BaseModel):
     def to_provider(self) -> OllamaSettings:
         return OllamaSettings(
             provider=self.provider,
+            outbound_proxy=self._outbound_proxy.url_for('llm') if self.provider in REMOTE_URLS and self.enabled else None,
             api_key=SecretStr(decrypt(self._stored_key) if self.provider in REMOTE_URLS and self.enabled else ""),
             base_url=REMOTE_URLS.get(self.provider, self.base_url) if self.enabled else "",
             embed_base_url=self.base_url if self.enabled else "",
@@ -137,6 +141,7 @@ def load_llm(db: Session) -> LlmSettings:
         result._stored_keys[provider] = stored
         if provider == result.provider:
             result._stored_key = stored
+    result._outbound_proxy = load_proxy(db)
     result.has_api_key = bool(result._stored_key)
     result.tasks = {task: result.task_config(task) for task in TASKS}
     return result

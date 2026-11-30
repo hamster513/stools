@@ -30,6 +30,50 @@ def test_radar_preview_save_history_encryption(client_as, db_session):
     assert client.get('/api/radar/nginx/servers?q=absent').json()['total'] == 0
 
 
+def test_radar_snapshot_without_original_supports_history_detail_and_import(client_as, db_session):
+    client = client_as({'radar': 'write'})
+    first = upload(client).json()['items'][0]
+    snapshot = db_session.get(RadarSnapshot, first['id'])
+    snapshot.original_encrypted = snapshot.sha256 = ''
+    db_session.commit()
+
+    history_url = f'/api/radar/nginx/servers/{first["server_id"]}/snapshots'
+    history = client.get(history_url).json()['items']
+    assert [(item['id'], item['sha256']) for item in history] == [(first['id'], '')]
+    detail = client.get(f'/api/radar/nginx/snapshots/{first["id"]}').json()
+    assert detail['server_id'] == first['server_id']
+    assert detail['document']['servers'][0]['routes'][1]['targets'][0]['port'] == 8080
+
+    fresh = upload(client).json()['items'][0]
+    assert fresh['unchanged'] is False and fresh['id'] != first['id']
+    assert upload(client).json()['items'][0]['unchanged'] is True
+    assert [item['id'] for item in client.get(history_url).json()['items']] == [fresh['id'], first['id']]
+
+
+def test_wallarm_on_old_snapshot_read_and_same_file_reimport(client_as, db_session):
+    client = client_as({'radar': 'write'})
+    data = b'\xef\xbb\xbfload_module modules/ngx_http_wnode_module.so; http { wallarm_mode block; server { } }'
+    first = upload(client, data=data).json()['items'][0]
+    snapshot = db_session.get(RadarSnapshot, first['id'])
+    stored = {key: value for key, value in snapshot.document.items() if key not in ('http_contexts', 'wallarm')}
+    snapshot.document = {**stored, 'parser_version': 1}
+    db_session.commit()
+    view = f'/api/radar/nginx/snapshots/{snapshot.id}'
+    reader = client_as({'radar': 'read'})
+    assert reader.get(view).json()['document']['wallarm']['modules']
+    assert db_session.get(RadarSnapshot, first['id']).document['parser_version'] == 1
+    original = snapshot.original_encrypted
+    snapshot.original_encrypted = ''
+    db_session.commit()
+    assert 'wallarm' not in reader.get(view).json()['document']
+    snapshot.original_encrypted = original
+    db_session.commit()
+    saved = upload(client, data=data).json()['items'][0]
+    assert saved['unchanged'] and saved['id'] == first['id']
+    db_session.expire_all()
+    assert db_session.get(RadarSnapshot, first['id']).document['wallarm']['modules']
+
+
 def test_radar_bad_batch_is_atomic_and_preserves_previous(client_as):
     client = client_as({'radar': 'write'})
     old = upload(client).json()['items'][0]
@@ -61,3 +105,15 @@ def test_radar_limits_and_no_secret_echo(client_as):
     assert upload(client, 'preview', data=b'x'*(2*1024*1024+1)).json()['items'][0]['error']
     files = [('files', ('a.conf', CONFIG, 'text/plain'))]*33
     assert client.post('/api/radar/nginx/preview', files=files).status_code == 422
+
+def test_stream_only_snapshot_preview_import_and_search(client_as):
+    client = client_as({'radar': 'write'})
+    data = b'stream { upstream pool { server node.example:5514; } server { listen 514 udp; proxy_pass pool; } }'
+    preview = upload(client, 'preview', data=data).json()['items'][0]
+    assert not preview['error'] and len(preview['document']['streams']) == 1
+    saved = upload(client, data=data).json()['items'][0]
+    assert saved['listen'] == ['514 udp'] and saved['routes'] == 1 and saved['virtual_servers'] == 0
+    result = client.get('/api/radar/nginx/servers?q=node.example').json()
+    assert [item['id'] for item in result['items']] == [saved['id']]
+    doc = client.get(f'/api/radar/nginx/snapshots/{saved["id"]}').json()['document']
+    assert doc['streams'][0]['targets'][0]['port'] == 5514

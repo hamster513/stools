@@ -2,7 +2,7 @@
 import datetime as dt
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from api.modules.assets.core.groups import group_key
 from api.modules.assets.core.matching import Observed, canonical
@@ -14,7 +14,13 @@ from api.modules.assets.models import (
     AssetUser,
     AssetUserHost,
 )
-from api.modules.assets.services.assets import apply_observation, recompute
+from api.modules.assets.services.assets import (
+    MatchIndex,
+    apply_observation,
+    lookup_asset,
+    merge_assets,
+    recompute,
+)
 
 NOW = dt.datetime(2026, 11, 25, tzinfo=dt.UTC)
 
@@ -64,6 +70,104 @@ def test_analyst_merge_keeps_sources_ips_and_ad_identity_after_resync(db_session
     db.expire_all()
     updated, _ = apply_observation(db, Observed(source='rt', source_key='192.0.2.10', name='Changed rack label', ip='192.0.2.10', seen_at=NOW+dt.timedelta(days=1)))
     assert updated.id == ids[0] and updated.name == 'SRV01'
+
+
+@pytest.mark.parametrize('preserve', [None, True, False])
+def test_merge_confirms_second_interface_instead_of_marking_it_stale(db_session, client_as, preserve):
+    db = db_session
+    target, _ = host(db, 'ad', 'sid-ip', 'SRV01', fqdn='srv01.corp.test')
+    other, _ = host(db, 'rt', '192.0.2.20', 'Rack label', days=45,
+                    ips=['192.0.2.20', '2001:0db8::20', '2001:db8::20'])
+    ids = target.id, other.id
+    db.commit()
+    body = {'other_id': ids[1]}
+    if preserve is not None:
+        body['preserve_ips'] = preserve
+    response = client_as('analyst').post(f'/api/assets/assets/{ids[0]}/merge', json=body)
+    assert response.status_code == 200, response.text
+    card = response.json()
+    rt = next(o for o in card['observations'] if o['source'] == 'rt')
+    if preserve is False:
+        assert rt['marks']['ip'] == 'stale'
+        assert card['preserved_ips'] == []
+    else:
+        assert 'ip' not in rt['marks']
+        assert set(card['preserved_ips']) == {'192.0.2.10', '192.0.2.20', '2001:db8::20'}
+        assert not any(d['field'] == 'ip' for d in card['discrepancies'])
+    assert card['name'] == 'SRV01' and card['ip'] == '192.0.2.10'
+
+
+@pytest.mark.parametrize('cached', [False, True])
+@pytest.mark.parametrize('source,key', [('rt', '192.0.2.20'), ('ad', 'S-host-merge'), ('ksc', '1:host-merge'),
+                                      ('vm', 'rack-label|192.0.2.20'), ('dns', 'rack-label.corp.test')])
+def test_reimports_after_merge_and_disappearance_do_not_recreate_assets(db_session, client_as, source, key, cached):
+    db = db_session
+    target, _ = host(db, 'ad', 'sid-target', 'SRV01', fqdn='srv01.corp.test')
+    other, row = host(db, source, key, 'rack-label', ips=['192.0.2.20'])
+    ids, row_id = (target.id, other.id), row.id
+    db.commit()
+    c = client_as('analyst')
+    assert c.post(f'/api/assets/assets/{ids[0]}/merge', json={'other_id': ids[1]}).status_code == 200
+    db.expire_all()
+    for gone in (False, True):
+        if gone:
+            db.get(AssetObservation, row_id).gone_at = NOW
+            recompute(db, db.get(Asset, ids[0]))
+        rows = {(r.source, r.source_key): r for r in db.scalars(select(AssetObservation))} if cached else None
+        index = MatchIndex.load(db) if cached else None
+        # A changed display name still refers to the same stable source identity.
+        for _ in range(2):
+            updated, rule = apply_observation(db, Observed(source=source, source_key=key, name='changed-label',
+                                                          ip='192.0.2.20', seen_at=NOW), index=index, rows=rows)
+            assert (updated.id, rule) == (ids[0], 1)
+        assert lookup_asset(db, source, key) == ids[0]
+        assert db.get(AssetObservation, row_id).gone_at is None
+        assert db.get(Asset, ids[1]).merged_into == ids[0]
+        assert db.scalar(select(func.count()).select_from(Asset)) == 2
+        assert db.scalar(select(func.count()).select_from(Asset).where(Asset.merged_into.is_(None))) == 1
+        assert set(updated.preserved_ips) == {'192.0.2.10', '192.0.2.20'}
+
+
+def test_merge_chain_preserves_confirmed_addresses_but_not_new_unconfirmed_ips(db_session, client_as):
+    db = db_session
+    first, _ = host(db, 'ad', 'chain-ad', 'SRV01')
+    second, rt = host(db, 'rt', '192.0.2.20', 'rack-label', days=45, ips=['192.0.2.20'])
+    third, _ = host(db, 'ksc', '1:third', 'third-label', ips=['192.0.2.30'])
+    gone = AssetObservation(asset_id=second.id, source='vm', source_key='old|192.0.2.90', name='old',
+                           ip='192.0.2.90', ips=['192.0.2.90'], seen_at=NOW-dt.timedelta(days=90), gone_at=NOW)
+    db.add(gone); db.flush()
+    merge_assets(db, first.id, second.id, 'analyst')
+    # Already confirmed IPs must survive another merge even if its checkbox is off.
+    merge_assets(db, third.id, first.id, 'analyst', False)
+    assert second.merged_into == third.id and first.merged_into == third.id
+    assert set(third.preserved_ips) == {'192.0.2.10', '192.0.2.20'}
+    rt.ip, rt.ips = '192.0.2.99', ['192.0.2.99']
+    recompute(db, third)
+    db.commit()
+    c = client_as('analyst')
+    card = c.get(f'/api/assets/assets/{third.id}').json()
+    assert any(d['field'] == 'ip' and d['value'] == '192.0.2.99' for d in card['discrepancies'])
+    assert '192.0.2.90' not in card['preserved_ips']
+    # A retained IP remains searchable and matchable when no source currently reports it.
+    from api.modules.assets.services.read_model import refresh_small
+    refresh_small(db)
+    db.commit()
+    response = c.get('/api/assets/assets', params={'q': '192.0.2.20'})
+    assert [a['id'] for a in response.json()['items']] == [third.id]
+    updated, rule = apply_observation(db, Observed(source='vm', source_key='|192.0.2.20', ip='192.0.2.20', seen_at=NOW))
+    assert (updated.id, rule) == (third.id, 5)
+
+
+def test_confirmed_merge_does_not_adopt_another_host_when_dns_address_is_reused(db_session):
+    db = db_session
+    target, _ = host(db, 'ad', 'ptr-ad', 'SRV01', fqdn='srv01.corp.test')
+    other, ptr = host(db, 'dns', '192.0.2.20', 'SRV01', ips=['192.0.2.20'])
+    ptr.extra = {'record_type': 'PTR'}
+    merge_assets(db, target.id, other.id, 'analyst')
+    updated, _ = apply_observation(db, Observed(source='dns', source_key='192.0.2.20', name='SRV02',
+                                               ip='192.0.2.20', extra={'record_type': 'PTR'}, seen_at=NOW))
+    assert updated.id != target.id and updated.name == 'SRV02'
+    assert ptr.gone_at is not None and target.name == 'SRV01'
 
 
 @pytest.mark.parametrize('pinned_target', [False, True])

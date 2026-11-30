@@ -24,7 +24,7 @@ from api.modules.assets.models import (
 from api.platform.data_revision import DataRevision, ensure_revision, read_revision
 from api.timeutil import utcnow
 
-VERSION = 1  # Bump when discrepancy rules or indexed field semantics change.
+VERSION = 3  # Bump when discrepancy rules or indexed field semantics change.
 BATCH = 500
 
 
@@ -60,7 +60,7 @@ def _batch(db: Session, ids: list[int], generation: str, now: dt.datetime, setti
         observations = by_asset[asset.id]
         observed = [svc.observed(r, extra=extras.get(r.id) or {}) for r in observations]
         net = networks.get(asset.network_id) if asset.network_id is not None else None
-        terms = [asset.name, asset.fqdn, asset.ip, asset.os]
+        terms = [asset.name, asset.fqdn, asset.ip, asset.os, *(asset.preserved_ips or [])]
         cluster, laps = None, None
         # Daily safety cutoff; earlier last-logon/seen-at transitions are exact (>= in _found).
         expiry = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)

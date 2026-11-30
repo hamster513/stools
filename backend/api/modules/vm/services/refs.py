@@ -10,9 +10,13 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, nullcontext
+from email.message import Message
 from pathlib import Path
 from typing import Any, cast
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
 import httpx
 from sqlalchemy import Table, delete, func, select
@@ -20,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from api.modules.attack.services.attack_bundle import current as current_bundle
 from api.modules.vm.core.attack_map import parse_ctid_csv, parse_ctid_json
+from api.modules.vm.core.ref_updates import Stream, StreamResult
 from api.modules.vm.core.refs import (
     REF_NAMES,
     limited,
@@ -45,6 +50,8 @@ from api.modules.vm.models import (
 from api.modules.vm.services.bulk import bulk_insert
 from api.modules.vm.services.jobs import JobHandle
 from api.modules.vm.services.scoring import rebuild_cves, rescore_all
+from api.outbound_proxy import load_proxy
+from kbaudit.outbound_http import client_options, download_stream
 
 #: CTID отдаёт размётку двумя кусками: свежий раздел KEV и архив
 #: attack_to_cve. Они дополняют друг друга, поэтому грузятся подряд в один
@@ -98,7 +105,7 @@ def download(
     too_large = ValueError(f"{url}: лента больше лимита ({limit // (1024 * 1024)} МБ), загрузка прервана")
     size = 0
     options: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
-    with http.stream("GET", url, headers=headers, **options) as r:
+    with download_stream(http, url, headers=headers, **options) as r:
         if r.status_code != 200:
             raise ValueError(f"{url}: HTTP {r.status_code}")
         if validators is not None:
@@ -396,6 +403,23 @@ def run_ref_file(db: Session, handle: JobHandle, name: str, paths: list[Path], w
                 os.unlink(path)
 
 
+def _update_stream(client: httpx.Client) -> Stream:
+    """Adapt the HTTPS proxy tunnel to the updater's existing retry and size limits."""
+    @contextmanager
+    def stream(request: Request) -> Iterator[StreamResult]:
+        try:
+            with download_stream(client, request.full_url, headers=dict(request.header_items()), timeout=60) as response:
+                if not response.is_success:
+                    headers = Message()
+                    for key, value in response.headers.multi_items():
+                        headers[key] = value
+                    raise HTTPError(request.full_url, response.status_code, "HTTP", headers, None)
+                yield response.status_code, dict(response.headers), response.iter_bytes(chunk_size=1024 * 1024)
+        except httpx.HTTPError:
+            raise URLError("Не удалось получить обновление через прокси") from None
+    return stream
+
+
 def run_ref_download(
     db: Session,
     handle: JobHandle,
@@ -418,6 +442,7 @@ def run_ref_download(
         from api.modules.vm.services import vendor_bulletins
         vendor_bulletins.download(db, handle, http_factory)
         return
+    proxy = None if http_factory else load_proxy(db).url_for("updates")
     if mode != "full":
         state = db.get(VmRefSyncState, name)
         checkpoint = state.checkpoint if state else None
@@ -431,7 +456,7 @@ def run_ref_download(
         else:
             mode = "full"
     if mode == "updates":
-        from api.modules.vm.core.ref_updates import build_update_bundle
+        from api.modules.vm.core.ref_updates import HttpClient, build_update_bundle
         from api.settings import get_settings
 
         cache = get_settings().data_dir / "vm" / "ref-update-cache"
@@ -439,9 +464,18 @@ def run_ref_download(
         with tempfile.TemporaryDirectory(prefix="ref-update-download-") as directory:
             archive = Path(directory) / "updates.zip"
             try:
-                build_update_bundle(archive,
-                                    export_state(db), [name], cache,
-                                    progress=lambda message: handle.tick(0, message=f"Проверка обновлений {name}: {message}"))
+                def progress(message: str) -> None:
+                    handle.tick(0, message=f"Проверка обновлений {name}: {message}")
+
+                transport = http_factory() if http_factory else (
+                    httpx.Client(follow_redirects=True, **client_options(proxy)) if proxy else nullcontext()
+                )
+                with transport as client:
+                    options: dict[str, Any] = {"http": HttpClient(progress=progress, stream=_update_stream(client))} if client else {}
+                    if proxy:
+                        url = proxy.get_secret_value()
+                        options["proxies"] = {"http": url, "https": url, "no_proxy": ""}
+                    build_update_bundle(archive, export_state(db), [name], cache, progress=progress, **options)
             except ValueError as exc:
                 raise ValueError(f"Не удалось получить обновления {name}: {exc}") from exc
             run_update_bundle(db, handle, archive, weights, "network")
@@ -453,7 +487,7 @@ def run_ref_download(
     else:
         urls = [URLS[name]]
     validators = {}
-    with http_factory() if http_factory else httpx.Client(timeout=600.0, follow_redirects=True) as http:
+    with http_factory() if http_factory else httpx.Client(timeout=600.0, follow_redirects=True, **client_options(proxy)) as http:
         for i, url in enumerate(urls, 1):
             suffix = ".zip" if name == "ghsa" else ".gz" if url.endswith(".gz") else Path(url).suffix or ".dat"
             with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:

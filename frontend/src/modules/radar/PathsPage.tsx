@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Globe, Server, Shield, AppWindow } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, Globe, Server, Shield, AppWindow } from 'lucide-react'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { FIELD } from '@/components/ui/Field'
 import { useCan } from '@/lib/can'
-import { useRouter } from '@/lib/router'
+import { Link, useRouter, useSearchParams } from '@/lib/router'
 import { ACTION, dateText } from './api'
-import { display } from './nettraceApi'
+import { ScanFactoryObservation } from './ScanFactory'
+import { display, offlineNotice, verdicts } from './nettraceApi'
 import { PATHS, evidence, candidateKey, type Candidate, type NginxPath, type PathTarget, type PublicationList, type PublicationPath } from './pathApi'
 
 const BOX = 'w-80 shrink-0 space-y-2 rounded border border-border bg-panel p-3 text-sm'
@@ -59,23 +60,74 @@ function PublicationDetail({ device, index }: { device: number; index: number })
   const singlePort = /^\d+$/.test(display(pub.ports)) ? display(pub.ports) : ''
   return <section className="space-y-3"><h2 className="font-semibold">Путь по конфигурациям</h2><p className="text-sm text-text-secondary">NAT-публикация не доказывает доступность из интернета. Каждый следующий сервер и маршрут — конфигурационный вариант. Снимки источников собраны в разное время.</p>{data.candidates.some(c => c.public_port == null) && <p className="text-sm text-kind-2">Порт после NAT не подтверждён. Ниже показаны кандидаты по адресу, а не подтверждённая связь портов.</p>}<WarningList items={data.warnings} />
     <div className="overflow-x-auto rounded border border-border p-3" aria-label="Полный конфигурационный путь слева направо"><div className="flex min-w-max items-start gap-3">
-      <div className={BOX}><Globe size={17} className="text-primary" /><h3 className="font-semibold">Внешний адрес публикации</h3><p className="break-all">{display(pub.external)}</p><p>Протокол: {display(pub.protocol)} · порты: {display(pub.ports)}</p>{write && /^\d+\.\d+\.\d+\.\d+$/.test(display(pub.external)) && <Button onClick={() => navigate(`/radar/nettrace?destination=${encodeURIComponent(display(pub.external))}&port=${singlePort}&protocol=${pub.protocol === 'udp' ? 'udp' : 'tcp'}`)}>Проверить сетевой участок</Button>}<p className="text-xs text-text-secondary">Источник пакета задаётся отдельно в расчёте NetTrace.</p></div><Arrow />
+      <div className={BOX}><Globe size={17} className="text-primary" /><h3 className="font-semibold">Внешний адрес публикации</h3><p className="break-all">{display(pub.external)}</p>{typeof pub.external === 'string' && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(pub.external) && <ScanFactoryObservation ip={pub.external} />}<p>Протокол: {display(pub.protocol)} · порты: {display(pub.ports)}</p>{write && data.configured && /^\d+\.\d+\.\d+\.\d+$/.test(display(pub.external)) && <Button onClick={() => navigate(`/radar/nettrace?destination=${encodeURIComponent(display(pub.external))}&port=${singlePort}&protocol=${pub.protocol === 'udp' ? 'udp' : 'tcp'}`)}>Проверить сетевой участок</Button>}<p className="text-xs text-text-secondary">Источник пакета задаётся отдельно в расчёте NetTrace.</p></div><Arrow />
       <div className={BOX}><Shield size={17} className="text-primary" /><h3 className="break-all font-semibold">{data.device.name}</h3><p className="break-all">NAT: {display(pub.external)} → {display(pub.internal)}</p><p>Тип: {display(pub.kind)}</p><p className="break-all text-xs">Правило: {display(pub.nat_rule_id)}</p><p className="text-xs text-text-secondary">Сбор: {dateText(data.snapshot.collected_at)} · {data.snapshot.snapshot_set_id}</p><details><summary className="cursor-pointer text-xs">Основание связи</summary><p className="mt-2 break-all font-mono text-xs">{display(data.rule)}</p><p className="break-all text-xs">Снимок политики: {display(data.snapshot.policy)}</p></details></div><Arrow />
       {data.candidates.length ? <CandidatePath key={candidateKey(data.candidates, data.candidate_total)} candidates={data.candidates} total={data.candidate_total} trail={[]} /> : <div className={BOX}><h3 className="font-semibold">Связь с nginx не найдена</h3><p>Нужны конфигурация и IP сервера после NAT. Откройте nginx и задайте IP в «IP сервера для связи с NetTrace».</p><Button onClick={() => navigate('/radar')}>Серверы nginx</Button></div>}
     </div></div>
   </section>
 }
-export function PathsPage() {
-  const qc = useQueryClient()
-  const { path, navigate } = useRouter()
-  const [q, setQ] = useState(''), [offset, setOffset] = useState(0)
+const columns = [
+  ['external', 'Внешний адрес'], ['internal', 'Внутренний адрес'], ['protocol', 'Протокол'],
+  ['ports', 'Порты'], ['firewall', 'Firewall'],
+] as const
+type SortField = typeof columns[number][0]
+
+export function PathsPage({ section }: { section: string }) {
+  const { path } = useRouter()
+  const params = useSearchParams()
+  const [q, setQ] = useState(() => params.get('q') ?? ''), [offset, setOffset] = useState(0)
+  const [sort, setSort] = useState<{ field: SortField; direction: 'asc' | 'desc' }>({ field: 'external', direction: 'asc' })
+  function sortBy(field: SortField) {
+    setSort(prev => ({ field, direction: prev.field === field && prev.direction === 'asc' ? 'desc' : 'asc' }))
+    setOffset(0)
+  }
   const match = /^\/radar\/paths\/(\d+)\/(\d+)$/.exec(path)
-  const query = useQuery({ queryKey: ['radar', 'publications', q, offset], queryFn: () => api.get<PublicationList>(`${PATHS}/publications?q=${encodeURIComponent(q)}&offset=${offset}&limit=50`) })
-  return <div className="space-y-4"><p className="text-sm text-text-secondary">Выберите NAT-публикацию, затем проследите выбранную ветвь через nginx до сервиса. Альтернативные виртуальные серверы, маршруты и backend-узлы доступны в списках.</p><div className="flex gap-2"><input className={`${FIELD} min-w-0 flex-1`} aria-label="Поиск публикаций" placeholder="Внешний / внутренний IP или firewall" value={q} onChange={e => { setQ(e.target.value); setOffset(0) }} /><Button onClick={() => qc.invalidateQueries({ queryKey: ['radar'] })}>Обновить данные</Button>{match && <Button onClick={() => navigate('/radar/paths')}>Закрыть путь</Button>}</div>
-    {query.isPending && <p role="status">Загрузка публикаций…</p>}{query.error && <p role="alert">{query.error.message}</p>}{query.data && <>
-      {!query.data.snapshot ? <p>Нет текущей выгрузки NetTrace. Настройте подключение и запустите синхронизацию.</p> : <><p className="text-xs text-text-secondary">Набор {query.data.snapshot.snapshot_set_id} · {dateText(query.data.snapshot.collected_at)} · публикаций найдено: {query.data.total}</p><WarningList items={query.data.snapshot.warnings} /></>}
-      {!!query.data.incomplete_devices && <p className="text-sm text-kind-2">Устройств без достаточных данных о публикациях: {query.data.incomplete_devices}. Пустая выдача не означает отсутствия внешнего доступа.</p>}
-      <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{['Внешний адрес', 'После NAT', 'Протокол / порты', 'Firewall'].map(v => <th className="p-2" key={v}>{v}</th>)}</tr></thead><tbody>{query.data.items.map(item => <tr key={`${item.device_row_id}-${item.publication_index}`} className="border-t border-border"><td className="p-2"><button className="text-primary underline" onClick={() => navigate(`/radar/paths/${item.device_row_id}/${item.publication_index}`)}>{display(item.publication.external)}</button></td><td className="p-2">{display(item.publication.internal)}</td><td className="p-2">{display(item.publication.protocol)} / {display(item.publication.ports)}</td><td className="p-2">{item.device_name}</td></tr>)}</tbody></table></div>
-      {query.data.total > 50 && <div className="flex gap-2"><Button disabled={!offset} onClick={() => setOffset(offset - 50)}>Назад</Button><span>{offset / 50 + 1}</span><Button disabled={offset + 50 >= query.data.total} onClick={() => setOffset(offset + 50)}>Далее</Button></div>}
-    </>}{match && <PublicationDetail key={`${match[1]}-${match[2]}`} device={Number(match[1])} index={Number(match[2])} />}</div>
+  const overview = section === '/radar'
+  const access = section === '/radar/access'
+  const query = useQuery({ queryKey: ['radar', 'publications', q, offset, access, sort.field, sort.direction],
+    queryFn: () => api.get<PublicationList>(`${PATHS}/publications?q=${encodeURIComponent(q)}&offset=${offset}&limit=50&with_checks=${access}&sort=${sort.field}&direction=${sort.direction}`), enabled: !match, staleTime: access ? 0 : undefined, refetchInterval: access ? 30000 : false })
+  if (match) return <><Link className="text-sm text-primary underline" to="/radar/paths">← Публикации</Link>
+    <PublicationDetail key={path} device={Number(match[1])} index={Number(match[2])} /></>
+  return <div className="space-y-4">
+    {access && <p className="text-sm text-text-secondary">Выберите публикацию для проверки входящего потока по правилам firewall. NetTrace учитывает порядок фильтрации и NAT на устройстве.</p>}
+    {section === '/radar/paths' && <p className="text-sm text-text-secondary">Выберите публикацию, чтобы проследить путь через nginx до приложения.</p>}
+    <label className="block space-y-1 text-sm"><span>{overview ? 'Поиск по IP или сервису' : 'Найти публикацию'}</span>
+      <input className={FIELD + ' w-full'} placeholder="IP до или после NAT, HTTPS, TCP/443, UDP или имя firewall" value={q}
+        onChange={e => { setQ(e.target.value); setOffset(0) }} /></label>
+    {query.isPending && <p role="status">Загрузка публикаций…</p>}{query.error && <p role="alert">{query.error.message}</p>}
+    {query.data && <>
+      {!query.data.snapshot ? <p>{query.data.configured ? 'Выгрузки ещё нет. Запустите синхронизацию NetTrace.' : 'Сохранённого снимка NetTrace нет. Для первой выгрузки настройте подключение в настройках Радара.'}</p> : <>
+        <p className="text-sm text-text-secondary">Публикаций: {query.data.total} · Снимок от {dateText(query.data.snapshot.collected_at)}</p>
+        {!query.data.configured && <p className="text-sm text-text-secondary">{offlineNotice}</p>}
+        <WarningList items={query.data.snapshot.warnings} />
+      </>}
+      {!!query.data.incomplete_devices && <p className="text-sm text-kind-2">Firewall с неполными данными о публикациях: {query.data.incomplete_devices}.</p>}
+      {query.data.snapshot && !query.data.total && <p>{q ? 'Публикации по запросу не найдены.' : 'В доступных данных публикаций нет.'}</p>}
+      {query.data.items.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+        <thead><tr>{columns.map(([field, label]) => {
+          const selected = sort.field === field
+          const Icon = selected ? (sort.direction === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown
+          return <th scope="col" key={field} className="p-2" aria-sort={selected ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined}>
+            <button type="button" className="inline-flex items-center gap-1.5 rounded text-left hover:text-primary focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => sortBy(field)}>
+              {label}<Icon size={14} aria-hidden className={selected ? 'text-primary' : 'text-text-secondary'} />
+            </button></th>
+        })}{access && <th scope="col" className="p-2">Недавняя проверка потока</th>}</tr></thead>
+        <tbody>{query.data.items.map(item => {
+          const key = `${item.device_row_id}/${item.publication_index}`, pub = item.publication
+          const to = section === '/radar/paths' ? '/radar/paths/' + key : '/radar/access/' + key
+          return <tr key={key} className="border-t border-grid hover:bg-row-hover">
+            <td className="p-2"><Link className="text-primary underline" to={to}>{display(pub.external)}</Link></td>
+            <td className="p-2">{display(pub.internal)}</td><td className="p-2">{display(pub.protocol).toUpperCase()}</td><td className="p-2">{display(pub.ports)}</td>
+            <td className="p-2">{item.device_name}</td>
+            {access && <td className="p-2">{item.latest_check ? <>
+              <Link to={to} className="font-medium text-primary underline">{verdicts[item.latest_check.verdict]}</Link>
+              <p className="text-xs text-text-secondary">{item.latest_check.request.source.address} → {item.latest_check.request.protocol.toUpperCase()}/{item.latest_check.request.destination.port} · {dateText(item.latest_check.finished_at)}
+                {item.latest_check.zone === 'unknown' && ' · зона входа неизвестна'}</p>
+            </> : <Link to={to} className="text-primary underline">{query.data.configured ? 'Проверить поток' : 'Открыть публикацию'}</Link>}</td>}</tr>
+        })}</tbody></table></div>}
+      {query.data.total > 50 && <div className="flex items-center gap-2"><Button disabled={!offset} onClick={() => setOffset(offset - 50)}>Назад</Button>
+        <span>{offset + 1}–{Math.min(offset + 50, query.data.total)} из {query.data.total}</span>
+        <Button disabled={offset + 50 >= query.data.total} onClick={() => setOffset(offset + 50)}>Далее</Button></div>}
+    </>}
+  </div>
 }

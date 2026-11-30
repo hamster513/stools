@@ -89,6 +89,7 @@ def _field_discrepancies(asset: dict[str, Any], live: list[Observed], stale_days
     out: list[Discrepancy] = []
     threshold = dt.timedelta(days=stale_days)
     newest = max((_seen(o) for o in live), default=_EPOCH)
+    preserved_ips = {normalize_ip(ip) for ip in asset.get("preserved_ips", [])}
     for name in COMPARED:
         current = str(asset.get(name) or "")
         reference = _norm(name, current)
@@ -98,10 +99,21 @@ def _field_discrepancies(asset: dict[str, Any], live: list[Observed], stale_days
         # вручную значения его может не быть, тогда опора — самое свежее вообще.
         ref = max((o for o in live if _norm(name, getattr(o, name)) == reference), key=_seen, default=None)
         ref_seen = _seen(ref) if ref else newest
+        # VM подтверждает одновременное наличие интерфейсов; старый снимок не
+        # опровергает более новое наблюдение о смене адреса.
+        confirmed_ips: set[str] = set()
+        latest_vm = max((_seen(o) for o in live if o.source == "vm"), default=_EPOCH)
+        if name == "ip":
+            for vm in live:
+                ips = {normalize_ip(value) for value in [vm.ip, *vm.ips]}
+                if vm.source == "vm" and _seen(vm) == latest_vm and reference in ips and newest - _seen(vm) < threshold:
+                    confirmed_ips.update(ips)
         for o in live:
             value = getattr(o, name)
             mine = _norm(name, value)
             if not mine or mine == reference or (name == "ip" and reference in {normalize_ip(x) for x in o.ips}):
+                continue
+            if name == "ip" and mine in preserved_ips | confirmed_ips:
                 continue
             # Публичный и частный адрес одного хоста — NAT, а не разногласие: сравниваются адреса одной области.
             if name == "ip" and _is_global(mine) != _is_global(reference):

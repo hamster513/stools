@@ -24,8 +24,10 @@ from sqlalchemy.orm import Session
 from api.db.models import AppSetting
 from api.jobs import JobHandle
 from api.modules.attack.services.attack_bundle import BundleDiff, accept, diff
+from api.outbound_proxy import load_proxy
 from api.settings import get_settings
 from kbaudit.attack.bundle import AttackBundle, load_bundle
+from kbaudit.outbound_http import client_options, download_stream
 
 PENDING_KEY = "attack.pending"
 SOURCE_ONLINE = "online"
@@ -70,7 +72,7 @@ def download(
         client = http or stack.enter_context(
             httpx.Client(timeout=600.0, follow_redirects=True)
         )
-        with client.stream("GET", url) as r:
+        with download_stream(client, url) as r:
             if r.status_code != 200:
                 raise ValueError(f"{url}: HTTP {r.status_code}")
             total = int(r.headers.get("content-length") or 0) or None
@@ -99,13 +101,10 @@ def run_download(
     handle.stage("download", message=url)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "enterprise-attack.json"
-        download(
-            url,
-            path,
-            handle,
-            http_factory() if http_factory else None,
-            max_bytes=MAX_BUNDLE_BYTES,
-        )
+        with http_factory() if http_factory else httpx.Client(
+            timeout=600.0, follow_redirects=True, **client_options(load_proxy(db).url_for("updates"))
+        ) as http:
+            download(url, path, handle, http, max_bytes=MAX_BUNDLE_BYTES)
         handle.stage("parse", message="разбор бандла")
         bundle = load_bundle(path)
     if not bundle.techniques:

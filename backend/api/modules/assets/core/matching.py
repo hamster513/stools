@@ -54,6 +54,7 @@ class Candidate:
     domain: str
     ip: str
     observations: list[Observed]
+    preserved_ips: list[str] = field(default_factory=list)
 
 
 def is_ip(text: str) -> bool:
@@ -146,7 +147,7 @@ def _obs_keys(o: Observed) -> _Keys:
 
 
 def _candidate_keys(c: Candidate) -> _Keys:
-    total = _keys(c.name, c.fqdn, c.domain, c.ip)
+    total = _keys(c.name, c.fqdn, c.domain, c.ip, c.preserved_ips)
     for o in c.observations:
         k = _obs_keys(o)
         total.fqdns |= k.fqdns

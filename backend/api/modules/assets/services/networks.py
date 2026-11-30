@@ -32,6 +32,7 @@ from api.modules.assets.models import (
     Network,
     NetworkZoneRule,
 )
+from api.modules.assets.services.docker_registry import registry_hosts
 
 log = logging.getLogger("stools.assets")
 
@@ -278,16 +279,17 @@ def _items(db: Session, where: list[Any], by_address: bool, limit: int, offset: 
         _joined(Network, AssetZone).where(*where).order_by(*order, _inet(Network.cidr), Network.id).offset(offset).limit(limit)
     ).tuples().all()
     counts = all_network_stats(db, [n for n, _ in rows])
-    return [network_item(n, z, counts[n.id]["assets"]) for n, z in rows]
+    docker = registry_hosts(db, [n.cidr for n, _ in rows])
+    return [network_item(n, z, counts[n.id]["assets"], len(docker.get(n.cidr, []))) for n, z in rows]
 
 
-def network_item(network: Network, zone: AssetZone | None, assets: int) -> dict[str, Any]:
+def network_item(network: Network, zone: AssetZone | None, assets: int, docker_host_count: int = 0) -> dict[str, Any]:
     return {
         "id": network.id, "cidr": network.cidr, "title": network.title, "zone": network.zone,
         "zone_title": zone.title if zone is not None else None, "placement": zone.placement if zone is not None else "",
         "internet_facing": zone.internet_facing if zone is not None else False, "zone_source": network.zone_source,
         "vlan": network.vlan, "site": network.site, "tags": list(network.tags or []), "implicit_tags": list(network.implicit_tags or []),
-        "origin": network.origin, "assets": assets,
+        "origin": network.origin, "assets": assets, "docker_host_count": docker_host_count,
     }
 
 
@@ -348,7 +350,8 @@ def network_detail(db: Session, network_id: int) -> dict[str, Any]:
     refs = select(Network.id, Network.cidr, Network.title)
     inside = _inet(Network.cidr).op("<<")(me)
     return {
-        **network_item(network, zone, network_stats(db, network)["assets"]),
+        **network_item(network, zone, network_stats(db, network)["assets"],
+                       len(registry_hosts(db, [network.cidr]).get(network.cidr, []))),
         "confidential": zone.confidential if zone is not None else False,
         "description": network.description, "owner": network.owner, "zone_rule_id": network.zone_rule_id,
         "zone_rule": None if rule is None else {"id": rule.id, "match": rule.match, "value": rule.value, "position": rule.position},

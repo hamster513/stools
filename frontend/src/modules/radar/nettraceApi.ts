@@ -1,5 +1,6 @@
 import { api } from '@/api/client'
 
+export const offlineNotice = 'Показан сохранённый снимок NetTrace. Для синхронизации и новых расчётов требуется активное подключение.'
 export const NETTRACE = '/api/radar/nettrace'
 export interface Connection { url: string; api_token_set: boolean; ca_pem: string; enabled: boolean; generation: number }
 export interface PathRequest { source: { address: string; entry_device_id?: string; entry_interface?: string }; destination: { address: string; port: number }; protocol: 'tcp' | 'udp' }

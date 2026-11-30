@@ -43,8 +43,8 @@ def serving(server, context=None):
         thread.join(timeout=2)
 
 
-def test_direct_http_connect_https_proxy_and_failure_no_fallback(certificates):
-    context, pem = certificates
+@contextmanager
+def loopback_proxy(context, scheme, expected_auth):
     requests, tunnels = [], []
     class Origin(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -64,13 +64,15 @@ def test_direct_http_connect_https_proxy_and_failure_no_fallback(certificates):
                 key, value = line.split(':', 1)
                 headers[key.lower()] = value.strip()
             tunnels.append((first, headers))
-            if headers.get('proxy-authorization') != 'Basic ' + base64.b64encode(b'proxy:secret').decode():
+            if headers.get('proxy-authorization') != expected_auth:
                 self.wfile.write(b'HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n')
                 self.wfile.flush()
                 return
             target = first.split()[1]
-            host, port = target.rsplit(':', 1)
-            with socket.create_connection((host, int(port)), timeout=5) as upstream:
+            if target != f'localhost:{origin}':
+                self.wfile.write(b'HTTP/1.1 403 Forbidden\r\n\r\n')
+                return
+            with socket.create_connection(('127.0.0.1', origin), timeout=5) as upstream:
                 self.wfile.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
                 self.wfile.flush()
                 while True:
@@ -83,23 +85,59 @@ def test_direct_http_connect_https_proxy_and_failure_no_fallback(certificates):
                             return
                         (upstream if src is self.connection else self.connection).sendall(data)
     with serving(ThreadingHTTPServer(('127.0.0.1', 0), Origin), context) as origin:
-        base = {'url': f'https://localhost:{origin}', 'token': 'private-token', 'ca_pem': pem}
+        with serving(socketserver.ThreadingTCPServer(('127.0.0.1', 0), Proxy), context if scheme == 'https' else None) as port:
+            yield origin, port, requests, tunnels
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_direct_http_connect_https_proxy_and_failure_no_fallback(certificates, scheme):
+    context, pem = certificates
+    auth = "Basic " + base64.b64encode(b"proxy:secret").decode()
+    with loopback_proxy(context, scheme, auth) as (origin, port, requests, tunnels):
+        base = {"url": f"https://localhost:{origin}", "token": "private-token", "ca_pem": pem}
         with CollectorClient(TrendConnectionIn(**base)) as client:
             expected = client.info()
-        for scheme in ('http', 'https'):
-            with serving(socketserver.ThreadingTCPServer(('127.0.0.1', 0), Proxy), context if scheme == 'https' else None) as port:
-                config = {**base, 'proxy_enabled': True, 'proxy_scheme': scheme, 'proxy_host': 'localhost',
-                          'proxy_port': port, 'proxy_username': 'proxy', 'proxy_password': 'secret', 'proxy_ca_pem': pem}
-                with CollectorClient(TrendConnectionIn(**config)) as client:
-                    assert client.info() == expected
-                before = len(requests)
-                with CollectorClient(TrendConnectionIn(**{**config, 'proxy_password': 'wrong'})) as client:
-                    with pytest.raises(CollectorError, match='прокси'):
-                        client.info()
-                assert len(requests) == before
-        assert len(requests) == 3
-        assert all(auth == 'Bearer private-token' and proxy_auth is None for _, auth, proxy_auth in requests)
-        assert all('authorization' not in headers for _, headers in tunnels)
-        with CollectorClient(TrendConnectionIn(**{**base, 'ca_pem': ''})) as client:
-            with pytest.raises(CollectorError, match='TLS'):
+        config = {**base, "proxy_enabled": True, "proxy_scheme": scheme, "proxy_host": "localhost",
+                  "proxy_port": port, "proxy_username": "proxy", "proxy_password": "secret", "proxy_ca_pem": pem}
+        with CollectorClient(TrendConnectionIn(**config)) as client:
+            assert client.info() == expected
+        with CollectorClient(TrendConnectionIn(**{**config, "proxy_password": "wrong"})) as client:
+            with pytest.raises(CollectorError, match="прокси"):
                 client.info()
+        assert len(requests) == 2
+        assert all(token == "Bearer private-token" and proxy_auth is None for _, token, proxy_auth in requests)
+        assert all("authorization" not in headers for _, headers in tunnels)
+        with CollectorClient(TrendConnectionIn(**{**base, "ca_pem": ""})) as client:
+            with pytest.raises(CollectorError, match="TLS"):
+                client.info()
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("basic", [False, True])
+def test_platform_proxy_tunnel(certificates, tmp_path, monkeypatch, scheme, basic):
+    from urllib.request import Request
+
+    from pydantic import SecretStr
+
+    from api.outbound_proxy import StoredProxy
+    from kbaudit.attack.provider import ModelError, remote_json
+
+    context, pem = certificates
+    ca = tmp_path / "trust.pem"
+    ca.write_text(pem)
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca))
+    monkeypatch.setenv("NO_PROXY", "*")
+    password = "p@ss:%/+#"
+    auth = "Basic " + base64.b64encode(("a@b:" + password).encode()).decode() if basic else None
+    with loopback_proxy(context, scheme, auth) as (origin, port, requests, tunnels):
+        config = StoredProxy(enabled=True, address=f"{scheme}://localhost:{port}",
+                             auth="basic" if basic else "none", username="a@b", password=SecretStr(password))
+        request = Request(f"https://localhost:{origin}/models", headers={"Authorization": "Bearer model-token"})
+        assert remote_json(request, 5, config.url_for("llm"))["collector_id"] == "test"
+        assert requests == [("/models", "Bearer model-token", None)]
+        assert len(tunnels) == 1 and tunnels[0][1].get("proxy-authorization") == auth
+        assert "authorization" not in tunnels[0][1]
+        wrong = config.model_copy(update={"auth": "basic", "password": SecretStr("incorrect")})
+        with pytest.raises(ModelError, match="407") as exc:
+            remote_json(request, 5, wrong.url_for("llm"))
+        assert "incorrect" not in str(exc.value) and len(requests) == 1 and len(tunnels) == 2

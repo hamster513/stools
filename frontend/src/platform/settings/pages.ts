@@ -15,6 +15,7 @@ import { SchedulesPage } from './pages/SchedulesPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { AccessPage } from './pages/AccessPage'
 import { AuditPage } from './pages/AuditPage'
+import { ProxyPage } from './pages/ProxyPage'
 import { MailPage } from './pages/MailPage'
 import { LlmPage } from './pages/LlmPage'
 import { AttackSettingsPage } from './pages/AttackSettingsPage'
@@ -34,6 +35,7 @@ export const PAGES = new Map<string, { page: ComponentType; nested?: boolean; ne
   // «Доступ» сам разбирает хвост пути: вкладки и карточки групп и ролей.
   ['access', { page: AccessPage, nested: true, need: ['platform', 'read'] }],
   ['audit', { page: AuditPage, need: ['platform', 'read'] }],
+  ['proxy', { page: ProxyPage, need: ['platform', 'admin'] }],
   ['mail', { page: MailPage, need: ['platform', 'admin'] }],
   ['llm', { page: LlmPage, need: ['platform', 'admin'] }],
   ['attack', { page: AttackSettingsPage, need: ['attack', 'write'] }],

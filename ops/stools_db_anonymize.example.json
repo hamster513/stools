@@ -2,7 +2,7 @@
   "format": "stools-db-anonymize/1",
   "case_sensitive": false,
   "replacements": [
-    {"from": "corp.example", "to": "lab.example"},
+    {"from": "corp.example", "to": "lab.example", "preserve_case": true},
     {"from": "DC=corp,DC=example", "to": "DC=lab,DC=example"},
     {"from": "EXAMPLECORP", "to": "LABDOMAIN"},
     {"from": "alice", "to": "person-0001"},

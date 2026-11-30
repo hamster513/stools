@@ -19,6 +19,7 @@ import { useCan } from '@/lib/can'
 import { cn } from '@/lib/cn'
 import { Link } from '@/lib/router'
 import { SectionTitle } from './AssetDrawer'
+import { DockerNetworkHosts } from './DockerNetworksPanel'
 
 const LINK_BUTTON = 'text-left text-text hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring rounded'
 const TAG = 'rounded border border-grid px-1 text-[10px] text-text-secondary'
@@ -87,6 +88,11 @@ function Card({ n, onOpen }: { n: Network; onOpen: (id: number) => void }) {
         <dt className="text-text-secondary">Активов</dt>
         <dd><Link to={`/assets/list?network_id=${n.id}`} className="font-mono text-text hover:text-primary hover:underline">{num(n.assets)}</Link></dd>
       </dl>
+      {n.docker_host_count > 0 && <>
+        <SectionTitle>Docker-сеть · хостов {num(n.docker_host_count)}</SectionTitle>
+        <p className="mb-2 text-text-secondary">Внутри CIDR найдены Docker-адреса указанных хостов. Этот диапазон может также использоваться другими активами.</p>
+        <DockerNetworkHosts key={n.cidr} cidr={n.cidr} />
+      </>}
       <SectionTitle>Объемлющие сети ({num(n.parents.length)})</SectionTitle>
       {n.parents.length === 0 ? <p className="text-text-secondary">нет</p> : <RefList refs={n.parents} onOpen={onOpen} />}
       <SectionTitle>Вложенные сети ({num(n.children_count)})</SectionTitle>

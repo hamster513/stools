@@ -1,7 +1,5 @@
 """Platform SMTP configuration and an explicit test message. RBAC is centralized."""
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
@@ -17,24 +15,9 @@ from api.platform.mail import (
     save_mail,
     send_test_email,
 )
+from api.secret_route import SecretFormRoute
 
-
-class MailRoute(APIRoute):
-    def get_route_handler(self):
-        original = super().get_route_handler()
-
-        async def handler(request):
-            try:
-                return await original(request)
-            except RequestValidationError as exc:
-                # Pydantic model-level errors otherwise echo the complete form,
-                # including the plaintext password. Keep only safe diagnostics.
-                errors = [{key: error[key] for key in ('loc', 'msg', 'type')} for error in exc.errors()]
-                raise HTTPException(422, errors) from None
-        return handler
-
-
-router = APIRouter(prefix='/mail', tags=['settings'], route_class=MailRoute)
+router = APIRouter(prefix='/mail', tags=['settings'], route_class=SecretFormRoute)
 
 
 @router.get('', response_model=MailView)

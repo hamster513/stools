@@ -199,7 +199,8 @@ def postgres(image, *, debug_log=None):
     resources_started = False
     pg = Postgres(name, debug_log=debug_log)
     try:
-        if inspect("image", image) is None:
+        image_info = inspect("image", image)
+        if image_info is None:
             raise MaskError(
                 "Нужен локальный образ PostgreSQL. Загрузите его заранее: docker pull <образ из --postgres-image>."
             )
@@ -229,7 +230,11 @@ def postgres(image, *, debug_log=None):
             "-e",
             "PGCLIENTENCODING=UTF8",
             image,
+            *(image_info["Config"].get("Cmd") or ["postgres"]),
+            "-c",
+            "listen_addresses=127.0.0.1",
         )
+        # The image's init server accepts Unix sockets. Only the final server listens on loopback.
         for _ in range(120):
             ready = subprocess.run(
                 [
@@ -237,6 +242,8 @@ def postgres(image, *, debug_log=None):
                     "exec",
                     name,
                     "pg_isready",
+                    "-h",
+                    "127.0.0.1",
                     "-U",
                     "postgres",
                     "-d",
@@ -394,6 +401,7 @@ def run(
     source_secret_env=None,
     *,
     debug=None,
+    skip_nginx_originals=False,
 ):
     rules = load_config(config_path)
     config_path = Path(config_path)
@@ -445,7 +453,7 @@ def run(
             if (current.st_size, current.st_mtime_ns, current.st_ino) != source_state:
                 raise MaskError("Исходный дамп изменился во время чтения.")
             report, target_secret, tables, sequences = clone(
-                pg, rules, stage, source_secret
+                pg, rules, stage, source_secret, skip_nginx_originals=skip_nginx_originals
             )
             pg.phase("Создание обезличенного бэкапа...")
             backup(pg, bundle, TARGET)
@@ -485,6 +493,7 @@ def run(
                     "scope": "explicit-config-and-stand-credential-reset",
                     "physical_size_preserved": False,
                     "source_configuration_included": False,
+                    "skip_nginx_originals": skip_nginx_originals,
                 }
             )
             write_private(
@@ -547,6 +556,11 @@ def main():
         help="имя переменной окружения с исходным ключом, если нужно сохранить зашифрованные конфигурации",
     )
     parser.add_argument(
+        "--skip-nginx-originals",
+        action="store_true",
+        help="перенести снимки Радара, разобранный JSON и связи без исходников nginx и их SHA-256",
+    )
+    parser.add_argument(
         "--show-conflicting-ips",
         action="store_true",
         help="при конфликте вывести в stderr конкретный IP или диапазон и пару подсетей from/to",
@@ -574,6 +588,7 @@ def main():
                 args.postgres_image,
                 args.source_secret_env,
                 debug=debug,
+                skip_nginx_originals=args.skip_nginx_originals,
             )
         return 0
     except MaskError as error:

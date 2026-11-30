@@ -168,3 +168,34 @@ def test_cluster_virtual_names_are_not_hosts() -> None:
     node = run([ad_obj("node", "N1", 1)])
     assert "no_av" in codes(node)
     assert "ad_inactive" in codes(run([ad_obj("node", "N2", 200)]))
+
+
+def test_vm_confirms_two_interfaces_across_sources():
+    rt = Observed(source="rt", source_key="rt", ip="10.20.0.9", seen_at=days_ago(60))
+    v = vm("10.10.0.9", 2)
+    v.ips = ["10.10.0.9", "10.20.0.9"]
+    observations = [rt, v, ksc("10.10.0.9", 0)]
+    assert not [d for d in run(observations) if d.field == "ip"]
+    # Gone / genuinely old VM evidence must not hide an actual address change.
+    v.gone_at = NOW
+    assert any(d.field == "ip" and d.value == rt.ip for d in run(observations))
+    v.gone_at = None
+    v.seen_at = days_ago(40)
+    assert any(d.field == "ip" and d.value == rt.ip for d in run(observations))
+    v.seen_at = days_ago(2)
+    v.ips = ["10.10.0.9"]
+    assert any(d.field == "ip" and d.value == rt.ip for d in run(observations))
+
+
+def test_vm_multi_address_confirmation_normalizes_ipv6():
+    rt = Observed(source="rt", source_key="rt", ip="2001:0DB8:2::9", seen_at=days_ago(60))
+    v = vm("2001:db8:1::9", 1)
+    v.ips = [v.ip, "2001:db8:2::9"]
+    assert not [d for d in run([rt, v, ksc(v.ip, 0)]) if d.field == "ip"]
+
+
+def test_newer_vm_observation_supersedes_older_multi_interface_evidence():
+    rt = Observed(source="rt", source_key="rt", ip="10.20.0.9", seen_at=days_ago(60))
+    old = vm("10.10.0.9", 10); old.ips = [old.ip, rt.ip]
+    new = vm("10.10.0.9", 0); new.source_key = 'new'; new.ips = [new.ip]
+    assert any(d.field == "ip" and d.value == rt.ip for d in run([rt, old, new]))

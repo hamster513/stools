@@ -13,6 +13,7 @@ from api.db.base import get_db
 from api.db.models import AppUser
 from api.deps import get_current_user
 from api.modules.assets.routers.assets import EXPORT_ALL, MAX_LIMIT, _check
+from api.modules.assets.services.docker_registry import docker_hosts, docker_registry
 from api.modules.assets.services.networks import (
     ORIGINS,
     PLACEMENTS,
@@ -154,6 +155,19 @@ def export_networks(
         for n in networks_for_export(db, **filters, limit=EXPORT_ALL)
     ]
     return export_response(fmt, EXPORT_COLUMNS, rows, module="assets", name="networks")
+
+
+@router.get("/docker")
+def get_docker_networks(db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user)) -> dict[str, Any]:
+    return docker_registry(db)
+
+
+@router.get("/docker/hosts")
+def get_docker_hosts(
+    cidr: str, limit: int = Query(default=100, ge=1, le=MAX_LIMIT), offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return docker_hosts(db, _errors(normalize_cidr, cidr), limit, offset)
 
 
 @router.get("/{network_id}")

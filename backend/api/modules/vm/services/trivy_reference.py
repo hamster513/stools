@@ -16,7 +16,9 @@ from api.modules.vm.core.trivy_db_archive import download_database
 from api.modules.vm.services import trivy_scan, trivy_update
 from api.modules.vm.services.jobs import JobCancelled, JobHandle
 from api.modules.vm.sync_models import VmRefSyncState
+from api.outbound_proxy import load_proxy
 from api.settings import get_settings
+from kbaudit.outbound_http import client_options
 
 
 @dataclass(frozen=True)
@@ -103,7 +105,9 @@ def download(db: Session, handle: JobHandle, mode: str, http_factory: Callable[[
     with tempfile.TemporaryDirectory(dir=data_dir) as directory:
         work = Path(directory)
         archive = work / "trivy.zip"
-        with http_factory() if http_factory else httpx.Client(follow_redirects=True) as client:
+        with http_factory() if http_factory else httpx.Client(
+            follow_redirects=True, **client_options(load_proxy(db).url_for("updates"))
+        ) as client:
             downloaded = download_database(archive, work / "cache", ReferenceTransport(client, handle, work),
                                            lambda msg: handle.tick(0, message=msg), "ru", active_digest=digest)
         if handle.cancelled():

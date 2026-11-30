@@ -7,7 +7,7 @@ import { FINDING_SUMMARY_KEY, FINDINGS_MINE_KEY } from '@/platform/findings/quer
 import type { FindingSummary } from '@/platform/findings/types'
 import type {
   AdConnectionRef, AssetDetail, AssetPatch, AssetSettings, AssetsOverview, AssetsQuery, AssetsResponse, BulkPatch, DiscrepancyBulk, DnsIn, DnsServer, GroupDetail, GroupExpanded,
-  GroupsQuery, GroupsResponse, Job, Network, NetworkIn, NetworkList, NetworksQuery,
+  DockerNetworkHost, DockerNetworkSummary, GroupsQuery, GroupsResponse, Job, MergeSuggestions, Network, NetworkIn, NetworkList, NetworksQuery,
   NetworkSchedule, PinnableField, Racktables, RacktablesIn, ScheduleIn, SyncStatus, UserDetail, UserPatch, UsersQuery, UsersResponse, Zone, ZoneIn,
   ZonePatch, ZoneRule, ZoneRuleIn, ZoneRulePreview,
 } from './types'
@@ -58,6 +58,7 @@ function useAssetMutation<V>(fn: (vars: V) => Promise<AssetDetail>) {
       qc.setQueryData(['assets-asset', detail.id], detail)
       qc.invalidateQueries({ queryKey: ['assets-list'] })
       qc.invalidateQueries({ queryKey: ['assets-asset'] })
+      qc.invalidateQueries({ queryKey: ['assets-merge-suggestions'] })
     },
   })
 }
@@ -71,7 +72,7 @@ export function usePinField(id: number) {
 }
 
 export function useMergeAssets(id: number) {
-  return useAssetMutation<number>((otherId) => api.post(`/api/assets/assets/${id}/merge`, { other_id: otherId }))
+  return useAssetMutation<{ other_id: number; preserve_ips: boolean }>((body) => api.post(`/api/assets/assets/${id}/merge`, body))
 }
 
 export function useDetachObservation() {
@@ -480,4 +481,24 @@ export function useSaveDnsSchedule(dnsId: number) {
 
 export function useDeleteDnsSchedule(dnsId: number) {
   return useDnsMutation<void, void>(() => api.del(`/api/assets/dns/${dnsId}/schedule`))
+}
+
+export function useDockerNetworks() {
+  return useQuery<{ items: DockerNetworkSummary[] }, ApiRequestError>({
+    queryKey: ['assets-networks', 'docker'], queryFn: () => api.get('/api/assets/networks/docker'),
+  })
+}
+
+export function useDockerNetworkHosts(cidr: string, offset: number) {
+  return useQuery<{ total: number; items: DockerNetworkHost[] }, ApiRequestError>({
+    queryKey: ['assets-networks', 'docker-hosts', cidr, offset],
+    queryFn: () => api.get(`/api/assets/networks/docker/hosts${buildQuery({ cidr, offset, limit: 100 })}`),
+  })
+}
+
+export function useMergeSuggestions(q: string, offset: number) {
+  return useQuery<MergeSuggestions, ApiRequestError>({
+    queryKey: ['assets-merge-suggestions', q, offset],
+    queryFn: () => api.get(`/api/assets/assets/merge-suggestions${buildQuery({ q, offset, limit: 50 })}`),
+  })
 }

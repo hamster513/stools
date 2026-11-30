@@ -1,12 +1,14 @@
 import { useState } from 'react'
-import { Radar, Settings } from 'lucide-react'
+import { Cable, Globe, List, Network, Radar, Server, Settings, type LucideIcon } from 'lucide-react'
 import { AppShell } from '@/components/layout/AppShell'
 import { Button } from '@/components/ui/Button'
 import { FIELD } from '@/components/ui/Field'
-import { useRouter } from '@/lib/router'
+import { Link, Redirect, useRouter } from '@/lib/router'
 import { useCan } from '@/lib/can'
 import { dateText, useServers } from './api'
 import { PathsPage } from './PathsPage'
+import { InternetPublication } from './InternetPublication'
+import { ScanFactoryPage } from './ScanFactory'
 import { NettracePage } from './NettracePage'
 import { SnapshotPage } from './SnapshotPage'
 
@@ -29,13 +31,39 @@ function ServersPage() {
   </div>
 }
 
+const sections: { to: string; label: string; icon: LucideIcon }[] = [
+  { to: '/radar', label: 'Обзор', icon: List },
+  { to: '/radar/access', label: 'Доступ из интернета', icon: Globe },
+  { to: '/radar/paths', label: 'Пути к приложениям', icon: Network },
+  { to: '/radar/nginx', label: 'Конфиги reverse proxy (nginx)', icon: Server },
+  { to: '/radar/nettrace', label: 'NetTrace', icon: Cable },
+]
+
 export function RadarModule() {
-  const { path, navigate } = useRouter()
+  const { path, search } = useRouter()
   const { write } = useCan('radar')
-  const match = /^\/radar\/nginx\/(\d+)$/.exec(path)
-  return <AppShell><div className="h-full min-h-0 overflow-auto p-4 md:p-6"><div className="mx-auto max-w-7xl space-y-5">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h1 className="flex items-center gap-2 text-xl font-semibold"><Radar className="text-primary" />Радар</h1>{write && <Button onClick={() => navigate('/settings/radar')}><Settings size={16} />Настройки и импорт</Button>}</div>
-    {!match && <div className="flex gap-2"><Button variant={path === '/radar' ? 'primary' : 'secondary'} onClick={() => navigate('/radar')}>Nginx</Button><Button variant={path.startsWith('/radar/paths') ? 'primary' : 'secondary'} onClick={() => navigate('/radar/paths')}>Пути к приложениям</Button><Button variant={path.startsWith('/radar/nettrace') ? 'primary' : 'secondary'} onClick={() => navigate('/radar/nettrace')}>NetTrace</Button><Button variant={path === '/radar/scanfactory' ? 'primary' : 'secondary'} onClick={() => navigate('/radar/scanfactory')}>ScanFactory</Button></div>}
-    {match ? <SnapshotPage key={match[1]} id={Number(match[1])} /> : path.startsWith('/radar/paths') ? <PathsPage /> : path.startsWith('/radar/nettrace') ? <NettracePage /> : path === '/radar/scanfactory' ? <p className="rounded border border-border p-4 text-sm text-text-secondary">ScanFactory пока не подключён. Внешние наблюдения отсутствуют; доступность импортированных сервисов из интернета не подтверждена.</p> : <ServersPage />}
-  </div></div></AppShell>
+  const nginx = /^\/radar\/nginx\/(\d+)$/.exec(path)
+  const check = /^\/radar\/access\/(\d+)\/(\d+)$/.exec(path)
+  const section = sections.slice(1).find(s => path === s.to || path.startsWith(s.to + '/')) ?? sections[0]
+  const scanHosts = path === '/radar/scanfactory'
+  if (path === '/radar/search') return <Redirect to={'/radar' + search} />
+  return <AppShell sidebar={<aside className="flex w-12 shrink-0 flex-col overflow-y-auto border-r border-grid bg-surface sm:w-56">
+    <div className="flex items-center gap-2 p-3 font-semibold"><Radar className="shrink-0 text-primary" size={20} /><span className="hidden sm:inline">Радар</span></div>
+    <nav aria-label="Разделы Радара" className="space-y-0.5 px-1 sm:px-2">{sections.map(({ to, label, icon: Icon }) => {
+      const current = !scanHosts && to === section.to
+      return <Link key={to} to={to} title={label} aria-label={label} aria-current={current ? 'page' : undefined}
+        className={'flex items-center gap-2.5 rounded px-2.5 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus-ring ' + (current ? 'bg-row-selected font-medium text-primary' : 'text-text-secondary hover:bg-row-hover hover:text-text')}>
+        <Icon size={16} className="shrink-0" aria-hidden /><span className="hidden sm:inline">{label}</span>
+      </Link>
+    })}</nav>
+    {write && <Link to="/settings/radar" title="Настройки Радара" aria-label="Настройки Радара" className="m-1 mt-3 flex items-center gap-2 border-t border-grid px-2.5 py-3 text-sm text-text-secondary hover:text-text"><Settings size={16} /><span className="hidden sm:inline">Настройки</span></Link>}
+  </aside>}>
+    <div className="h-full min-h-0 overflow-auto p-4 md:p-6"><div className="mx-auto max-w-7xl space-y-4">
+      <h1 className="text-xl font-semibold">{scanHosts ? 'Хосты ScanFactory' : section.label}</h1>
+      {scanHosts ? <ScanFactoryPage /> : nginx ? <SnapshotPage key={nginx[1]} id={Number(nginx[1])} />
+        : check ? <InternetPublication key={path} device={Number(check[1])} index={Number(check[2])} />
+        : section.to === '/radar/nginx' ? <ServersPage /> : section.to === '/radar/nettrace' ? <NettracePage />
+        : <PathsPage key={section.to} section={section.to} />}
+    </div></div>
+  </AppShell>
 }

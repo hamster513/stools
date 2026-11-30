@@ -6,7 +6,7 @@ import { FIELD } from '@/components/ui/Field'
 import { useCan } from '@/lib/can'
 import { useRouter, useSearchParams } from '@/lib/router'
 import { dateText } from './api'
-import { NETTRACE, active, display, object, objects, statuses, verdicts, nettraceSync, type Device, type Evaluation, type Inventory, type PathRequest } from './nettraceApi'
+import { NETTRACE, active, display, offlineNotice, object, objects, statuses, verdicts, nettraceSync, type Device, type Evaluation, type Inventory, type PathRequest } from './nettraceApi'
 
 const LIMITATIONS: Record<string, string> = {
   single_source_address: 'Один IPv4-адрес источника', source_port_not_evaluated: 'Исходный порт не проверяется',
@@ -21,9 +21,10 @@ function Entries({ title, value }: { title: string; value: unknown }) {
   const rows = objects(value)
   return <details className="rounded border border-border p-3"><summary className="cursor-pointer">{title}: {rows.length}</summary><div className="mt-3 space-y-3">{rows.slice(page * 20, (page + 1) * 20).map((row, i) => <div key={page * 20 + i} className="border-b border-border pb-2"><Values value={row} /></div>)}{rows.length > 20 && <div className="flex gap-2"><Button disabled={!page} onClick={() => setPage(page - 1)}>Назад</Button><span>{page + 1} / {Math.ceil(rows.length / 20)}</span><Button disabled={(page + 1) * 20 >= rows.length} onClick={() => setPage(page + 1)}>Далее</Button></div>}</div></details>
 }
-function DeviceDetail({ device }: { device: Device }) {
+function DeviceDetail({ device, ruleId }: { device: Pick<Device, 'id' | 'name'>; ruleId?: string }) {
   const query = useQuery({ queryKey: ['radar', 'nettrace', 'device', device.id], queryFn: () => api.get<Record<string, unknown>>(`${NETTRACE}/devices/${device.id}`) })
-  return <section className="space-y-3 rounded border border-border p-4"><h3 className="break-all font-semibold">{device.name}</h3>{query.isPending && <p role="status">Загрузка устройства…</p>}{query.error && <p role="alert">{query.error.message}</p>}{query.data && <><Entries title="Интерфейсы" value={query.data.interfaces} /><Entries title="Правила NAT" value={query.data.rules} /><Entries title="Публикации NAT" value={query.data.publications} /><details><summary className="cursor-pointer text-sm">Снимки и статус источника</summary><Values value={{ interfaces: query.data.interfaces_meta, rules: query.data.rules_meta, publications: query.data.publications_meta }} /></details></>}</section>
+  const requested = ruleId ? objects(query.data?.rules).find(r => r.id === ruleId) : undefined
+  return <section className="space-y-3 rounded border border-border p-4"><h3 className="break-all font-semibold">{display(object(query.data?.device).name) === '—' ? device.name : display(object(query.data?.device).name)}</h3>{query.isPending && <p role="status">Загрузка устройства…</p>}{query.error && <p role="alert">{query.error.message}</p>}{query.data && <>{ruleId && <section aria-label="Выбранное правило NAT" className="rounded border border-primary p-3"><h4 className="mb-2 font-semibold">Правило NAT · {ruleId}</h4>{requested ? <Values value={requested} /> : <p role="alert">Правило не найдено в этом снимке. Откройте свежую карточку актива.</p>}</section>}<Entries title="Интерфейсы" value={query.data.interfaces} /><Entries title="Правила NAT" value={query.data.rules} /><Entries title="Публикации NAT" value={query.data.publications} /><details><summary className="cursor-pointer text-sm">Снимки и статус источника</summary><Values value={{ interfaces: query.data.interfaces_meta, rules: query.data.rules_meta, publications: query.data.publications_meta }} /></details></>}</section>
 }
 function PathForm({ entry, configured, onCreated }: { entry: Device | null; configured: boolean; onCreated: (id: number) => void }) {
   const qc = useQueryClient()
@@ -57,7 +58,7 @@ function Packet({ value }: { value: unknown }) {
   const packet = object(value)
   return <span className="break-all">{display(packet.source)} → {display(packet.destination)} · {display(packet.protocol)}:{packet.destination_port == null ? 'порт неизвестен' : display(packet.destination_port)}</span>
 }
-function EvaluationDetail({ id }: { id: number }) {
+export function EvaluationDetail({ id, publication, deviceId }: { id: number; publication?: Record<string, unknown>; deviceId?: string }) {
   const { write } = useCan('radar')
   const qc = useQueryClient()
   const query = useQuery({ queryKey: ['radar', 'nettrace', 'evaluation', id], queryFn: () => api.get<Evaluation>(`${NETTRACE}/evaluations/${id}`), refetchInterval: q => q.state.data && active(q.state.data.status) ? 2500 : false })
@@ -67,6 +68,9 @@ function EvaluationDetail({ id }: { id: number }) {
   const data = query.data
   const response = data.response
   const paths = objects(response?.paths)
+  const matchedPaths = publication && paths.filter(p => objects(p.hops).some(h => object(h.device).id === deviceId &&
+    objects(h.transformations).some(t => t.type === 'destination_nat' && t.external === publication.external &&
+      t.internal === publication.internal && (!publication.nat_rule_id || t.nat_rule_id === publication.nat_rule_id))))
   return <section className="space-y-3 rounded border border-border bg-panel p-4">
     <div className="flex flex-wrap items-center gap-3"><h2 className="font-semibold">Расчёт №{id}</h2><span role="status">{statuses[data.status] ?? data.status}</span>{write && active(data.status) && data.run_id && <Button loading={cancel.isPending} onClick={() => cancel.mutate(data.run_id!)}>Отменить</Button>}</div>
     <p className="break-all text-sm">{data.request.source.address} → {data.request.destination.address}:{data.request.destination.port} · {data.request.protocol.toUpperCase()}</p>
@@ -76,6 +80,7 @@ function EvaluationDetail({ id }: { id: number }) {
     {data.connection_changed && <p className="text-sm text-kind-2">Настройки подключения изменились. Это исторический расчёт предыдущего подключения.</p>}
     {data.status === 'done' && response && <>
       <p className="font-semibold">{verdicts[data.verdict] ?? data.verdict}</p>
+      {matchedPaths && publication?.kind !== 'identity' && <p className="text-sm">Совпадение с трансляцией выбранной публикации: {matchedPaths.length} из {paths.length} вариантов пути.</p>}
       <p className="text-sm text-text-secondary">Это оценка прямого пути до сети назначения. Работа сервиса, обратный трафик и применимость CVE не подтверждены.</p>
       {data.warnings.map(w => <p key={w} className="text-sm text-kind-2">{w}</p>)}
       <p className="break-all text-xs text-text-secondary">Оригинальный вердикт NetTrace: {display(response.verdict)} · рассчитан: {display(response.evaluated_at)} · полный: {response.complete === true ? 'да' : 'нет'} · усечён: {response.truncated === true ? 'да' : 'нет'}{data.cached_from != null && ` · повторно использован расчёт №${data.cached_from} (кэш до 15 минут)`}</p>
@@ -94,6 +99,10 @@ export function NettracePage() {
   const [offset, setOffset] = useState(0)
   const [historyOffset, setHistoryOffset] = useState(0)
   const [selected, setSelected] = useState<Device | null>(null)
+  const params = new URLSearchParams(prefill)
+  const deviceParam = params.get('device') ?? ''
+  const linkedId = /^\d+$/.test(deviceParam) ? Number(deviceParam) : 0
+  const shown = selected ?? (linkedId > 0 ? { id: linkedId, name: 'Устройство NetTrace' } : null)
   const [entry, setEntry] = useState<Device | null>(null)
   const match = /^\/radar\/nettrace\/(\d+)$/.exec(path)
   const inventory = useQuery({ queryKey: ['radar', 'nettrace', 'inventory', search, offset], queryFn: () => api.get<Inventory>(`${NETTRACE}/inventory?q=${encodeURIComponent(search)}&offset=${offset}&limit=50`), refetchInterval: 10000 })
@@ -106,14 +115,14 @@ export function NettracePage() {
     {inventory.error && <p role="alert">{inventory.error.message}</p>}
     {inventory.isPending && <p role="status">Загрузка устройств…</p>}
     {inventory.data && <section className="space-y-3">
-      {!inventory.data.configured && <p className="rounded border border-border p-4 text-sm">Подключение не настроено. Укажите адрес и ключ в «Настройки → Радар → NetTrace».</p>}
+      {!inventory.data.configured && <p className="rounded border border-border p-4 text-sm">{inventory.data.snapshot ? offlineNotice : 'Для первой выгрузки включите подключение в «Настройки → Радар → NetTrace».'}</p>}
       {inventory.data.snapshot ? <><p className="text-xs text-text-secondary">Проверено: {dateText(inventory.data.snapshot.checked_at)} · импортировано: {dateText(inventory.data.snapshot.collected_at)} · набор: {inventory.data.snapshot.snapshot_set_id}</p><p className="text-xs text-text-secondary">Снимки источника: {inventory.data.snapshot.source.oldest_collected_at ? dateText(inventory.data.snapshot.source.oldest_collected_at) : 'нет даты'} — {inventory.data.snapshot.source.newest_collected_at ? dateText(inventory.data.snapshot.source.newest_collected_at) : 'нет даты'}. Данные устройств могут быть собраны в разное время.</p>{inventory.data.snapshot.warnings.map(w => <p className="text-xs text-kind-2" key={w}>{w}</p>)}</> : inventory.data.configured && <p className="text-sm">Выгрузки ещё нет. Запустите синхронизацию. Ручной расчёт доступен и без локальной выгрузки.</p>}
       <input className={`${FIELD} w-full`} aria-label="Поиск устройств NetTrace" placeholder="Название устройства NetTrace" value={search} onChange={e => { setSearch(e.target.value); setOffset(0) }} />
       <p className="text-sm">Устройств: {inventory.data.total}</p>
       {!!inventory.data.items.length && <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{['Устройство', 'Интерфейсы', 'Правила NAT', 'Публикации', ''].map((label, i) => <th className="p-2" key={i}>{label}</th>)}</tr></thead><tbody>{inventory.data.items.map(d => <tr className="border-t border-border" key={d.id}><td className="break-all p-2"><button className="text-primary underline" onClick={() => setSelected(d)}>{d.name}</button></td><td className="p-2">{d.interfaces_count}</td><td className="p-2">{d.rules_count}</td><td className="p-2">{d.publications_status === 'ok' ? d.publications_count : publicationStatuses[d.publications_status] ?? d.publications_status}</td><td className="p-2">{write && <Button onClick={() => setEntry(d)}>Выбрать вход</Button>}</td></tr>)}</tbody></table></div>}
       {inventory.data.total > 50 && <div className="flex gap-3"><Button disabled={!offset} onClick={() => setOffset(offset - 50)}>Назад</Button><span>Страница {offset / 50 + 1}</span><Button disabled={offset + 50 >= inventory.data.total} onClick={() => setOffset(offset + 50)}>Далее</Button></div>}
     </section>}
-    {selected && <div className="space-y-2"><Button onClick={() => setSelected(null)}>Закрыть устройство</Button><DeviceDetail key={selected.id} device={selected} /></div>}
+    {shown && <div className="space-y-2"><Button onClick={() => { setSelected(null); navigate('/radar/nettrace') }}>Закрыть устройство</Button><DeviceDetail key={`${shown.id}:${params.get('rule') ?? ''}`} device={shown} ruleId={selected ? undefined : params.get('rule') ?? undefined} /></div>}
     {write && <PathForm key={`entry-${entry?.id ?? 'auto'}-${prefill}`}  entry={entry} configured={!!inventory.data?.configured} onCreated={id => { setHistoryOffset(0); navigate(`/radar/nettrace/${id}`) }} />}
     {match && <EvaluationDetail key={`evaluation-${match[1]}`} id={Number(match[1])} />}
     <section className="space-y-3"><h2 className="font-semibold">История расчётов</h2>{history.error && <p role="alert">{history.error.message}</p>}{history.isPending && <p role="status">Загрузка истории…</p>}{history.data && <><p className="text-sm text-text-secondary">Всего: {history.data.total}. Результаты сохранены в STools вместе с запросом и снимками; повторить расчёт на историческом снимке NetTrace нельзя.</p><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{['Время', 'Участок', 'Статус / результат'].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{history.data.items.map(item => <tr key={item.id} className="border-t border-border"><td className="whitespace-nowrap p-2"><button className="text-primary underline" onClick={() => navigate(`/radar/nettrace/${item.id}`)}>{dateText(item.created_at)} · №{item.id}</button></td><td className="p-2">{item.request.source.address} → {item.request.destination.address}:{item.request.destination.port} {item.request.protocol}</td><td className="p-2">{item.status === 'done' ? verdicts[item.verdict] ?? item.verdict : statuses[item.status] ?? item.status}{item.connection_changed && <p className="text-xs text-text-secondary">Предыдущее подключение</p>}</td></tr>)}</tbody></table></div>{history.data.total > 20 && <div className="flex gap-3"><Button disabled={!historyOffset} onClick={() => setHistoryOffset(historyOffset - 20)}>Назад</Button><span>{historyOffset / 20 + 1}</span><Button disabled={historyOffset + 20 >= history.data.total} onClick={() => setHistoryOffset(historyOffset + 20)}>Далее</Button></div>}</>}</section>

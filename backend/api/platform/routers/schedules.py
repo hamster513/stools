@@ -25,7 +25,8 @@ class Target:
 
 def _sources(db: Session, module: str) -> list[Target]:
     if module == "radar":
-        return [Target("nettrace_sync", 0, "Синхронизация NetTrace")]
+        return [Target("nettrace_sync", 0, "Синхронизация NetTrace"),
+                Target("scanfactory_sync", 0, "Активные хосты ScanFactory")]
     if module == "platform":
         return [Target("storage", 0, "Замер объёма хранилища"), Target("storage_cleanup", 0, "Очистка хранилища"),
                 Target("assets_read_refresh", 0, "Обновление индекса активов")]

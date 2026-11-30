@@ -281,3 +281,13 @@ def test_unknown_nat_port_or_mixed_paths_cannot_confirm_access():
     response = result()
     response['paths'][0]['verdict'] = 'unknown'
     assert service.assess(SNAP, SNAP, response, BODY)[0] == 'conditional'
+
+
+def test_pinned_publication_check_rejects_snapshot_change_before_evaluation(auth_client, db_session, fake):
+    configure(auth_client)
+    queued = auth_client.post(BASE + '/evaluations', json=BODY).json()
+    record = db_session.get(NettraceEvaluation, queued['id'])
+    record.snapshot_set_id = 'set-abcdef0123456789'
+    db_session.commit()
+    assert drain(db_session, queued['run_id']).status == 'failed'
+    assert fake.path_calls == 0

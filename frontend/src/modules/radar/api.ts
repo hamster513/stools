@@ -1,11 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api/client'
 
-export interface Directive { name: string; value: string; file: string; line: number; depth?: number; block?: boolean }
+export interface Directive { name: string; value: string; file: string; line: number; depth?: number; block?: boolean; scope?: string; location?: string }
 export interface Target { address: string; host: string; port: number | null; local: boolean; dynamic: boolean; parameters: string; file: string; line: number }
-export interface Route { match: string; parents: string[]; action: string; destination: string; targets: Target[]; settings: Directive[]; file: string; line: number }
+export interface Route { removed_prefix?: string; match: string; parents: string[]; action: string; destination: string; targets: Target[]; settings: Directive[]; file: string; line: number }
 export interface VirtualServer { id: number; names: string[]; listen: string[]; exposure: string; settings: Directive[]; routes: Route[]; file: string; line: number }
-export interface NginxDocument { hostname: string; servers: VirtualServer[]; sources: { path: string; directives: Directive[] }[]; warnings: string[]; exposure: string }
+export interface StreamServer { listen: string[]; destination: string; targets: Target[]; file: string; line: number }
+export const streamListen = (site: StreamServer) => site.listen.map(value => {
+  const parts = value.split(/\s+/)
+  return (parts.includes('udp') ? 'UDP ' : 'TCP ') + parts.filter(v => v !== 'udp').join(' ')
+}).join(', ')
+export interface NginxDocument { streams?: StreamServer[]; wallarm?: { modules: Directive[]; includes_complete: boolean }; http_contexts?: { file: string; line: number; settings: Directive[] }[]; hostname: string; servers: VirtualServer[]; sources: { path: string; directives: Directive[] }[]; warnings: string[]; exposure: string }
 export interface Snapshot { id: number; server_id: number; hostname: string; filename: string; sha256: string; imported_at: string; virtual_servers: number; routes: number; domains: string[]; listen: string[]; warnings: number; exposure: string; unchanged?: boolean }
 export interface Detail extends Snapshot { document: NginxDocument; asset: { id: number; name: string } | null; asset_ambiguous: boolean }
 export interface Preview { filename: string; sha256: string; error: string | null; document?: NginxDocument }
@@ -25,4 +30,4 @@ export function sendFiles<T>(kind: 'preview' | 'import', files: File[]) {
   return api.postForm<T>(`${BASE}/${kind}`, form)
 }
 export const dateText = (value: string) => new Date(value).toLocaleString('ru-RU')
-export const ACTION: Record<string, string> = { proxy: 'Проксирование', static: 'Локальные файлы', return: 'Ответ / перенаправление', unknown: 'Не определено' }
+export const ACTION: Record<string, string> = { status: 'Служебная статистика', proxy: 'Проксирование', static: 'Локальные файлы', return: 'Ответ / перенаправление', unknown: 'Не определено' }

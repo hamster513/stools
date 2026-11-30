@@ -52,6 +52,8 @@ def _version_range(query, version, version_op, version_value):
     if version_op is None:
         return query
     left, right = _version_key(version), _version_key(literal(version_value))
+    if version_op == 'eq':
+        return query.where(left == right)
     return query.where(left > right if version_op == 'gt' else left < right)
 
 

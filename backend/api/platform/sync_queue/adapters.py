@@ -82,11 +82,20 @@ def start_task(db: Session, task: Task, actor: str, options: dict[str, Any]) -> 
             raise SourceUnavailable("Источник отключён или удалён; проверьте настройки подключения")
 
     if task.module == "radar":
+        from api.modules.radar import scanfactory
         from api.modules.radar.nettrace_service import config, evaluate, synchronize
-        config(db)
+        if task.kind == "scanfactory_sync":
+            scanfactory.connection(db)
+        else:
+            config(db)
         radar_job_id = start_job(db, SyncJob, task.kind, actor)
         def radar_work(session: Session, handle: JobHandle) -> None:
-            result = synchronize(session, handle) if task.kind == "nettrace_sync" else evaluate(session, task.target_id, handle)
+            if task.kind == "scanfactory_sync":
+                result = scanfactory.synchronize(session, handle)
+            elif task.kind == "nettrace_sync":
+                result = synchronize(session, handle)
+            else:
+                result = evaluate(session, task.target_id, handle)
             row = session.get(SyncJob, handle.id)
             assert row is not None
             row.result = jsonable_encoder(result)

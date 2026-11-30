@@ -192,14 +192,18 @@ def download(db, handle, http_factory):
 
     from api.modules.vm.core.vendor_oval_archive import download_archive
     from api.modules.vm.services.trivy_reference import ReferenceTransport
+    from api.outbound_proxy import load_proxy
     from api.settings import get_settings
+    from kbaudit.outbound_http import client_options
 
     root = _stored(get_settings().data_dir).parent
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     handle.stage("downloading", message="Загрузка официальных бюллетеней OVAL")
     with tempfile.TemporaryDirectory(dir=root) as directory:
         work = Path(directory)
-        with http_factory() if http_factory else httpx.Client(follow_redirects=False) as client:
+        with http_factory() if http_factory else httpx.Client(
+            follow_redirects=False, **client_options(load_proxy(db).url_for("updates"))
+        ) as client:
             download_archive(work / "oval.zip", root / "cache", ReferenceTransport(client, handle, work),
                              lambda msg: handle.tick(0, message=msg))
         upload(db, handle, work / "oval.zip", source="network")

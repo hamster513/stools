@@ -42,6 +42,7 @@ class Completion(Protocol):
 class OllamaSettings(BaseModel):
     provider: Literal["ollama", "openrouter", "deepseek"] = "ollama"
     api_key: SecretStr = Field(default=SecretStr(""), exclude=True)
+    outbound_proxy: SecretStr | None = Field(default=None, exclude=True, repr=False)
     #: Пустой адрес означает «модель не настроена» — не ошибку.
     base_url: str = ""
     embed_base_url: str = ""
@@ -57,6 +58,30 @@ class OllamaSettings(BaseModel):
     @property
     def configured(self) -> bool:
         return bool(self.base_url.strip()) and (self.provider == "ollama" or bool(self.api_key.get_secret_value()))
+
+
+def remote_json(request: urllib.request.Request, timeout: int, proxy: SecretStr | None) -> dict:
+    if proxy is None:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    # The standalone CLI needs only urllib. STools supplies HTTPX for explicit proxy tunnels.
+    import httpx
+
+    from kbaudit.outbound_http import client_options, proxy_error_message
+
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False, **client_options(proxy)) as client:
+            result = client.request(request.get_method(), request.full_url,
+                                    headers=dict(request.header_items()), content=request.data)
+        if result.status_code == 407:
+            raise ModelError("Прокси отклонил авторизацию (HTTP 407)")
+        if not result.is_success:
+            raise urllib.error.HTTPError(request.full_url, result.status_code, "HTTP", result.headers, None)
+        return result.json()
+    except httpx.ProxyError as exc:
+        raise ModelError(proxy_error_message(exc)) from None
+    except httpx.HTTPError:
+        raise ModelError("Не удалось соединиться с провайдером LLM через прокси") from None
 
 
 def _post_json(url: str, body: dict[str, Any], timeout: int) -> dict[str, Any]:

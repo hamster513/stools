@@ -10,11 +10,11 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from api.crypto import encrypt
+from api.crypto import PREFIX, SecretUnreadable, decrypt, encrypt
 from api.db.base import get_db
 from api.modules.assets.models import Asset
 from api.modules.radar.models import RadarServer, RadarSnapshot
-from api.modules.radar.parser import MAX_BYTES, ParseError, parse_dump
+from api.modules.radar.parser import MAX_BYTES, PARSER_VERSION, ParseError, parse_dump
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
 from api.settings import get_settings
@@ -48,8 +48,8 @@ def _read(files: list[UploadFile]) -> list[dict[str, Any]]:
             if doc['hostname'] in seen:
                 raise ParseError('Сервер повторяется в пачке')
             seen.add(doc['hostname'])
-            if not doc['servers']:
-                raise ParseError('Нет HTTP server-блоков. Нужна полная выгрузка nginx -T')
+            if not doc['servers'] and not doc['streams']:
+                raise ParseError('Нет server-блоков в http или stream. Нужна полная выгрузка nginx -T')
             item.update(document=doc, source=source, error=None)
         except (ParseError, UnicodeError) as exc:
             item['error'] = str(exc) if isinstance(exc, ParseError) else 'Нужен текст UTF-8'
@@ -57,13 +57,15 @@ def _read(files: list[UploadFile]) -> list[dict[str, Any]]:
     return result
 
 
-def _summary(snapshot: RadarSnapshot) -> dict[str, Any]:
-    doc = snapshot.document
+def _summary(snapshot: RadarSnapshot, doc: dict[str, Any] | None = None) -> dict[str, Any]:
+    if doc is None:
+        doc = snapshot.document
+    streams = doc.get('streams', [])
     return {'id': snapshot.id, 'server_id': snapshot.server_id, 'hostname': doc['hostname'],
             'filename': snapshot.filename, 'sha256': snapshot.sha256, 'imported_at': snapshot.imported_at,
-            'virtual_servers': len(doc['servers']), 'routes': sum(len(s['routes']) for s in doc['servers']),
+            'virtual_servers': len(doc['servers']), 'routes': sum(len(s['routes']) for s in doc['servers']) + len(streams),
             'domains': sorted({name for s in doc['servers'] for name in s['names']}),
-            'listen': sorted({a for s in doc['servers'] for a in s['listen']}),
+            'listen': sorted({a for s in [*doc['servers'], *streams] for a in s['listen']}),
             'warnings': len(doc['warnings']), 'exposure': 'unknown'}
 
 
@@ -94,22 +96,30 @@ def import_configs(request: Request, files: Annotated[list[UploadFile], File()],
             db.add(server)
             db.flush()
         previous = db.get(RadarSnapshot, server.latest_snapshot_id) if server.latest_snapshot_id else None
-        if previous is not None and previous.sha256 == item['sha256']:
-            saved.append({**_summary(previous), 'unchanged': True})
-            continue
-        snapshot = RadarSnapshot(server_id=server.id, filename=item['filename'], sha256=item['sha256'],
-                                 original_encrypted=encrypt(item['source']), document=doc)
-        db.add(snapshot)
-        db.flush()
-        server.latest_snapshot_id = snapshot.id
+        unchanged = previous is not None and previous.sha256 == item['sha256']
+        if previous is not None and unchanged:
+            snapshot = previous
+            if snapshot.document.get('parser_version', 0) >= PARSER_VERSION:
+                saved.append({**_summary(snapshot), 'unchanged': True})
+                continue
+            snapshot.document = doc
+        else:
+            snapshot = RadarSnapshot(server_id=server.id, filename=item['filename'], sha256=item['sha256'],
+                                     original_encrypted=encrypt(item['source']), document=doc)
+            db.add(snapshot)
+            db.flush()
+            server.latest_snapshot_id = snapshot.id
         labels = [doc['hostname']]
         for s in doc['servers']:
             labels.extend(s['names'] + s['listen'])
             for r in s['routes']:
                 labels.extend([r['match'], r['destination']])
                 labels.extend(t['host'] for t in r['targets'])
+        for stream in doc['streams']:
+            labels.extend([*stream['listen'], stream['destination']])
+            labels.extend(t['host'] for t in stream['targets'])
         server.search_text = ' '.join(labels).lower()
-        saved.append({**_summary(snapshot), 'unchanged': False})
+        saved.append({**_summary(snapshot), 'unchanged': unchanged})
     db.commit()
     request.state.audit_summary = f'Импорт nginx: файлов {len(items)}, новых снимков {sum(not i["unchanged"] for i in saved)}'
     return {'items': saved}
@@ -132,6 +142,20 @@ def history(server_id: int, db: Annotated[Session, Depends(get_db)]) -> dict[str
     return {'items': [_summary(s) for s in rows]}
 
 
+def _detail_document(snapshot: RadarSnapshot) -> dict[str, Any]:
+    stored = snapshot.document
+    if stored.get('parser_version', 0) >= PARSER_VERSION or not snapshot.original_encrypted.startswith(PREFIX):
+        return stored
+    try:
+        source = decrypt(snapshot.original_encrypted)
+        # Imported UTF-8 originals retain the text, while the checksum includes an optional BOM.
+        if any(hashlib.sha256(source.encode(encoding)).hexdigest() == snapshot.sha256 for encoding in ('utf-8', 'utf-8-sig')):
+            return parse_dump(snapshot.filename, source)
+    except (SecretUnreadable, ParseError):
+        pass
+    return stored
+
+
 @router.get('/nginx/snapshots/{snapshot_id}')
 def detail(snapshot_id: int, db: Annotated[Session, Depends(get_db)], access: Annotated[Access, Depends(current_access)]) -> dict[str, Any]:
     snapshot = db.get(RadarSnapshot, snapshot_id)
@@ -145,4 +169,5 @@ def detail(snapshot_id: int, db: Annotated[Session, Depends(get_db)], access: An
                             (func.lower(Asset.fqdn) == hostname) | (func.lower(Asset.name) == hostname))
                             .order_by(Asset.id).limit(2)).all()
     asset = {'id': assets[0].id, 'name': assets[0].name} if len(assets) == 1 else None
-    return {**_summary(snapshot), 'document': snapshot.document, 'asset': asset, 'asset_ambiguous': len(assets) > 1}
+    doc = _detail_document(snapshot)
+    return {**_summary(snapshot, doc), 'document': doc, 'asset': asset, 'asset_ambiguous': len(assets) > 1}

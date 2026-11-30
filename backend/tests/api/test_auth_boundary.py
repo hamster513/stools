@@ -128,6 +128,9 @@ WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 #: справочники, зоны), `write` — работа с данными. Чтение (GET) — всегда `read`.
 BUCKET: dict[tuple[str, str], str] = {
     ("PUT", "/api/radar/nginx/servers/{server_id}/addresses"): "write",
+    ("PUT", "/api/radar/scanfactory/settings"): "admin",
+    ("POST", "/api/radar/scanfactory/test"): "admin",
+    ("POST", "/api/radar/scanfactory/sync"): "write",
     ("PUT", "/api/radar/nettrace/settings"): "admin",
     ("POST", "/api/radar/nettrace/test"): "admin",
     ("POST", "/api/radar/nettrace/sync"): "write",
@@ -302,6 +305,7 @@ BUCKET.update({
 
 INNER: dict[tuple[str, str], str] = {
     ("GET", "/api/radar/nettrace/settings"): "admin",
+    ("GET", "/api/radar/scanfactory/settings"): "admin",
     ("GET", "/api/toolbox/settings"): "admin",
     ("GET", "/api/toolbox/aliases"): "write",
     ("GET", "/api/toolbox/aliases/export"): "write",
@@ -385,7 +389,7 @@ def test_foreign_module_is_denied(client_as: Any) -> None:
 def _platform_need(method: str, path: str) -> tuple[str, str] | None:
     """Спека ролей §1.2 — независимо от api/rbac.py."""
     read = method == "GET"
-    if path.startswith("/api/settings/diagnostics/"):
+    if path == "/api/settings/proxy" or path.startswith(("/api/settings/proxy/", "/api/settings/diagnostics/")):
         return "platform", "admin"
     if path.startswith("/api/settings/attack"):
         return None if read else ("attack", "admin")

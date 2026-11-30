@@ -6,20 +6,22 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from .provider import ModelError, OllamaSettings
+from pydantic import SecretStr
+
+from .provider import ModelError, OllamaSettings, remote_json
 
 BASE_URL = "https://api.deepseek.com"
 
 
-def request(path: str, *, key: str, body: dict | None = None, timeout: int = 30) -> dict:
+def request(path: str, *, key: str, body: dict | None = None, timeout: int = 30,
+            proxy: SecretStr | None = None) -> dict:
     req = urllib.request.Request(
         BASE_URL + path,
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            data = json.load(response)
+        data = remote_json(req, timeout, proxy)
     except urllib.error.HTTPError as exc:
         messages = {
             400: "DeepSeek отклонил параметры запроса: проверьте выбранную модель",
@@ -38,8 +40,8 @@ def request(path: str, *, key: str, body: dict | None = None, timeout: int = 30)
     return data
 
 
-def models(key: str) -> dict[str, list[str]]:
-    result = request("/models", key=key)
+def models(key: str, *, proxy: SecretStr | None = None) -> dict[str, list[str]]:
+    result = request("/models", key=key, proxy=proxy)
     try:
         rows = result["data"]
         if not isinstance(rows, list):
@@ -66,7 +68,8 @@ def complete(settings: OllamaSettings, prompt: str, schema: dict[str, Any]) -> s
     }
     if not settings.think:
         body["temperature"] = 0
-    result = request("/chat/completions", key=settings.api_key.get_secret_value(), timeout=settings.timeout, body=body)
+    result = request("/chat/completions", key=settings.api_key.get_secret_value(), timeout=settings.timeout, body=body,
+                     proxy=settings.outbound_proxy)
     try:
         choice = result["choices"][0]
         if not isinstance(choice, dict):

@@ -4,6 +4,7 @@ import { Upload } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { useCan } from '@/lib/can'
 import { useRouter } from '@/lib/router'
+import { ScanFactorySettings } from './ScanFactory'
 import { NettraceSettings } from './NettraceSettings'
 import { sendFiles, type Preview, type Snapshot } from './api'
 
@@ -43,16 +44,16 @@ export function RadarSettingsPage() {
         {preview.data.items.map((item, i) => <div key={`${item.filename}-${i}`} className="rounded border border-border p-3 text-sm">
           <strong className="break-all">{item.filename}</strong>
           {item.error ? <p className="text-kind-1">{item.error}</p> : item.document && <>
-            <p>Сервер: {item.document.hostname}. Виртуальных серверов: {item.document.servers.length}. Маршрутов: {item.document.servers.reduce((n, s) => n + s.routes.length, 0)}.</p>
+            <p>Сервер: {item.document.hostname}. HTTP-серверов: {item.document.servers.length}. HTTP-маршрутов: {item.document.servers.reduce((n, s) => n + s.routes.length, 0)}. Маршрутов stream: {item.document.streams?.length ?? 0}.</p>
             <p className="text-text-secondary">Новый снимок будет сохранён; неизменившийся файл повторно не сохраняется.</p>
             {!!item.document.warnings.length && <details className="mt-2"><summary className="cursor-pointer">Ограничения разбора: {item.document.warnings.length}</summary><ul className="mt-2 list-disc space-y-1 pl-5">{item.document.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
           </>}
         </div>)}
         {write && <Button variant="primary" loading={save.isPending} disabled={busy || !!save.data || preview.data.items.some(i => i.error)} onClick={() => save.mutate(files)}>Сохранить снимки</Button>}
       </div>}
-      {save.data && <div role="status" className="space-y-2 text-sm"><p>Сохранено: {save.data.items.filter(i => !i.unchanged).length}. Без изменений: {save.data.items.filter(i => i.unchanged).length}.</p><Button onClick={() => navigate('/radar')}>Открыть серверы nginx</Button></div>}
+      {save.data && <div role="status" className="space-y-2 text-sm"><p>Сохранено: {save.data.items.filter(i => !i.unchanged).length}. Без изменений: {save.data.items.filter(i => i.unchanged).length}.</p><Button onClick={() => navigate('/radar/nginx')}>Открыть серверы nginx</Button></div>}
     </section>
     <NettraceSettings />
-    <section className="space-y-2 rounded border border-border p-4 text-sm"><h2 className="font-semibold">ScanFactory</h2><p className="text-text-secondary">Источник пока не подключён. Внешние наблюдения отсутствуют.</p></section>
+    <ScanFactorySettings />
   </div>
 }

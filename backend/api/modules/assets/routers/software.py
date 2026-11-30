@@ -51,7 +51,7 @@ def get_assessment(
                          limit=limit, software_offset=software_offset, vuln_offset=vuln_offset)
 
 
-def _version_filter(version_op: Literal['gt', 'lt'] | None = Query(None),
+def _version_filter(version_op: Literal['gt', 'lt', 'eq'] | None = Query(None),
                     version_value: str | None = Query(None, max_length=512)) -> dict:
     if version_op is None and version_value is None:
         return {}

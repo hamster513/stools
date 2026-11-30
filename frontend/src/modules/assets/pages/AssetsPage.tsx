@@ -1,7 +1,7 @@
 import { useListState } from '@/hooks/useListState'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, FilterX, Search, Trash2 } from 'lucide-react'
+import { ChevronRight, FilterX, Merge, Search, Trash2 } from 'lucide-react'
 import { ApiRequestError, buildQuery } from '@/api/client'
 import { readViewState, viewOwner, writeViewState } from '@/api/listCache'
 import { NETWORK_PICK_LIMIT, useAssetIds, useAssets, useBulkDelete, useBulkUpdate, useDiscrepancyBulk, useNetworkCards, useNetworkSearch } from '@/modules/assets/api/queries'
@@ -53,6 +53,8 @@ import { useFindingSettings } from '@/platform/findings/queries'
 import { MANUAL_STATUSES, NEEDS_REASON, STATUSES, STATUS_TITLES, type FindingChange, type FindingStatus } from '@/platform/findings/types'
 import { AdCellNote } from '../components/AdCellNote'
 import { AssetDrawer } from './AssetDrawer'
+import { HostLinksDialog } from './HostLinks'
+import { MergeHostsDialog, MergeSuggestionsPanel } from './MergeHosts'
 
 const ROW_HEIGHT = 40
 
@@ -313,6 +315,8 @@ function AssetsTable({ rememberKey, items, selectedIndex, onSelectIndex, onOpen,
         {rows.map((v) => {
           const a = items[v.index]
           const selected = v.index === selectedIndex
+          const networks = [...new Set((a.address_networks ?? []).filter(n => n.role === 'host' || a.endpoint_kind).flatMap(n => n.network ? [`${n.network.cidr}${n.network.zone ? ` · ${n.network.zone}` : ''}`] : []))]
+          const ips = (a.address_networks ?? []).filter(n => n.role === 'host' || a.endpoint_kind).map(n => n.ip)
           return (
             <div key={a.id} {...clickableRow(() => { onSelectIndex(v.index); onOpen(v.index) })} className={cn(ROW_FOCUS, 'absolute top-0 left-0 grid w-full cursor-pointer items-center border-b border-grid text-xs', selected ? 'bg-row-selected' : 'hover:bg-row-hover')} style={{ ...cols.gridStyle, height: ROW_HEIGHT, transform: `translateY(${v.start}px)` }}>
               {checked && (
@@ -324,12 +328,14 @@ function AssetsTable({ rememberKey, items, selectedIndex, onSelectIndex, onOpen,
               <div className="min-w-0 truncate px-2">
                 <div className="truncate text-text" title={a.name}>
                   {a.name || a.fqdn || a.ip || `хост #${a.id}`}
+                  {a.endpoint_kind && <span className="ml-1 rounded border border-grid px-1 text-[10px] text-primary">{a.endpoint_kind.toUpperCase()}</span>}
+                  {!!a.linked_groups?.length && <span className="ml-1 rounded border border-grid px-1 text-[10px] text-primary" title={a.linked_groups.join(', ')}>связка</span>}
                   {a.cluster && <span className="ml-1.5 rounded border border-grid px-1 font-mono text-[10px] text-text-secondary" title={a.cluster === 'node' ? 'узел кластера Windows' : 'виртуальное имя кластера Windows, не хост'}>{CLUSTER_LABELS[a.cluster]}</span>}
                 </div>
                 <div className="truncate text-[10px] text-text-secondary" title={a.fqdn}>{a.fqdn}</div>
               </div>
-              <div className="min-w-0 truncate px-2 font-mono text-text-secondary">{a.ip || '—'}</div>
-              <div className="min-w-0 truncate px-2 text-text-secondary" title={a.network?.title}>{a.network ? `${a.network.cidr}${a.network.zone ? ` · ${a.network.zone}` : ''}` : '—'}</div>
+              <div className="min-w-0 truncate px-2 font-mono text-text-secondary" title={ips.join(', ')}>{(ips.length ? ips : [a.ip || '—']).slice(0, 2).map((ip, index) => <div key={ip}>{ip}{index === 1 && ips.length > 2 && <span className="ml-1 text-[10px]">+{ips.length - 2}</span>}</div>)}</div>
+              <div className="min-w-0 truncate px-2 text-text-secondary" title={networks.join('\n')}>{networks.length ? networks.slice(0, 2).map(n => <div className="truncate" key={n}>{n}</div>) : '—'}</div>
               <div className="min-w-0 truncate px-2 text-text-secondary" title={a.os}>{a.os || '—'}</div>
               <div className="min-w-0 overflow-hidden px-2"><SourceBadges item={a} /></div>
               <div className="min-w-0 truncate px-2 text-text-secondary">{day(a.last_seen)}</div>
@@ -417,8 +423,8 @@ function BulkDelete({ ids, onDone }: { ids: number[]; onDone: () => void }) {
 }
 
 /** Массовое изменение отмеченных хостов: критичность и теги (добавить, снять), статус расхождения, удаление. Заметка и сеть — только в карточке. */
-function BulkBar({ ids, total, selectingAll, onSelectAll, onClear, facets, code }: {
-  ids: number[]; total: number; selectingAll: boolean; onSelectAll: () => void; onClear: () => void; facets: AssetsFacets | null; code: CodeFilter | undefined
+function BulkBar({ ids, total, selectingAll, onSelectAll, onClear, onMerge, onLink, facets, code }: {
+  ids: number[]; total: number; selectingAll: boolean; onSelectAll: () => void; onClear: () => void; onMerge: () => void; onLink: () => void; facets: AssetsFacets | null; code: CodeFilter | undefined
 }) {
   const bulk = useBulkUpdate()
   // 'keep' — критичность не менять; '' — сбросить в «не задана».
@@ -447,6 +453,8 @@ function BulkBar({ ids, total, selectingAll, onSelectAll, onClear, facets, code 
       <input value={remove} onChange={(e) => setRemove(e.target.value)} placeholder="снять теги, через запятую" aria-label="Снять теги" className={cn(INPUT_BASE, 'w-52')} />
       <Button variant="primary" disabled={nothing} loading={bulk.isPending} onClick={apply}>Применить</Button>
       <Button variant="ghost" onClick={onClear}>Снять отметки</Button>
+      <Button onClick={onMerge} disabled={ids.length !== 2 || selectingAll} title="Отметьте ровно две записи хоста"><Merge size={14} aria-hidden /> Объединить</Button>
+      <Button onClick={onLink} disabled={ids.length < 2 || ids.length > 50 || selectingAll}>Связать хосты</Button>
       <BulkDelete ids={ids} onDone={onClear} />
       {bulk.error && <span className="text-kind-1">{bulk.error.message}</span>}
       {bulk.isSuccess && !bulk.isPending && <span className="text-text-secondary">изменено хостов: {bulk.data.updated}</span>}
@@ -490,6 +498,10 @@ export function AssetsPage() {
   const [checked, setChecked] = useState<Set<number>>(() => returnSelection?.checked ?? new Set())
   const lastChecked = useRef<number | null>(returnSelection?.lastChecked ?? null)
   const allIds = useAssetIds()
+  const [mergePair, setMergePair] = useState<[number, number] | null>(null)
+  const [preferredMergeId, setPreferredMergeId] = useState<number | undefined>()
+  const [showSuggestions, setShowSuggestions] = useState(false)
+  const [linkIds, setLinkIds] = useState<number[] | null>(null)
 
   const queryArgs = useMemo<AssetsQuery>(
     () => ({
@@ -521,7 +533,7 @@ export function AssetsPage() {
     if (previousQuery.current === queryArgs) return
     previousQuery.current = queryArgs
     setSelectedIndex(0); setChecked(new Set()); lastChecked.current = null
-  }, [queryArgs])
+  }, [queryArgs, setSelectedIndex])
   const selected: AssetItem | null = items[selectedIndex] ?? null
   const networkCards = useNetworkCards(filters.network_id ?? [])
 
@@ -577,6 +589,7 @@ export function AssetsPage() {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (mergePair || showSuggestions || linkIds) return
       if (e.key === 'Escape') { if (openId !== null) return setOpenId(null); if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); return }
       if (openId !== null || isTypingTarget(e.target)) return
       if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); return }
@@ -586,7 +599,7 @@ export function AssetsPage() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [items.length, selected, openId])
+  }, [items.length, selected, openId, mergePair, showSuggestions, linkIds, setSelectedIndex])
 
   const hasFilters = Object.values(filters).some((v) => v !== undefined) || Object.values(disc).some((v) => v !== undefined) || q !== '' || tag !== ''
   const errorMessage = query.error instanceof ApiRequestError
@@ -598,6 +611,7 @@ export function AssetsPage() {
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-grid bg-surface px-4 py-2.5">
         <h1 className="text-sm font-semibold text-text">Хосты</h1>
+        <Button onClick={() => setShowSuggestions(true)}><Merge size={14} aria-hidden /> Предложения к объединению</Button>
         <FiltersButton open={filtersPanel.open} onToggle={filtersPanel.toggle} count={chips.length} />
         <ExportButton href={exportHref('/api/assets/assets/export', queryArgs)} total={first?.total} disabled={query.isLoading} />
         <div className="relative max-w-sm flex-1">
@@ -613,7 +627,7 @@ export function AssetsPage() {
         {filtersPanel.open && <FacetPanel facets={first?.facets ?? null} zones={zones} networkCards={networkCards} filters={filters} onToggle={toggle} disc={disc} onDisc={setDisc} total={total} tag={tagInput} onTag={setTagInput} adLabel={adLabel} onClearAd={clearAd} />}
         <div className="flex min-w-0 flex-1 flex-col bg-app-bg">
           {write && checked.size > 0 && (
-            <BulkBar ids={[...checked]} total={total} selectingAll={allIds.isPending} onClear={() => checkAll(false)} facets={first?.facets ?? null} code={filters.code?.length === 1 ? filters.code[0] : undefined}
+            <BulkBar onLink={() => setLinkIds([...checked])} ids={[...checked]} total={total} selectingAll={allIds.isPending} onClear={() => checkAll(false)} onMerge={() => { if (checked.size === 2) { setPreferredMergeId(undefined); setMergePair([...checked] as [number, number]) } }} facets={first?.facets ?? null} code={filters.code?.length === 1 ? filters.code[0] : undefined}
               onSelectAll={() => allIds.mutate(queryArgs, { onSuccess: (r) => setChecked(new Set(r.ids)) })} />
           )}
           <div className="min-h-0 flex-1">
@@ -635,6 +649,9 @@ export function AssetsPage() {
           </div>
         </div>
       </div>
+      {showSuggestions && <MergeSuggestionsPanel initialSearch={searchInput} onClose={() => setShowSuggestions(false)} onInspect={id => { setShowSuggestions(false); setOpenId(id) }} onMerge={(ids, preferred) => { setPreferredMergeId(preferred); setMergePair(ids) }} />}
+      {linkIds && <HostLinksDialog initialIds={linkIds} onClose={() => setLinkIds(null)} />}
+      {mergePair && <MergeHostsDialog key={mergePair.join(':')} ids={mergePair} preferredId={preferredMergeId} onCancel={() => setMergePair(null)} onMerged={id => { setMergePair(null); checkAll(false); if (!showSuggestions) setOpenId(id) }} />}
       <AssetDrawer assetId={openId} onClose={() => setOpenId(null)} onOpenAsset={setOpenId} beforeContainers={rememberForContainers} />
     </div>
   )

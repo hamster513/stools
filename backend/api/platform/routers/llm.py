@@ -23,6 +23,7 @@ from api.db.models import AppSetting, AppUser
 from api.deps import get_current_user
 from api.llm_settings import LLM_KEY, REMOTE_URLS, LlmSettings, load_llm
 from api.llm_tasks import TASKS, TaskAssignment, TaskId
+from api.outbound_proxy import load_proxy
 from api.settings import get_settings
 from kbaudit.attack import deepseek, openrouter
 from kbaudit.attack.provider import ModelError, OllamaCompletion, OllamaEmbedder, OllamaSettings
@@ -50,14 +51,16 @@ def list_models(payload: ModelsRequest, _user: AppUser = Depends(get_current_use
             key = _api_key(db, payload.provider, payload.api_key)
             if not key:
                 raise HTTPException(422, "Введите API-ключ DeepSeek")
-            return deepseek.models(key)
+            return deepseek.models(key, proxy=load_proxy(db).url_for("llm"))
         except SecretUnreadable as exc:
             raise HTTPException(400, str(exc)) from None
         except ModelError as exc:
             raise HTTPException(502, str(exc)) from None
     if payload.provider == "openrouter":
         try:
-            return openrouter.models()
+            return openrouter.models(proxy=load_proxy(db).url_for("llm"))
+        except SecretUnreadable as exc:
+            raise HTTPException(400, str(exc)) from None
         except ModelError as exc:
             raise HTTPException(502, str(exc)) from None
     url = payload.base_url.strip().rstrip("/")
@@ -168,9 +171,11 @@ def test_llm(payload: TestLlmRequest, _user: AppUser = Depends(get_current_user)
             return TestLlmResponse(ok=False, error=str(exc))
         return TestLlmResponse(ok=True, latency_ms=int((time.monotonic() - started) * 1000))
     key = ""
+    proxy = None
     if payload.provider in REMOTE_URLS:
         try:
             key = _api_key(db, payload.provider, payload.api_key)
+            proxy = load_proxy(db).url_for("llm")
         except SecretUnreadable as exc:
             return TestLlmResponse(ok=False, error=str(exc))
         if not key:
@@ -181,7 +186,7 @@ def test_llm(payload: TestLlmRequest, _user: AppUser = Depends(get_current_user)
         return TestLlmResponse(ok=False, error="адрес модели не задан")
     provider = OllamaCompletion(
         OllamaSettings(
-            provider=payload.provider, api_key=SecretStr(key),
+            provider=payload.provider, api_key=SecretStr(key), outbound_proxy=proxy,
             base_url=REMOTE_URLS.get(payload.provider, payload.base_url), model=payload.model or "qwen3:8b-q4_K_M",
             timeout=payload.timeout, think=payload.think,
         )

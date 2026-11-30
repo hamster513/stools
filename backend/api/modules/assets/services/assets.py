@@ -8,10 +8,11 @@ from __future__ import annotations
 import datetime as dt
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session, defer
 
 from api.modules.assets.core.discrepancies import CODES, Discrepancy, discrepancies, finding_key
@@ -112,7 +113,8 @@ def _short_name_sql(column: Any) -> Any:
 
 
 def _candidate(asset: Asset, observations: list[Observed]) -> Candidate:
-    return Candidate(asset_id=asset.id, name=asset.name, fqdn=asset.fqdn, domain=asset.domain, ip=asset.ip, observations=observations)
+    return Candidate(asset_id=asset.id, name=asset.name, fqdn=asset.fqdn, domain=asset.domain, ip=asset.ip,
+                     observations=observations, preserved_ips=list(asset.preserved_ips or []))
 
 
 class MatchIndex:
@@ -125,11 +127,18 @@ class MatchIndex:
         self._by_token: dict[str, set[int]] = defaultdict(set)
         self._by_key: dict[tuple[str, str], int] = {}
         self.domain_map: dict[str, str] = {}
+        self.excluded_ips: set[str] = set()
+        self.endpoint_records: set[int] = set()
+        self.endpoint_by_address: dict[str, int | None] = {}
 
     @classmethod
     def load(cls, db: Session, asset_ids: Iterable[int] | None = None) -> MatchIndex:
         index = cls()
         index.domain_map = domain_map(db)
+        from api.modules.assets.topology_models import HostEndpoint
+        index.endpoint_by_address = dict(db.execute(select(HostEndpoint.address, HostEndpoint.record_asset_id)).all())
+        index.excluded_ips = set(index.endpoint_by_address)
+        index.endpoint_records = {i for i in index.endpoint_by_address.values() if i is not None}
         stmt = select(Asset).where(Asset.merged_into.is_(None))
         if asset_ids is not None:
             ids = list(asset_ids)
@@ -157,7 +166,8 @@ class MatchIndex:
         fqdns = [t[2:] for t in toks if t.startswith("f:")]
         shorts = [t[2:] for t in toks if t.startswith("n:")]
         ips = [t[2:] for t in toks if t.startswith("i:")]
-        by_asset = select(Asset.id).where(or_(Asset.fqdn.in_(fqdns), Asset.name_key.in_(shorts), Asset.ip.in_(ips)))
+        by_asset = select(Asset.id).where(or_(Asset.fqdn.in_(fqdns), Asset.name_key.in_(shorts), Asset.ip.in_(ips),
+                                            cast(Asset.preserved_ips, JSONB).has_any(array(ips)) if ips else False))
         by_obs = select(AssetObservation.asset_id).where(or_(
             and_(AssetObservation.source == obs.source, AssetObservation.source_key == obs.source_key),
             AssetObservation.fqdn.in_(fqdns),
@@ -172,6 +182,14 @@ class MatchIndex:
         if asset.merged_into is not None:
             return
         cand = _candidate(asset, observations)
+        if asset.id in self.endpoint_records:
+            # Explicit endpoint records can only be reattached by their source key.
+            cand = replace(cand, name='', fqdn='', domain='', ip='', preserved_ips=[],
+                           observations=[replace(o, name='', fqdn='', domain='', ip='', ips=[]) for o in observations])
+        else:
+            cand = replace(cand, ip='' if normalize_ip(cand.ip) in self.excluded_ips else cand.ip,
+                           preserved_ips=[v for v in cand.preserved_ips if normalize_ip(v) not in self.excluded_ips],
+                           observations=[self.identity_observation(o) for o in observations])
         toks = candidate_tokens(cand)
         self._candidates[asset.id] = cand
         self._tokens[asset.id] = toks
@@ -189,11 +207,17 @@ class MatchIndex:
                 if self._by_key.get((o.source, o.source_key)) == asset_id:
                     del self._by_key[(o.source, o.source_key)]
 
+    def identity_observation(self, obs: Observed) -> Observed:
+        if obs.source == 'rt' and normalize_ip(obs.ip) in self.excluded_ips:
+            return replace(obs, name='', fqdn='', domain='', ip='', ips=[])
+        return replace(obs, ip='' if normalize_ip(obs.ip) in self.excluded_ips else obs.ip,
+                       ips=[v for v in obs.ips if normalize_ip(v) not in self.excluded_ips])
+
     def candidates_for(self, obs: Observed) -> list[Candidate]:
         ids: set[int] = set()
         if (owner := self._by_key.get((obs.source, obs.source_key))) is not None:
             ids.add(owner)
-        for t in tokens(obs):
+        for t in tokens(self.identity_observation(obs)):
             ids |= self._by_token.get(t, set())
         return [self._candidates[i] for i in sorted(ids)]
 
@@ -235,10 +259,11 @@ def apply_observation(
     старый актив: его наблюдение уходит в историю, а новое сопоставляется заново по правилам 2–5."""
     idx = index if index is not None else MatchIndex.for_observation(db, obs)
     candidates = idx.candidates_for(obs)
-    asset_id, rule = match(obs, candidates, idx.domain_map)
-    if asset_id is not None and rule == 1 and keyed_by_address(obs) and address_reused(obs, next(c for c in candidates if c.asset_id == asset_id)):
+    endpoint_id = idx.endpoint_by_address.get(normalize_ip(obs.ip)) if obs.source == 'rt' else None
+    asset_id, rule = (endpoint_id, 1) if endpoint_id else match(idx.identity_observation(obs), candidates, idx.domain_map)
+    if asset_id is not None and asset_id not in idx.endpoint_records and rule == 1 and keyed_by_address(obs) and address_reused(obs, next(c for c in candidates if c.asset_id == asset_id)):
         _release_address(db, obs, asset_id, idx, rows, networks)
-        asset_id, rule = match(obs, idx.candidates_for(obs), idx.domain_map)
+        asset_id, rule = match(idx.identity_observation(obs), idx.candidates_for(obs), idx.domain_map)
     asset = db.get(Asset, asset_id) if asset_id is not None else None
     if asset is None:
         asset = Asset()
@@ -251,6 +276,13 @@ def apply_observation(
         db.add(row)
         if rows is not None:
             rows[key] = row
+    if obs.source == 'rt' and normalize_ip(obs.ip) in idx.excluded_ips and endpoint_id is None:
+        from api.modules.assets.topology_models import HostEndpoint
+        endpoint = db.scalar(select(HostEndpoint).where(HostEndpoint.address == normalize_ip(obs.ip)))
+        if endpoint is not None and endpoint.record_asset_id is None:
+            endpoint.record_asset_id = asset.id
+            idx.endpoint_records.add(asset.id)
+            idx.endpoint_by_address[normalize_ip(obs.ip)] = asset.id
     row.asset_id = asset.id
     row.name, row.fqdn, row.domain, row.ip, row.os = obs.name, obs.fqdn, obs.domain, normalize_ip(obs.ip), obs.os
     row.ips = list(dict.fromkeys(a for a in (normalize_ip(x) for x in obs.ips) if a))
@@ -311,7 +343,7 @@ def _asset_or_404(db: Session, asset_id: int) -> Asset:
     return asset
 
 
-def merge_assets(db: Session, into_id: int, other_id: int, actor: str) -> Asset:
+def merge_assets(db: Session, into_id: int, other_id: int, actor: str, preserve_ips: bool = True) -> Asset:
     """Наблюдения второго переезжают к первому; ручные поля второго не теряются:
     теги объединяются, заметка дописывается, пустые поля первого берутся у второго."""
     if into_id == other_id:
@@ -319,6 +351,16 @@ def merge_assets(db: Session, into_id: int, other_id: int, actor: str) -> Asset:
     into, other = _asset_or_404(db, into_id), _asset_or_404(db, other_id)
     if into.merged_into is not None or other.merged_into is not None:
         raise AssetConflict("актив уже объединён с другим")
+    from api.modules.assets.services.topology import identity_exclusions, move_member
+    move_member(db, other.id, into.id)
+    excluded_ips, _ = identity_exclusions(db)
+    addresses = [*(into.preserved_ips or []), *(other.preserved_ips or [])]
+    if preserve_ips:
+        addresses.extend([into.ip, other.ip])
+        for row in [*_observations(db, into.id), *_observations(db, other.id)]:
+            if row.gone_at is None:
+                addresses.extend([row.ip, *(row.ips or [])])
+    into.preserved_ips = list(dict.fromkeys(ip for value in addresses if (ip := normalize_ip(value)) and ip not in excluded_ips))
     for row in _observations(db, other.id):
         row.asset_id = into.id
     into.tags = list(dict.fromkeys([*(into.tags or []), *(other.tags or [])]))
@@ -363,6 +405,8 @@ def detach_observation(db: Session, observation_id: int) -> Asset:
     if row is None:
         raise AssetNotFound("наблюдение не найдено")
     source = _asset_or_404(db, row.asset_id)
+    from api.modules.assets.services.topology import guard_unlink
+    guard_unlink(db, [source.id])
     if len(_observations(db, source.id)) < 2:
         raise AssetConflict("у актива одно наблюдение — отвязывать некуда")
     fresh = Asset()
@@ -416,6 +460,8 @@ def delete_assets(db: Session, ids: list[int]) -> int:
     `merged_into` обнуляется; решения по его расхождениям закроет сверка находок как исчезнувшие.
     Актив, которого источник всё ещё видит, вернётся при следующей синхронизации — удаление не
     скрывает хост, а чистит реестр от того, чего уже нет."""
+    from api.modules.assets.services.topology import guard_unlink
+    guard_unlink(db, ids)
     deleted = 0
     for start in range(0, len(ids), BULK_CHUNK):
         chunk = ids[start : start + BULK_CHUNK]
@@ -458,7 +504,7 @@ def _iso(value: dt.datetime | None) -> str | None:
 
 
 def _card(asset: Asset) -> dict[str, Any]:
-    return {f: getattr(asset, f) for f in FIELDS}
+    return {**{f: getattr(asset, f) for f in FIELDS}, "preserved_ips": list(asset.preserved_ips or [])}
 
 
 def _sources(rows: list[AssetObservation], now: dt.datetime, stale_days: int) -> list[dict[str, Any]]:
@@ -621,7 +667,7 @@ def laps_flags(db: Session) -> dict[int, bool]:
 
 
 def _matches_query(asset: Asset, rows: list[AssetObservation], needle: str) -> bool:
-    texts = [asset.name, asset.fqdn, asset.ip, asset.os]
+    texts = [asset.name, asset.fqdn, asset.ip, asset.os, *(asset.preserved_ips or [])]
     for r in rows:
         texts += [r.name, r.fqdn, r.ip, *(r.ips or [])]
     return any(needle in (t or "").lower() for t in texts)
@@ -917,6 +963,8 @@ def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None) -> 
     """Карточка: каноническое, наблюдения с подсветкой ячеек, расхождения, ссылки в модули,
     пользователи хоста (`services.user_views.host_users`)."""
     # Импорт здесь: services.users (его берёт user_views) сам импортирует этот модуль.
+    from api.modules.assets.services.docker_networks import docker_networks
+    from api.modules.assets.services.topology import address_networks, groups_for_asset
     from api.modules.assets.services.user_views import host_users
 
     now = now or utcnow()
@@ -929,11 +977,16 @@ def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None) -> 
     keys = [finding_key(asset.id, d) for d in found]
     tracked = _tracked(asset.id, found, finding_svc.state_map(db, FINDINGS_MODULE, FINDINGS_SCOPE, keys))
     today = finding_svc.today()
+    docker = docker_networks(db, asset, rows)
+    groups = groups_for_asset(db, asset.id)
     cluster = next((str(r.extra["cluster"]) for r in rows if r.source == "ad" and r.gone_at is None and (r.extra or {}).get("cluster")), None)
     return {
         **_item(asset, rows, tracked, network, now, int(settings["stale_days"]), counted, cluster,
                 db.get(AssetZone, network.zone) if network is not None and network.zone else None),
         "network_manual": asset.network_manual, "note": asset.note, "merged_into": asset.merged_into,
+        "preserved_ips": list(asset.preserved_ips or []),
+        "docker_networks": docker,
+        "host_links": groups, "address_networks": address_networks(db, asset, rows, docker, groups),
         "created_at": _iso(asset.created_at), "updated_at": _iso(asset.updated_at),
         "observations": [
             {

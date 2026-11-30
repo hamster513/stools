@@ -6,6 +6,7 @@ import base64
 import ipaddress
 import json
 import re
+import secrets
 from pathlib import Path
 from xml.dom import Node, minidom
 from xml.parsers.expat import ExpatError
@@ -138,6 +139,8 @@ DIAGNOSTIC_FIELDS = STRUCTURAL | {
     "remote_address",
     "networks",
     "octets",
+    "InstanceID",
+    "UserSid",
     "payload",
     "data",
     "items",
@@ -168,6 +171,63 @@ def load_config(path):
     return Rules(data)
 
 
+class CaseAliases:
+    """Give exact spellings distinct case variants of one configured alias."""
+
+    def __init__(self, source, target, index):
+        self.source = source
+        self.target = target
+        self.index = index
+        self.source_letters = [
+            i for i, c in enumerate(source) if c.lower() != c.upper()
+        ]
+        self.target_letters = []
+        for i, c in enumerate(target):
+            other = c.swapcase()
+            if (
+                len(other) == 1
+                and other != c
+                and other.swapcase() == c
+                and other.casefold() == c.casefold()
+            ):
+                self.target_letters.append(i)
+        if self.source_letters and not self.target_letters:
+            raise MaskError(
+                f"В replacements[{index}].to нужна хотя бы одна буква с обратимой сменой регистра."
+            )
+        self.forms = {source: target}
+        self.used_masks = {0}
+        self.next_mask = 1
+
+    def replace(self, value):
+        if value in self.forms:
+            return self.forms[value]
+        flips = [value[i] != self.source[i] for i in self.source_letters]
+        mask = 0
+        for bit in range(len(self.target_letters)):
+            if flips and flips[min(bit, len(flips) - 1)]:
+                mask |= 1 << bit
+        # A short alias can project different mixed-case inputs onto the same spelling.
+        if mask in self.used_masks:
+            while self.next_mask in self.used_masks:
+                self.next_mask += 1
+            mask = self.next_mask
+            if mask.bit_length() > len(self.target_letters):
+                raise MaskError(
+                    f"В replacements[{self.index}].to не хватает вариантов регистра. "
+                    f"Выберите псевдоним как минимум с {len(self.target_letters) + 1} буквами "
+                    "с обратимой сменой регистра."
+                )
+        chars = list(self.target)
+        for bit, pos in enumerate(self.target_letters):
+            if mask & (1 << bit):
+                chars[pos] = chars[pos].swapcase()
+        result = "".join(chars)
+        self.forms[value] = result
+        self.used_masks.add(mask)
+        return result
+
+
 class Rules:
     def __init__(self, config):
         allowed = {"format", "replacements", "networks", "case_sensitive"}
@@ -185,10 +245,14 @@ class Rules:
                 raise MaskError("replacements и networks должны быть массивами JSON.")
         self.flags = 0 if self.case_sensitive else re.IGNORECASE
         self.replacements = []
+        self.case_aliases = {}
         for index, row in enumerate(config.get("replacements", [])):
-            if not isinstance(row, dict) or set(row) != {"from", "to"}:
+            if not isinstance(row, dict) or set(row) not in (
+                {"from", "to"},
+                {"from", "to", "preserve_case"},
+            ):
                 raise MaskError(
-                    f"В replacements[{index}] должны быть только from и to."
+                    f"В replacements[{index}] нужны from и to, дополнительно допускается preserve_case."
                 )
             a, b = row["from"], row["to"]
             if (
@@ -201,6 +265,17 @@ class Rules:
                 raise MaskError(
                     f"В replacements[{index}] нужны непустые строки без управляющих символов."
                 )
+            preserve_case = row.get("preserve_case", False)
+            if type(preserve_case) is not bool:
+                raise MaskError(
+                    f"replacements[{index}].preserve_case должен быть true или false."
+                )
+            if preserve_case:
+                if self.case_sensitive:
+                    raise MaskError(
+                        f"Для replacements[{index}].preserve_case нужен case_sensitive: false."
+                    )
+                self.case_aliases[a] = CaseAliases(a, b, index)
             self.replacements.append((a, b))
         fold = (lambda x: x) if self.case_sensitive else str.casefold
         for side, field in enumerate(("from", "to")):
@@ -262,10 +337,13 @@ class Rules:
             else None
         )
         self.changed_values = 0
+        self._ksc_instance_ids = {}
 
     def _literal(self, value):
         for source, target in self.replacements:
             if re.fullmatch(re.escape(source), value, self.flags):
+                if source in self.case_aliases:
+                    return self.case_aliases[source].replace(value)
                 return target
         return None
 
@@ -401,7 +479,65 @@ class Rules:
             self.changed_values += 1
         return result
 
-    def walk(self, value, key="", secrets=False, *, advisory_prose=False):
+    def _mapped_user_sid(self, raw):
+        # MS-DTYP 2.4.2.2. Match the AD collector's decimal sid_to_str format.
+        if len(raw) < 8 or raw[0] != 1 or raw[1] > 15 or len(raw) != 8 + 4 * raw[1]:
+            raise MaskError("Некорректный Windows SID в UserSid KSC: проверьте версию, число частей и длину.")
+        authority = int.from_bytes(raw[2:8], "big")
+        parts = [str(int.from_bytes(raw[i:i + 4], "little")) for i in range(8, len(raw), 4)]
+        original = "-".join(["S", "1", str(authority)] + parts)
+        mapped = self.text(original, addresses=False)
+        if mapped == original:
+            return raw
+
+        parts = mapped.split("-")
+        if parts[:2] != ["S", "1"] or len(parts) != 3 + raw[1]:
+            raise MaskError("Для замены UserSid нужен Windows SID той же длины с тем же числом частей.")
+        try:
+            numbers = [int(part) for part in parts[2:]]
+            if [str(number) for number in numbers] != parts[2:]:
+                raise ValueError
+            return (
+                raw[:2] + numbers[0].to_bytes(6, "big")
+                + b"".join(number.to_bytes(4, "little") for number in numbers[1:])
+            )
+        except (ValueError, OverflowError):
+            raise MaskError("Заменённый UserSid содержит некорректное или слишком большое число.") from None
+
+    def _ksc_software_binary(self, field, wrapped):
+        encoded = wrapped.get("value")
+        if set(wrapped) != {"type", "value"} or type(encoded) is not str:
+            raise MaskError(f"Некорректная структура двоичного {field} KSC.")
+        if field == "InstanceID":
+            if not encoded:
+                return wrapped
+            alias = self._ksc_instance_ids.get(encoded)
+            if alias is not None:
+                return {"type": "binary", "value": alias}
+        elif len(encoded) > 92:  # 8-byte header plus at most 15 four-byte subauthorities.
+            raise MaskError("Длина UserSid KSC превышает допустимую для Windows SID.")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            raise MaskError(f"Некорректный Base64 в {field} KSC.") from None
+        if base64.b64encode(raw).decode("ascii") != encoded:
+            raise MaskError(f"Неканонический Base64 в {field} KSC.")
+        if field == "UserSid":
+            mapped = self._mapped_user_sid(raw)
+            if mapped == raw:
+                return wrapped
+            alias = base64.b64encode(mapped).decode("ascii")
+        else:
+            # Pair unused tokens of equal width. A distinct partner exists even
+            # when the input spans every possible one-byte identifier.
+            alias = encoded
+            while alias == encoded or alias in self._ksc_instance_ids:
+                alias = base64.b64encode(secrets.token_bytes(len(raw))).decode("ascii")
+            self._ksc_instance_ids[encoded] = alias
+            self._ksc_instance_ids[alias] = encoded
+        return {"type": "binary", "value": alias}
+
+    def walk(self, value, key="", secrets=False, *, advisory_prose=False, ksc_software=False):
         if isinstance(value, Number):
             return value
         if isinstance(value, str):
@@ -492,14 +628,18 @@ class Rules:
             result = {}
             for number, (field, item) in enumerate(value.items(), 1):
                 try:
+                    ksc_identifier = ksc_software and field in ("InstanceID", "UserSid")
                     new_key = self.text(field)
-                    if field.lower() in STRUCTURAL and field != new_key:
+                    if (field.lower() in STRUCTURAL or ksc_identifier) and field != new_key:
                         raise MaskError(
                             "Правило меняет структурный ключ JSON; уточните замену."
                         )
                     if new_key in result:
                         raise MaskError("Замена создаёт повторяющиеся ключи JSON.")
-                    result[new_key] = self.walk(item, field, secrets)
+                    if ksc_identifier and isinstance(item, dict) and item.get("type") == "binary":
+                        result[new_key] = self._ksc_software_binary(field, item)
+                    else:
+                        result[new_key] = self.walk(item, field, secrets)
                 except MaskError as error:
                     error.path.append(
                         "." + field if field in DIAGNOSTIC_FIELDS else f"[#{number}]"
@@ -508,8 +648,8 @@ class Rules:
             return result
         return value
 
-    def json(self, value, secrets=False):
-        return dumps(self.walk(loads(value), secrets=secrets))
+    def json(self, value, secrets=False, *, ksc_software=False):
+        return dumps(self.walk(loads(value), secrets=secrets, ksc_software=ksc_software))
 
     def xml(self, value, secrets=False):
         if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", value, re.IGNORECASE):

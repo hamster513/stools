@@ -69,7 +69,8 @@ def test_reject_malformed_or_recursive(text):
 def test_missing_include_and_stream_are_explicit():
     result = parse_dump('edge.conf', 'http { include /missing.conf; server { listen 80; } } stream { server { listen 9000; proxy_pass 10.0.0.1:9000; } }')
     assert any('include' in w for w in result['warnings'])
-    assert any('stream' in w for w in result['warnings'])
+    assert result['streams'][0]['targets'][0]['port'] == 9000
+    assert not any('stream' in w for w in result['warnings'])
 
 
 def test_same_localhost_in_different_files_is_different_host():
@@ -172,3 +173,44 @@ def test_target_expansion_has_character_budget():
 def test_variable_scheme_and_network_uri_credentials_hidden(target):
     doc = parse_dump('edge.conf', f'http {{ server {{ location / {{ proxy_pass {target}; }} location /go {{ return 302 {target}; }} }} }}')
     assert 'TOPSECRET' not in str(doc)
+
+def test_stream_pool_in_dump_and_http_rewrite_have_separate_destinations():
+    doc = parse_dump('edge.conf', """# configuration file /etc/nginx/nginx.conf:
+http { server { location /feed/ {
+    proxy_pass http://127.0.0.1:8001;
+    proxy_cache_bypass secret-cache-key;
+    rewrite ^/feed(/.*)$ $1 break;
+} location /status { access_log secret-log; stub_status; } } }
+stream { include tcp.d/*.conf; }
+# configuration file /etc/nginx/tcp.d/site.conf:
+upstream pool { server backend-a:8002; server backend-b:8003 backup; }
+server { listen 9000 udp; proxy_responses 1; proxy_pass pool; }
+""")
+    assert doc['warnings'] == []
+    assert 'secret-' not in str(doc)
+    assert doc['servers'][0]['routes'][1]['removed_prefix'] == '/feed'
+    assert doc['servers'][0]['routes'][2]['action'] == 'status'
+    stream, = doc['streams']
+    assert stream['destination'] == 'pool' and stream['listen'] == ['9000 udp']
+    assert [(t['host'], t['port'], t['parameters']) for t in stream['targets']] == [
+        ('backend-a', 8002, ''), ('backend-b', 8003, 'backup')]
+
+
+def test_complex_rewrite_and_dynamic_stream_stay_unresolved_at_directive_line():
+    doc = parse_dump('edge.conf', """http { server { location /feed/ {
+proxy_pass http://backend;
+rewrite ^/feed(/.*)$ $1 last;
+} } }
+stream { server { listen 9000; proxy_pass $destination; } }""")
+    assert 'removed_prefix' not in doc['servers'][0]['routes'][1]
+    assert any('nginx.conf:3: rewrite' in w for w in doc['warnings'])
+    assert doc['streams'][0]['targets'][0]['dynamic']
+    assert any('nginx.conf:5:' in w for w in doc['warnings'])
+
+def test_dynamic_proxy_uri_does_not_claim_prefix_removed():
+    d = parse_dump('edge.conf', """http { server { location /api/ {
+proxy_pass http://backend$request_uri;
+rewrite ^/api(/.*)$ $1 break;
+} } }""")
+    assert 'removed_prefix' not in d['servers'][0]['routes'][1]
+    assert any('rewrite' in w for w in d['warnings'])

@@ -27,9 +27,9 @@ function SoftwareCatalogue() {
   const updateFilters = (update: Partial<typeof filters>) => setFilters({ ...filters, ...update })
   const q = useDebouncedValue(search, 250)
   const versionValue = useDebouncedValue(value.trim(), 250)
-  const versionError = op && (!['gt', 'lt'].includes(op) ? 'Выберите условие сравнения.' : !value.trim() ? 'Укажите версию для сравнения.' : value.trim().length > 512 || !/^[0-9]+(\.[0-9]+)*$/.test(value.trim()) ? 'Введите числа через точку, например 2.10.0.' : '')
+  const versionError = op && (!['gt', 'lt', 'eq'].includes(op) ? 'Выберите условие сравнения.' : !value.trim() ? 'Укажите версию для сравнения.' : value.trim().length > 512 || !/^[0-9]+(\.[0-9]+)*$/.test(value.trim()) ? 'Введите числа через точку, например 2.10.0.' : '')
   const pendingInput = search !== q || (!!op && value.trim() !== versionValue)
-  const versionFilter = op === 'gt' || op === 'lt' ? { version_op: op, version_value: versionValue } : {}
+  const versionFilter = op === 'gt' || op === 'lt' || op === 'eq' ? { version_op: op, version_value: versionValue } : {}
   const filterKey = JSON.stringify([q, op, versionValue])
   const [page, setPage] = useState({ key: '', offset: 0 })
   const offset = page.key === filterKey ? page.offset : 0
@@ -49,7 +49,7 @@ function SoftwareCatalogue() {
       </label>
       <label className="text-xs text-text-secondary">Условие по версии
         <select value={op} onChange={(e) => updateFilters({ op: e.target.value })} className={`${FIELD} mt-1 block w-full`}>
-          <option value="">Любая версия</option><option value="gt">Выше</option><option value="lt">Ниже</option>
+          <option value="">Любая версия</option><option value="eq">Равно</option><option value="gt">Выше</option><option value="lt">Ниже</option>
         </select>
       </label>
       <label className="text-xs text-text-secondary">Версия для сравнения

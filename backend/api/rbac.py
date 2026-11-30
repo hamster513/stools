@@ -34,8 +34,8 @@ MODULE_ADMIN_WRITES: tuple[re.Pattern[str], ...] = tuple(re.compile(p) for p in 
     rf"(POST|PUT|DELETE) /api/(ad|ksc)/connections(/{_ID}(/test|/schedule)?)?",
     r"PUT /api/(ad|ksc|vm|siem|assets|toolbox)/settings",
     r"POST /api/vm/settings/test-vm",
-    r"PUT /api/radar/nettrace/settings",
-    r"POST /api/radar/nettrace/test",
+    r"PUT /api/radar/(?:nettrace|scanfactory)/settings",
+    r"POST /api/radar/(?:nettrace|scanfactory)/test",
     r"PUT /api/vm/harbor",
     r"POST /api/vm/harbor/test",
     r"(PUT|POST) /api/vm/trends/settings(/test)?",
@@ -91,6 +91,8 @@ def needed(method: str, path: str) -> tuple[str, str] | None:
         return None if read else ("attack", "admin")
     if read and path in OPEN_SETTINGS_READS:
         return None
+    if path == "/api/settings/proxy" or path.startswith("/api/settings/proxy/"):
+        return "platform", "admin"
     if path.startswith("/api/settings/diagnostics/"):
         return "platform", "admin"
     if path.startswith("/api/settings/"):

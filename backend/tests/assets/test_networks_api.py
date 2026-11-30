@@ -285,7 +285,7 @@ def test_list_item_and_order(assets_admin: TestClient, db_session: Session) -> N
     assert item == {
         "id": web["id"], "cidr": "10.10.0.0/24", "title": "APP_DMZ_WEB", "zone": "DMZ", "zone_title": "DMZ — группа", "placement": "dmz",
         "internet_facing": True, "zone_source": "manual", "vlan": 294, "site": "msk1", "tags": ["prod"], "implicit_tags": [], "origin": "",
-        "assets": 1,
+        "assets": 1, "docker_host_count": 0,
     }
     bare = next(n for n in body["items"] if n["cidr"] == "10.9.0.0/24")
     assert (bare["zone"], bare["zone_title"], bare["placement"], bare["internet_facing"], bare["assets"]) == (None, None, "", False, 0)
