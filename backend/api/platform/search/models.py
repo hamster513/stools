@@ -49,10 +49,16 @@ class RadarNode(Row):
     kind: Literal["entry", "nat", "proxy", "endpoint", "sensor"]
 
 
+class RadarService(BaseModel):
+    protocol: str
+    port: str
+
+
 class RadarEdge(BaseModel):
     source: str
     target: str
     label: str
+    services: list[RadarService] = Field(default_factory=list)
 
 
 class ExposureGraph(BaseModel):

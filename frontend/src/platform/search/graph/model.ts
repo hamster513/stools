@@ -1,6 +1,7 @@
-import type { Dossier, Entity, Row } from '../api.ts'
+import type { Dossier, Entity, NetworkService, Row } from '../api.ts'
 import { matchesRow, matchesEntity } from '../searchText.ts'
 import { SECTION_KINDS } from '../sectionKinds.ts'
+import { uniqueServices } from './networkServices.ts'
 
 export const MAX_NODES = 500
 export const MAX_EDGES = 1500
@@ -10,8 +11,8 @@ export type NodeKind = ObjectKind | 'category'
 export interface Category { ownerId: string; sectionId: string; count: number; total: number; visible: number; hasMore: boolean; objectKind: ObjectKind }
 export interface GraphNode { id: string; title: string; kind: NodeKind; entity?: Entity; row?: Row; category?: Category; roles?: GraphNode[]; internalSteps?: RouteStep[] }
 export interface Evidence extends Row { note: string; context: string; nodeId?: string; objectKind?: ObjectKind }
-export interface RouteStep { from: string; to: string; label: string }
-export interface Edge { id: string; from: string; to: string; kind: string; label: string; evidence: Evidence[]; steps?: RouteStep[]; relation?: { from: string; to: string } }
+export interface RouteStep { from: string; to: string; label: string; services?: NetworkService[] }
+export interface Edge { id: string; from: string; to: string; kind: string; label: string; evidence: Evidence[]; services?: NetworkService[]; steps?: RouteStep[]; relation?: { from: string; to: string } }
 export interface Graph { rootId: string; nodes: GraphNode[]; edges: Edge[]; limited: boolean; blockedCategories: string[]; sourceTruncated: string[] }
 export interface Point { x: number; y: number }
 export interface GraphState { expanded: Record<string, boolean>; revealed: Record<string, string[]>; hidden: string[] }
@@ -77,9 +78,9 @@ function exposureRelations(dossier: Dossier) {
   const rows = new Map(links.nodes.map(n => [n.id, n]))
   const anchors = new Set(links.anchors)
   const note = dossier.sections.find(s => s.id === 'external_access')?.note ?? ''
-  function link(from: string, to: string, label: string, row: Row) {
+  function link(from: string, to: string, label: string, row: Row, services?: NetworkService[]) {
     const id = JSON.stringify(['radar', from, to, label])
-    edges.set(id, { id, from, to, label, kind: 'radar', relation: { from, to },
+    edges.set(id, { id, from, to, label, services, kind: 'radar', relation: { from, to },
       evidence: [{ ...row, note, context: dossier.entity.title }] })
   }
   for (const row of links.nodes) {
@@ -93,7 +94,8 @@ function exposureRelations(dossier: Dossier) {
   }
   for (const edge of links.edges) {
     const start = rows.get(edge.source), row = start?.kind === 'sensor' ? start : rows.get(edge.target)
-    if (row && start) link(edge.source, edge.target, edge.label, row)
+    if (row && start) link(edge.source, edge.target, edge.label, row,
+      edge.services && edge.services.length > 1 ? uniqueServices(edge.services) : edge.services)
   }
   return { nodes, edges }
 }

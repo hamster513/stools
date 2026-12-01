@@ -4,6 +4,8 @@ import { Button } from '@/components/ui/Button'
 import { ObjectIcon } from '../ObjectIcon'
 import { riskOf, routeCaption, routeOffsets } from './exposureView'
 import { riskCaption, riskDescription } from './risk'
+import { EdgeServicesDialog } from './EdgeServicesDialog'
+import { serviceLabel } from './networkServices'
 import { layoutGraph, type Graph, type GraphNode, type Point } from './model'
 
 const LABELS = { host: 'Хост', user: 'Пользователь', group: 'Группа', policy: 'Политика', cve: 'Уязвимость', evidence: 'Сведения', category: 'Категория', entry: 'Внешний адрес', nat: 'Правило NAT', proxy: 'Прокси nginx', endpoint: 'Назначение', sensor: 'ScanFactory' }
@@ -32,6 +34,9 @@ interface Props {
 export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas({ graph, showRouteLabels, selected, onSelect, onMenu }, ref) {
   const marker = useId().replace(/:/g, '')
   const svg = useRef<SVGSVGElement>(null)
+  const [serviceEdgeId, setServiceEdgeId] = useState<string | null>(null)
+  const serviceTrigger = useRef<HTMLButtonElement>(null)
+  const serviceEdge = serviceEdgeId ? graph.edges.find(edge => edge.id === serviceEdgeId) : undefined
   const [size, setSize] = useState({ width: 1000, height: 600 })
   useEffect(() => {
     const element = svg.current
@@ -48,7 +53,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
   const [manual, setManual] = useState<Record<string, Point>>({})
   const points = useMemo(() => Object.fromEntries(graph.nodes.map(n => [n.id, manual[n.id] ?? layout[n.id] ?? { x: 0, y: 0 }])), [graph.nodes, manual, layout])
   const viewKey = [size.width, size.height, ...graph.nodes.map(n => n.id)].join('|')
-  const nodeKinds = useMemo(() => new Map(graph.nodes.map(n => [n.id, n.kind])), [graph.nodes])
+  const nodeById = useMemo(() => new Map(graph.nodes.map(n => [n.id, n])), [graph.nodes])
   const [view, setView] = useState<{ key: string; camera: Camera } | null>(null)
   const fit = useMemo(() => fitted(points, size.width, size.height), [points, size])
   const camera = view?.key === viewKey ? view.camera : fit
@@ -74,7 +79,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
   }, [viewKey, fit])
   const drag = useRef<{ id: string | null; start: Point; original: Point; scale: number; pointer: number; moved: boolean } | null>(null)
   function down(e: PointerEvent<SVGSVGElement>) {
-    if (e.button !== 0) return
+    if (e.button !== 0 || (e.target as Element).closest('[data-edge-more]')) return
     const id = (e.target as Element).closest('[data-node-id]')?.getAttribute('data-node-id') ?? null
     drag.current = { id, start: { x: e.clientX, y: e.clientY }, original: id ? points[id] : camera, scale: svg.current?.getScreenCTM()?.a ?? 1, pointer: e.pointerId, moved: false }
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -137,11 +142,23 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
         const path = loop ? `M${a.x - 19} ${a.y - 20} c-50 ${-54 - offsetLabel}, 88 ${-54 - offsetLabel}, 40 0` : `M${x1} ${y1} C${x1 + bend + cx} ${y1 + cy}, ${x2 - bend + cx} ${y2 + cy}, ${x2} ${y2}`
         const labelX = (a.x + b.x) / 2 + cx * .75
         const labelY = loop ? a.y - 66 - offsetLabel * .75 : (a.y + b.y) / 2 + cy * .75 - 6
-        const warm = ['entry', 'nat'].includes(nodeKinds.get(edge.from) ?? '')
+        const warm = ['entry', 'nat'].includes(nodeById.get(edge.from)?.kind ?? '')
+        const services = edge.services ?? []
+        const showLabel = active || edge.kind === 'radar' && (showRouteLabels || !selected && graph.edges.length < 16)
+        const showRoute = showLabel && (!services.length || showRouteLabels && nodeById.get(edge.from)?.kind !== 'entry')
         return <g key={edge.id} pointerEvents="none" data-edge-id={edge.id}>
           <path d={path} fill="none" markerEnd={`url(#${marker})`} className={active ? 'stroke-focus-ring' : warm ? 'stroke-kind-2/70' : edge.kind === 'radar' ? 'stroke-focus-ring/55' : 'stroke-border/75'} strokeWidth={active ? 2.4 : 1.5} />
-          {(active || edge.kind === 'radar' && (showRouteLabels || !selected && graph.edges.length < 16)) && edge.label &&
-            <text data-edge-label={edge.id} x={labelX} y={labelY} textAnchor="middle" pointerEvents="visiblePainted" className="fill-text-secondary stroke-app-bg" paintOrder="stroke" strokeWidth="5" fontSize="11">
+          {services.length > 0 && <foreignObject x={labelX - 175} y={labelY - 15} width="350" height="24" pointerEvents="none">
+            <div className="flex h-full items-center justify-center">
+              <span data-edge-services={edge.id} className="rounded bg-app-bg/95 px-1 font-mono text-[11px] leading-5 text-text">{services.slice(0, 3).map(serviceLabel).join(' · ')}</span>
+              {services.length > 3 && <button type="button" data-edge-more={edge.id} aria-haspopup="dialog"
+                aria-label={`Все протоколы и порты (${services.length}): ${nodeById.get(edge.from)?.title} → ${nodeById.get(edge.to)?.title}`}
+                className="pointer-events-auto min-h-6 min-w-7 cursor-pointer rounded border border-border bg-surface px-1 text-sm leading-4 text-primary hover:border-focus-ring focus-visible:outline-2 focus-visible:outline-focus-ring"
+                onClick={event => { serviceTrigger.current = event.currentTarget; setServiceEdgeId(edge.id) }}>…</button>}
+            </div>
+          </foreignObject>}
+          {showRoute && edge.label &&
+            <text data-edge-label={edge.id} x={labelX} y={services.length ? labelY + 21 : labelY} textAnchor="middle" pointerEvents="visiblePainted" className="fill-text-secondary stroke-app-bg" paintOrder="stroke" strokeWidth="5" fontSize="11">
               <title>{edge.label}</title>{short(edge.label, 32)}
             </text>}
         </g>
@@ -175,6 +192,8 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
         </g>
       })}
     </svg>
+    {serviceEdge && <EdgeServicesDialog edge={serviceEdge} from={nodeById.get(serviceEdge.from)!.title} to={nodeById.get(serviceEdge.to)!.title}
+      onClose={() => { setServiceEdgeId(null); serviceTrigger.current?.focus({ preventScroll: true }) }} />}
     <p className="border-t border-grid px-3 py-2 text-xs text-text-secondary">Меню узла открывается правой кнопкой, Shift+F10 или кнопкой «Действия узла». Клик по фону закрывает сведения.</p>
   </div>
 })

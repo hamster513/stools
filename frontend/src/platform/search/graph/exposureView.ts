@@ -1,3 +1,4 @@
+import { uniqueServices } from './networkServices.ts'
 import type { Edge, Graph, GraphNode, RouteStep, SearchHit } from './model.ts'
 
 export type ExposureMode = 'hosts' | 'routes'
@@ -55,7 +56,7 @@ export function hostView(graph: Graph): Graph {
     if (edge.kind !== 'radar') { edges.set(edge.id, edge); continue }
     const from = ids.get(edge.from) ?? edge.from, to = ids.get(edge.to) ?? edge.to
     const start = raw.get(edge.from)!, end = raw.get(edge.to)!
-    const step: RouteStep = { from: routeName(start), to: routeName(end), label: edge.label }
+    const step: RouteStep = { from: routeName(start), to: routeName(end), label: edge.label, services: edge.services }
     if (from === to && (ids.has(edge.from) || ids.has(edge.to))) {
       // The role → asset link disappears. Real hops between roles on the same host remain inspectable.
       if (start.row && end.row) {
@@ -75,8 +76,9 @@ export function hostView(graph: Graph): Graph {
     }
   }
   for (const edge of edges.values()) {
-    if (edge.steps && edge.steps.length > 1)
-      edge.evidence = [...new Map(edge.evidence.map(item => [JSON.stringify([item.id, item.source, item.href]), item])).values()]
+    if (!edge.steps || edge.steps.length < 2) continue
+    edge.services = uniqueServices(edge.steps.flatMap(step => step.services ?? []))
+    edge.evidence = [...new Map(edge.evidence.map(item => [JSON.stringify([item.id, item.source, item.href]), item])).values()]
   }
   return { ...graph, nodes: [...nodes.values()], edges: [...edges.values()] }
 }

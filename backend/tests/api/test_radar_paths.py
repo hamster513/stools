@@ -554,8 +554,13 @@ def test_search_exposes_complete_current_paths_from_either_end(inventory, db_ses
         assert {'edge.example','inside.example','127.0.0.1'} <= {n['title'] for n in nodes.values()}
         assert not any(n['title'] == '203.0.113.42' for n in nodes.values())
         assert any(n['target'] and n['target']['id']==f'host:{backend.id}' for n in nodes.values())
-        assert any(nodes[e['source']]['title']=='edge.example' and nodes[e['target']]['title']=='inside.example'
-                   for e in graph['edges'])
+        def pairs(start, end):
+            return {(s['protocol'], s['port']) for e in graph['edges']
+                    if nodes[e['source']]['title'] == start and nodes[e['target']]['title'] == end
+                    for s in e['services']}
+        assert pairs('edge.example', 'inside.example') == {('TCP', '8080')}
+        assert pairs('inside.example', '127.0.0.1') == {('TCP', '9000')}
+        assert pairs('10.0.0.5', 'edge.example') == {('TCP', '443')}
         assert all(e['source'] in nodes and e['target'] in nodes for e in graph['edges'])
         assert 'not-returned' not in response.text
 
@@ -591,6 +596,9 @@ def test_search_does_not_attribute_other_branches_or_invent_access(inventory, db
     opaque = search('203.0.113.9')
     assert not any(n['kind']=='proxy' for n in opaque['external_access']['nodes'])
     assert 'не определена' in opaque['sections'][0]['note']
+    edges = opaque['external_access']['edges']
+    assert next(e for e in edges if e['label'] == 'Трансляция NAT')['services'] == []
+    assert next(e for e in edges if e['label'] == 'TCP 443')['services'] == [{'protocol': 'TCP', 'port': '443'}]
 
 
 def test_search_external_observation_independent_of_publication(inventory, db_session, client_as):
@@ -607,7 +615,8 @@ def test_search_external_observation_independent_of_publication(inventory, db_se
     graph = combined['external_access']
     observation, = [n for n in graph['nodes'] if n['kind']=='sensor']
     assert observation['title']=='203.0.113.5' and observation['observed_at']
-    assert any(e['source']==observation['id'] for e in graph['edges'])
+    observed = [e for e in graph['edges'] if e['source'] == observation['id']]
+    assert observed and all(e['services'] == [] for e in observed)
     inventory[5].latest_snapshot_id = None
     db_session.commit()
     standalone = reader.post('/api/search', json={'query':'198.51.100.11'}).json()['dossier']
@@ -663,6 +672,29 @@ def test_radar_link_to_shared_ip_opens_address_graph_and_preserves_asset_choices
     assert len(opened["matches"]) == 2
     assert opened["dossier"]["entity"]["id"].startswith("radar:query:")
     assert any(n["kind"] == "nat" for n in opened["dossier"]["external_access"]["nodes"])
+
+
+def test_search_reports_udp_ranges_and_preserves_unix_sockets_without_network_ports(inventory, db_session, client_as):
+    server, snapshot, _, _, device, _ = inventory
+    conf = ('stream { server { listen 10.0.0.5:53 udp; proxy_pass 10.7.8.9:5353; } } '
+            'http { server { listen 10.0.0.5:443 ssl; location / { proxy_pass http://unix:/tmp/app.sock:/; } } }')
+    snapshot.document = parse_dump(server.hostname + '.conf', conf)
+    original = device.document['publications'][0]
+    device.document = {**device.document, 'publications': [
+        original, {**original, 'external': '203.0.113.53', 'protocol': 'udp', 'ports': '53,1000-1050,53'}]}
+    db_session.commit()
+    client = client_as({'radar': 'read'})
+    def graph(ip):
+        return client.post('/api/search', json={'query': ip}).json()['dossier']['external_access']
+    udp = graph('203.0.113.53')
+    edges = udp['edges']
+    publication = next(e for e in edges if e['label'].startswith('UDP '))
+    assert publication['services'] == [{'protocol': 'UDP', 'port': '53'}, {'protocol': 'UDP', 'port': '1000-1050'}]
+    dest = next(n['id'] for n in udp['nodes'] if n['title'] == '10.7.8.9')
+    assert next(e for e in edges if e['target'] == dest)['services'] == [{'protocol': 'UDP', 'port': '5353'}]
+    local = graph('203.0.113.5')
+    socket = next(n['id'] for n in local['nodes'] if 'app.sock' in n['title'])
+    assert next(e for e in local['edges'] if e['target'] == socket)['services'] == []
 
 
 def test_search_keeps_proxy_cycle_and_every_distinct_terminal_port(inventory, db_session, client_as):

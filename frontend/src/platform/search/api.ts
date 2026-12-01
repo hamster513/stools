@@ -23,9 +23,10 @@ export interface Entity {
 export interface Row extends LookupEvidence { target?: Entity | null }
 export interface Section { id: string; title: string; note: string; items: Row[]; has_more: boolean }
 export type RadarKind = 'entry' | 'nat' | 'proxy' | 'endpoint' | 'sensor'
+export interface NetworkService { protocol: string; port: string }
 export interface ExposureGraph {
   nodes: (Row & { kind: RadarKind })[]
-  edges: { source: string; target: string; label: string }[]
+  edges: { source: string; target: string; label: string; services?: NetworkService[] }[]
   anchors: string[]
 }
 export interface Dossier { entity: Entity; sections: Section[]; notes: string[]; external_access?: ExposureGraph | null }

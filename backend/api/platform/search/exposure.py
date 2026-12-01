@@ -14,18 +14,28 @@ from api.modules.radar.catalog import nginx_catalog
 from api.modules.radar.destinations import DestinationIndex
 from api.modules.radar.models import NettraceConfig
 from api.modules.radar.nettrace_service import saved_snapshot
+from api.modules.radar.paths import nat_preserves_port, port_ranges
 from api.modules.radar.publication_checks import latest_checks
 from api.modules.radar.publication_hosts import destination_hosts
 from api.modules.radar.scanfactory import host_snapshot
 from api.modules.toolbox.services.lookup_types import facts
 from api.platform.services.access import allows
 
-from .models import Dossier, Entity, ExposureGraph, RadarEdge, RadarNode, Row, Section
+from .models import Dossier, Entity, ExposureGraph, RadarEdge, RadarNode, RadarService, Row, Section
 from .relations import entity
 
 SECTION = "external_access"
 SOURCE = "Радар"
 NOTE = "По текущим снимкам NetTrace и nginx. Публикация в конфигурации сама по себе не подтверждает доступность из интернета."
+
+
+def network_services(protocol, ports):
+    transport = str(protocol or "").upper()
+    if transport in {"HTTP", "HTTPS", "GRPC", "GRPCS", "FASTCGI", "UWSGI", "SCGI", "MEMCACHED"}:
+        transport = "TCP"
+    if transport not in {"TCP", "UDP", "SCTP", "ANY"}:
+        return ()
+    return [(transport, lo, hi) for lo, hi in port_ranges(str(ports)) or ()]
 
 
 def normal(value):
@@ -183,7 +193,7 @@ def publication_exposure(db, access, asset, wanted):
 
     index = DestinationIndex(catalog, trace=True)
     nodes, owners, publications, flow_keys = {}, {}, {}, {}
-    labels = set()
+    labels = defaultdict(set)
     anchors, incomplete = set(), set()
     forward, backward = defaultdict(set), defaultdict(set)
     clusters_by_device = clusters.membership(clusters.directory(db, cfg)["groups"])
@@ -208,8 +218,8 @@ def publication_exposure(db, access, asset, wanted):
                     anchors.add(key)
         return key
 
-    def link(start, end, label):
-        labels.add((start, end, label))
+    def link(start, end, label, services=()):
+        labels[start, end, label].update(services)
         forward[start].add(end)
         backward[end].add(start)
 
@@ -260,19 +270,22 @@ def publication_exposure(db, access, asset, wanted):
                       "Правило публикации на межсетевом экране.", Правило=rule, Тип=pub.get("kind"), Сервис=spec)
             inside = add("endpoint", node_id("inside", device["id"], pos), internal or "Назначение не указано",
                          href, date, "Внутренняя сторона NAT.", [internal], (internal, ""), **{"Внешний сервис": spec})
-            link(entry, nat, spec or "Публикация")
-            link(nat, inside, "Трансляция NAT")
+            original_rule = {"service": service} if service else None
+            published_services = network_services(proto, ports)
+            link(entry, nat, spec or "Публикация", published_services)
+            link(nat, inside, "Трансляция NAT", published_services if nat_preserves_port(pub, original_rule) else ())
             flow_keys[nat] = {"publication": pub, "device_id": device["device_id"], "device_row_id": device["id"]}
             publications[nat] = Row(id=nat, title=f"{external or '—'} → {internal or '—'}", href=href,
                                     observed_at=date, source=SOURCE, date_label="Снимок NetTrace",
                                     reason=cluster or device["name"], facts=facts(Сервис=spec, Правило=rule))
-            match_key = index.publication_key(pub, {"service": service} if service else None)
+            match_key = index.publication_key(pub, original_rule)
             if match_key:
                 roots, partial = index.roots_for(match_key)
                 if partial:
                     incomplete.add(inside)
                 for number, _ in roots:
-                    link(inside, listener(number), "Слушатель nginx")
+                    _, _, _, port, transport, _ = index.site_details[number]
+                    link(inside, listener(number), "Слушатель nginx", network_services(transport, port))
                     pending.add(number)
 
     while pending:
@@ -296,7 +309,8 @@ def publication_exposure(db, access, asset, wanted):
                           "Назначение из конфигурации nginx.", [owner or address], (address, owner),
                           Порт=port, Транспорт=scheme, Хост=owner)
             label = " · ".join(v for v in (route, f"{scheme}:{port}" if scheme and port else scheme) if v)
-            link(source, end, label or "Проксирование")
+            services = () if address.startswith("unix:") else network_services(scheme, port)
+            link(source, end, label or "Проксирование", services)
 
     # A rule can mention an address without producing an inbound publication (for example SNAT).
     # Never infer a one-to-one translation across a pool or across the source/destination sides.
@@ -373,7 +387,10 @@ def publication_exposure(db, access, asset, wanted):
                 nodes[key].target = inventory.get(asset_id)
 
     return section, ExposureGraph(nodes=[nodes[k] for k in sorted(selected)], anchors=sorted(anchors),
-        edges=[RadarEdge(source=a, target=b, label=label) for a, b, label in sorted(labels)
+        edges=[RadarEdge(source=a, target=b, label=label, services=[
+                   RadarService(protocol=proto, port=str(lo) if lo == hi else f"{lo}-{hi}")
+                   for proto, lo, hi in sorted(services)])
+               for (a, b, label), services in sorted(labels.items())
                if (a in upstream and b in upstream) or (a in downstream and b in downstream)])
 
 

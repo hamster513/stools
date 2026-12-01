@@ -3,12 +3,13 @@ import { Button } from '@/components/ui/Button'
 import { Link } from '@/lib/router'
 import { riskOf, routeCaption } from './exposureView'
 import { riskDescription } from './risk'
+import { serviceLabel } from './networkServices'
 import { ObjectIcon } from '../ObjectIcon'
 import type { Graph, GraphNode, RouteStep } from './model'
 
 function RouteSteps({ steps }: { steps: RouteStep[] }) {
   return <ul className="space-y-2 break-words text-xs">{steps.map((step, i) => <li key={i}>
-    <span className="font-medium">{step.label}</span><div className="text-text-secondary">{step.from} → {step.to}</div>
+    <span className="font-medium">{step.label}</span>{!!step.services?.length && <span> · {step.services.map(serviceLabel).join(', ')}</span>}<div className="text-text-secondary">{step.from} → {step.to}</div>
   </li>)}</ul>
 }
 

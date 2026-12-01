@@ -39,6 +39,27 @@ test('compact view preserves directed evidence and internal hops and groups only
   assert.deepEqual(hostView(raw), view)
 })
 
+test('ports are deduplicated per directed host pair and retain each contributing route', () => {
+  const tcp = (port: string) => ({ protocol: 'TCP', port })
+  const udp = (port: string) => ({ protocol: 'UDP', port })
+  const links = dossier.external_access!
+  const source: Dossier = { ...dossier, external_access: { ...links, edges: [
+    { source: 'siteA', target: 'app', label: '/one', services: [tcp('443'), tcp('53'), tcp('443')] },
+    { source: 'siteB', target: 'app', label: '/two', services: [udp('53'), tcp('8000-8100'), tcp('443')] },
+    { source: 'app', target: 'siteA', label: '/return', services: [udp('123')] },
+    { source: 'siteA', target: 'siteB', label: '/inside', services: [tcp('8080')] },
+  ] } }
+  const byRoute = buildGraph(host.id, { [host.id]: source }, initial)
+  assert.deepEqual(byRoute.edges.find(e => e.label === '/one')?.services, [tcp('53'), tcp('443')])
+  assert(!byRoute.edges.some(e => e.label === 'Хост в Assets' && e.services?.length))
+  const view = hostView(byRoute)
+  const edge = view.edges.find(e => e.from === host.id && e.to === other.id)!
+  assert.deepEqual(edge.services, [tcp('53'), tcp('443'), tcp('8000-8100'), udp('53')])
+  assert.deepEqual(edge.steps?.find(s => s.label === '/two')?.services, [tcp('443'), tcp('8000-8100'), udp('53')])
+  assert.deepEqual(view.edges.find(e => e.from === other.id && e.to === host.id)?.services, [udp('123')])
+  assert.deepEqual(view.nodes.find(n => n.id === host.id)?.internalSteps?.[0].services, [tcp('8080')])
+})
+
 test('in route view all listeners retain their own facts and inherit only their linked asset risk', () => {
   for (const id of ['siteA','siteB',host.id]) assert.equal(riskOf(raw.nodes.find(n => n.id === id)!)?.level,'critical')
   assert.equal(riskOf(raw.nodes.find(n => n.id === 'app')!)?.level,'medium')
