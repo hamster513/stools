@@ -33,7 +33,7 @@ export function RadarSettingsPage() {
     <section className="space-y-4 rounded border border-border bg-panel p-4">
       <h2 className="font-semibold">Конфигурации nginx</h2>
       <p className="text-sm text-text-secondary">Загрузите полные выгрузки nginx -T. Имя файла без .conf — имя сервера. Можно вместе выбрать внешние и внутренние серверы. Доступность из интернета по одному конфигу не определяется.</p>
-      <p className="text-sm text-text-secondary">До 32 файлов, 2 МиБ на файл и 16 МиБ на пачку. Включаемые файлы должны присутствовать в выгрузке. Оригиналы хранятся зашифрованными; произвольные значения директив скрыты при просмотре.</p>
+      <p className="text-sm text-text-secondary">До 32 файлов, 2 МиБ на файл и 16 МиБ на пачку. Включаемые файлы должны присутствовать в выгрузке. Полный текст во вкладке «Источники» доступен с правом записи в Радар.</p>
       {write && <>
         <input ref={input} className="hidden" aria-label="Файлы конфигураций nginx" type="file" accept=".conf" multiple disabled={busy} onChange={e => select(e.target.files)} />
         <div className="flex flex-wrap items-center gap-3"><Button disabled={busy} onClick={() => input.current?.click()}>Выбрать конфигурации</Button><span className="text-sm text-text-secondary">{files.length ? `Выбрано файлов: ${files.length}` : 'Файлы не выбраны'}</span></div>

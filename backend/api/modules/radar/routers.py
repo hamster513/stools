@@ -6,15 +6,16 @@ import json
 from collections.abc import Sequence
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from api.crypto import PREFIX, SecretUnreadable, decrypt, encrypt
+from api.crypto import encrypt
 from api.db.base import get_db
 from api.modules.assets.models import Asset
 from api.modules.radar.models import RadarServer, RadarSnapshot
 from api.modules.radar.parser import MAX_BYTES, PARSER_VERSION, ParseError, parse_dump
+from api.modules.radar.snapshot_document import snapshot_document, verified_original
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
 from api.settings import get_settings
@@ -142,18 +143,21 @@ def history(server_id: int, db: Annotated[Session, Depends(get_db)]) -> dict[str
     return {'items': [_summary(s) for s in rows]}
 
 
-def _detail_document(snapshot: RadarSnapshot) -> dict[str, Any]:
-    stored = snapshot.document
-    if stored.get('parser_version', 0) >= PARSER_VERSION or not snapshot.original_encrypted.startswith(PREFIX):
-        return stored
-    try:
-        source = decrypt(snapshot.original_encrypted)
-        # Imported UTF-8 originals retain the text, while the checksum includes an optional BOM.
-        if any(hashlib.sha256(source.encode(encoding)).hexdigest() == snapshot.sha256 for encoding in ('utf-8', 'utf-8-sig')):
-            return parse_dump(snapshot.filename, source)
-    except (SecretUnreadable, ParseError):
-        pass
-    return stored
+@router.get('/nginx/snapshots/{snapshot_id}/original')
+def original(snapshot_id: int, request: Request, response: Response, db: Annotated[Session, Depends(get_db)],
+             access: Annotated[Access, Depends(current_access)]) -> dict[str, str]:
+    request.state.audit_summary = f'Просмотр оригинала nginx, снимок {snapshot_id}'
+    if not allows(access, 'radar', 'write'):
+        raise HTTPException(403, 'Для просмотра оригинала нужны права записи в Радар.')
+    row = db.execute(select(RadarSnapshot.original_encrypted, RadarSnapshot.sha256)
+                     .where(RadarSnapshot.id == snapshot_id)).one_or_none()
+    if row is None:
+        raise HTTPException(404, 'Снимок не найден.')
+    source = verified_original(*row)
+    if source is None:
+        raise HTTPException(409, 'Проверенный оригинал этого снимка недоступен.')
+    response.headers['Cache-Control'] = 'private, no-store'
+    return {'text': source}
 
 
 @router.get('/nginx/snapshots/{snapshot_id}')
@@ -169,5 +173,5 @@ def detail(snapshot_id: int, db: Annotated[Session, Depends(get_db)], access: An
                             (func.lower(Asset.fqdn) == hostname) | (func.lower(Asset.name) == hostname))
                             .order_by(Asset.id).limit(2)).all()
     asset = {'id': assets[0].id, 'name': assets[0].name} if len(assets) == 1 else None
-    doc = _detail_document(snapshot)
+    doc = snapshot_document(snapshot)
     return {**_summary(snapshot, doc), 'document': doc, 'asset': asset, 'asset_ambiguous': len(assets) > 1}

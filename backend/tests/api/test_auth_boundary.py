@@ -132,6 +132,7 @@ BUCKET: dict[tuple[str, str], str] = {
     ("POST", "/api/radar/scanfactory/test"): "admin",
     ("POST", "/api/radar/scanfactory/sync"): "write",
     ("PUT", "/api/radar/nettrace/settings"): "admin",
+    ("PUT", "/api/radar/nettrace/clusters"): "write",
     ("POST", "/api/radar/nettrace/test"): "admin",
     ("POST", "/api/radar/nettrace/sync"): "write",
     ("POST", "/api/radar/nettrace/evaluations"): "write",
@@ -308,6 +309,7 @@ BUCKET.update({
 
 
 INNER: dict[tuple[str, str], str] = {
+    ("GET", "/api/radar/nginx/snapshots/{snapshot_id}/original"): "write",
     ("GET", "/api/radar/nettrace/settings"): "admin",
     ("GET", "/api/radar/scanfactory/settings"): "admin",
     ("GET", "/api/toolbox/settings"): "admin",

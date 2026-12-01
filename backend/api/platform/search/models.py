@@ -7,11 +7,20 @@ from api.modules.toolbox.services.lookup_types import Evidence, Fact, Group
 
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=255)
+    all_host_users: bool = False
+    radar_address: bool = False
     kind: Literal["auto", "ip", "host", "domain", "cve", "user", "group"] = "auto"
     entity_id: str | None = Field(
         default=None,
         pattern=r"^(?:(host|user|group):[1-9][0-9]{0,18}|kscgroup:[1-9][0-9]{0,18}:[0-9]{1,19})$",
     )
+
+
+class GraphRisk(BaseModel):
+    source: Literal["VM", "AD"]
+    state: Literal["open", "clear", "unknown"]
+    level: Literal["critical", "high", "medium", "low", "info"] | None = None
+    reason: str
 
 
 class Entity(BaseModel):
@@ -20,6 +29,7 @@ class Entity(BaseModel):
     title: str
     domain: str = ""
     href: str
+    risk: GraphRisk | None = None
     facts: list[Fact] = Field(default_factory=list)
 
 
@@ -35,9 +45,26 @@ class Section(BaseModel):
     has_more: bool = False
 
 
+class RadarNode(Row):
+    kind: Literal["entry", "nat", "proxy", "endpoint", "sensor"]
+
+
+class RadarEdge(BaseModel):
+    source: str
+    target: str
+    label: str
+
+
+class ExposureGraph(BaseModel):
+    nodes: list[RadarNode]
+    edges: list[RadarEdge]
+    anchors: list[str]
+
+
 class Dossier(BaseModel):
     entity: Entity
     sections: list[Section]
+    external_access: ExposureGraph | None = None
     notes: list[str] = Field(default_factory=list)
 
 

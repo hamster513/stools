@@ -16,6 +16,27 @@ def ipv4(value: Any) -> str | None:
         return None
 
 
+def interface_ipv4(value: Any) -> str | None:
+    address = ipv4(value)
+    if not address:
+        return None
+    ip = ipaddress.IPv4Address(address)
+    if ip.is_loopback or ip.is_multicast or not 2**24 <= int(ip) < 0xf0000000:
+        return None
+    return address
+
+
+def listen_address(value: str) -> str | None:
+    # A concrete socket on any vhost/transport identifies a local address for wildcard sockets.
+    first = value.split(maxsplit=1)
+    if not first:
+        return None
+    host, sep, port = first[0].partition(':')
+    if sep and not (port.isascii() and port.isdecimal() and len(port) <= 5 and 1 <= int(port) <= 65535):
+        return None
+    return interface_ipv4(host)
+
+
 def public_source(value: str) -> bool:
     try:
         addr = ipaddress.IPv4Address(value)
@@ -59,7 +80,10 @@ def match_sites(catalog: list[dict[str, Any]], address: str, port: int | None = 
             addresses.setdefault(item['ip'], item['source'])
         for site_index, site in enumerate(server['sites']):
             seen = set()
-            for raw in site.get('listen', []):
+            listeners = site.get('listen', [])
+            if address_ip:
+                listeners = sorted(listeners, key=lambda raw: listen_address(raw) != address_ip)
+            for raw in listeners:
                 listener = parse_listener(raw)
                 if not listener or (port is not None and listener['port'] != port):
                     continue
@@ -121,6 +145,10 @@ def port_ranges(value: Any) -> list[tuple[int, int]] | None:
     return ranges or None
 
 
+def nat_preserves_port(publication, rule) -> bool:
+    return publication.get('kind') in ('static', 'identity', 'destination_nat') and rule is not None and str(rule.get('service', '')).lower() in ('original', 'any')
+
+
 def nat_candidates(catalog: list[dict[str, Any]], publication: dict[str, Any], rule: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[str]]:
     warnings = []
     internal = ipv4(publication.get('internal'))
@@ -130,7 +158,7 @@ def nat_candidates(catalog: list[dict[str, Any]], publication: dict[str, Any], r
         return [], ['Протокол публикации не сопоставляется с HTTP/TCP nginx.']
     ports = port_ranges(publication.get('ports'))
     # Raw service strings are not a structured translation contract.
-    preserved = publication.get('kind') in ('static', 'identity', 'destination_nat') and rule is not None and str(rule.get('service', '')).lower() in ('original', 'any')
+    preserved = nat_preserves_port(publication, rule)
     if not preserved:
         warnings.append('Порт после NAT не определён: показаны кандидаты по адресу, связь с портом nginx не подтверждена.')
     if ports is None:

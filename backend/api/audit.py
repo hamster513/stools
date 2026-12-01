@@ -38,6 +38,7 @@ MAX_SUMMARY = 200
 #: выгрузки и просмотр содержимого политик. Выгрузки списков — одним шаблоном `…/export`
 #: (api/platform/export.py); старые пути `export.csv` — пока живы.
 RECORDED_READS = (
+    re.compile(r"/api/radar/nginx/snapshots/[0-9]+/original$"),
     re.compile(r"/api/settings/audit/export\.csv$"),
     re.compile(r"/api/.+/export$"),
     re.compile(r"/api/ksc/snapshots/[^/]+/policies/[^/]+/contents$"),

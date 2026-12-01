@@ -214,3 +214,24 @@ rewrite ^/api(/.*)$ $1 break;
 } } }""")
     assert 'removed_prefix' not in d['servers'][0]['routes'][1]
     assert any('rewrite' in w for w in d['warnings'])
+
+
+def test_server_addr_hints_only_extract_exact_local_keys_in_active_maps():
+    config = """# configuration file /etc/nginx/nginx.conf:
+http {
+    map $server_addr $local { include /etc/nginx/keys; default KEEP_HIDDEN; }
+    map $remote_addr $client { 10.1.1.99 SECRET; }
+    server { listen 443 ssl; location / {proxy_pass http://10.1.1.88;} }
+}
+# configuration file /etc/nginx/keys:
+10.1.1.4 KEEP_HIDDEN;
+10.1.1.4 DUPLICATE;
+127.0.0.1 LOCAL;
+10.1.1.0/24 SUBNET;
+"~10.*" REGEX;
+# configuration file /etc/nginx/unused:
+map $server_addr $ignore {10.1.1.7 UNUSED;}
+"""
+    doc = parse_dump('proxy.conf', config)
+    assert doc['server_addr_hints'] == [{'ip': '10.1.1.4', 'file': '/etc/nginx/keys', 'line': 1}]
+    assert not any(key in str(doc) for key in ('KEEP_HIDDEN', 'DUPLICATE', 'SECRET'))

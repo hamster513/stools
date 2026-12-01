@@ -9,10 +9,10 @@ import { matchesRow } from './searchText'
 import type { Dossier, Entity } from './api'
 
 
-export function DossierSections({ dossier, onOpen, showSourceLinks = true }: { dossier: Dossier; onOpen: (entity: Entity) => void; showSourceLinks?: boolean }) {
+export function DossierSections({ dossier, onOpen, showSourceLinks = true, openSection }: { dossier: Dossier; onOpen: (entity: Entity) => void; showSourceLinks?: boolean; openSection?: string }) {
   const prefix = useId()
   const [query, setQuery] = useState('')
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => ({ [openSection ?? 'external_access']: true }))
   const sections = useMemo(() => dossier.sections.map(section => ({ ...section, matches: section.items.filter(row => matchesRow(row, query)) })), [dossier, query])
   const count = sections.reduce((total, s) => total + s.matches.length, 0)
   function search(value: string) {

@@ -117,3 +117,27 @@ def test_stream_only_snapshot_preview_import_and_search(client_as):
     assert [item['id'] for item in result['items']] == [saved['id']]
     doc = client.get(f'/api/radar/nginx/snapshots/{saved["id"]}').json()['document']
     assert doc['streams'][0]['targets'][0]['port'] == 5514
+
+
+def test_snapshot_original_permissions_integrity_and_versions(client_as, db_session):
+    writer = client_as({'radar': 'write'})
+    source = '# проверка\r\n' + CONFIG.decode() + '\n# fixture-marker'
+    first = upload(writer, data=source.encode('utf-8-sig')).json()['items'][0]['id']
+    second = upload(writer, data=CONFIG).json()['items'][0]['id']
+    url = f'/api/radar/nginx/snapshots/{first}/original'
+    for client in (writer, client_as({'radar': 'admin'})):
+        response = client.get(url)
+        assert response.status_code == 200 and response.json()['text'] == source
+        assert 'no-store' in response.headers['cache-control']
+    reader = client_as({'radar': 'read'})
+    assert reader.get(url).status_code == 403
+    assert 'fixture-marker' not in reader.get(f'/api/radar/nginx/snapshots/{first}').text
+    assert writer.get(f'/api/radar/nginx/snapshots/{second}/original').json()['text'] == CONFIG.decode()
+    row = db_session.get(RadarSnapshot, first)
+    for field in ('sha256', 'original_encrypted'):
+        original_value = getattr(row, field)
+        setattr(row, field, '')
+        db_session.commit()
+        failed = writer.get(url)
+        assert failed.status_code == 409 and 'fixture-marker' not in failed.text
+        setattr(row, field, original_value)

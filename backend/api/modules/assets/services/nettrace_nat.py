@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from api.modules.assets.models import Asset, AssetObservation
 from api.modules.assets.services.topology import ip
 from api.modules.assets.topology_models import HostEndpoint, HostLinkMember
+from api.modules.radar import clusters
 from api.modules.radar.models import NettraceConfig, NettraceDevice, NettraceSnapshot
 
 
@@ -117,6 +118,9 @@ def asset_nat(db: Session, asset_id: int, offset: int = 0, limit: int = 25):
     result.update(state='ready', snapshot={"id": snap.id, "collected_at": snap.collected_at,
                   "checked_at": cfg.synced_at, "snapshot_set_id": snap.snapshot_set_id}, warnings=list(snap.warnings or []))
     items, size = [], 0
+    membership = clusters.membership(clusters.directory(db, cfg)['groups'])
+    seen = {}
+
     devices = db.scalars(select(NettraceDevice).where(NettraceDevice.snapshot_id == snap.id)
                          .order_by(NettraceDevice.id).limit(1001).execution_options(yield_per=1))
     try:
@@ -132,14 +136,31 @@ def asset_nat(db: Session, asset_id: int, offset: int = 0, limit: int = 25):
                 view = rule_view(rule, targets)
                 if view is None:
                     continue
-                result['total'] += 1
-                if not offset < result['total'] <= offset + limit:
-                    continue
-                publications = [p for p in doc.get('publications', []) if p.get('nat_rule_id') == view['id']]
-                view.update(device={"id": device.id, "name": device.name}, policy=meta.get('snapshot'),
-                            publications=[{k: p.get(k) for k in ('external', 'internal', 'protocol', 'ports', 'kind')} for p in publications[:20]],
-                            publications_truncated=len(publications) > 20)
-                items.append(view)
+                group = membership.get(device.device_id)
+                key = (group, clusters.fingerprint(rule, 'rules')) if group else None
+                if key is not None and key in seen:
+                    entry = seen[key]
+                else:
+                    result['total'] += 1
+                    entry = None
+                    if offset < result['total'] <= offset + limit:
+                        entry = view
+                        entry.update(device={"id": device.id, "name": group or device.name}, policy=meta.get('snapshot'),
+                                     publications=[], publications_truncated=False)
+                        items.append(entry)
+                    if key is not None:
+                        seen[key] = entry
+                if entry is not None:
+                    for pub in doc.get('publications', []):
+                        if pub.get('nat_rule_id') != view['id']:
+                            continue
+                        publication = {k: pub.get(k) for k in ('external', 'internal', 'protocol', 'ports', 'kind')}
+                        if group and publication in entry['publications']:
+                            continue
+                        if len(entry['publications']) == 20:
+                            entry['publications_truncated'] = True
+                            break
+                        entry['publications'].append(publication)
     finally:
         devices.close()
     for view in items:

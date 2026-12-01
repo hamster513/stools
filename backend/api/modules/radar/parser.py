@@ -13,12 +13,14 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from api.modules.radar.paths import interface_ipv4
+
 MAX_BYTES = 2 * 1024 * 1024
 MAX_NODES = 20000
 MAX_DEPTH = 48
 MAX_OUTPUT_ITEMS = 30000
 MAX_OUTPUT_CHARS = 8 * 1024 * 1024
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 WALLARM_MODULE = 'ngx_http_wnode_module.so'
 WALLARM_VALUES = {'wallarm_mode': {'off', 'monitoring', 'safe_blocking', 'block'},
                   'wallarm_mode_allow_override': {'off', 'strict', 'on'}}
@@ -314,6 +316,7 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
 
     tree = expand(files[main], (main,))
     modules = [checked(_setting(n)) for n in tree if _loads_wallarm(n)]
+    server_addr_hints: dict[str, dict[str, Any]] = {}
     http_contexts = []
     servers: list[dict[str, Any]] = []
     streams: list[dict[str, Any]] = []
@@ -346,6 +349,11 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
             http_contexts.append({'file': context.file, 'line': context.line, 'settings': present(defaults)})
         pools: dict[str, list[Node]] = {}
         for n in context.children:
+            if n.name == 'map' and len(n.args) == 2 and n.args[0] == '$server_addr':
+                for entry in n.children or []:
+                    ip = interface_ipv4(entry.name)
+                    if ip and entry.children is None and len(entry.args) == 1 and ip not in server_addr_hints:
+                        server_addr_hints[ip] = checked({'ip': ip, 'file': entry.file, 'line': entry.line})
             if n.name == 'upstream' and n.args and n.children is not None:
                 pools[n.args[0].lower()] = [c for c in n.children if c.name == 'server']
         for server in context.children:
@@ -434,5 +442,5 @@ def parse_dump(filename: str, text: str) -> dict[str, Any]:
     for path, nodes in files.items():
         sources.append({'path': path, 'directives': source_nodes(nodes, hidden=path in opaque_files or path not in used_files)})
     return {'hostname': hostname, 'servers': servers, 'streams': streams, 'sources': sources, 'warnings': list(dict.fromkeys(warnings)),
-            'exposure': 'unknown', 'parser_version': PARSER_VERSION, 'http_contexts': http_contexts,
+            'exposure': 'unknown', 'server_addr_hints': list(server_addr_hints.values()), 'parser_version': PARSER_VERSION, 'http_contexts': http_contexts,
             'wallarm': {'modules': modules, 'includes_complete': not missing_include}}

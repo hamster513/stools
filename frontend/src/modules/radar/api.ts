@@ -10,7 +10,7 @@ export const streamListen = (site: StreamServer) => site.listen.map(value => {
   const parts = value.split(/\s+/)
   return (parts.includes('udp') ? 'UDP ' : 'TCP ') + parts.filter(v => v !== 'udp').join(' ')
 }).join(', ')
-export interface NginxDocument { streams?: StreamServer[]; wallarm?: { modules: Directive[]; includes_complete: boolean }; http_contexts?: { file: string; line: number; settings: Directive[] }[]; hostname: string; servers: VirtualServer[]; sources: { path: string; directives: Directive[] }[]; warnings: string[]; exposure: string }
+export interface NginxDocument { server_addr_hints?: { ip: string; file: string; line: number }[]; streams?: StreamServer[]; wallarm?: { modules: Directive[]; includes_complete: boolean }; http_contexts?: { file: string; line: number; settings: Directive[] }[]; hostname: string; servers: VirtualServer[]; sources: { path: string; directives: Directive[] }[]; warnings: string[]; exposure: string }
 export interface Snapshot { id: number; server_id: number; hostname: string; filename: string; sha256: string; imported_at: string; virtual_servers: number; routes: number; domains: string[]; listen: string[]; warnings: number; exposure: string; unchanged?: boolean }
 export interface Detail extends Snapshot { document: NginxDocument; asset: { id: number; name: string } | null; asset_ambiguous: boolean }
 export interface Preview { filename: string; sha256: string; error: string | null; document?: NginxDocument }

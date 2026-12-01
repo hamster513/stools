@@ -1,63 +1,38 @@
 import { useState } from 'react'
-import { ArrowRight, Server } from 'lucide-react'
+import { DossierGraphLink } from './DossierGraphLink'
 import { Button } from '@/components/ui/Button'
-import { FIELD } from '@/components/ui/Field'
 import { useRouter } from '@/lib/router'
 import { NginxDescription } from './NginxDescription'
-import { ServerAddresses } from './ServerAddresses'
-import { ACTION, dateText, streamListen, useHistory, useSnapshot, type Route } from './api'
+import { NginxGraphs } from './NginxGraphs'
+import { NginxSources } from './NginxSources'
+import { dateText, useHistory, useSnapshot } from './api'
 
-function RouteGraph({ route, hostname, entry }: { route: Pick<Route, 'match' | 'targets' | 'destination' | 'action' | 'removed_prefix'>; hostname: string; entry: string }) {
-  const box = 'w-64 shrink-0 rounded border border-border bg-panel p-4 text-sm'
-  return <div className="overflow-x-auto rounded border border-border p-4" aria-label="Схема маршрута слева направо">
-    <div className="flex min-w-max items-center gap-5">
-      <div className={box}><p className="mb-2 text-text-secondary">Вход nginx</p><p className="break-all">{entry}</p><p className="mt-2 text-xs text-text-secondary">Внешняя доступность неизвестна</p></div>
-      <ArrowRight aria-label="К nginx" className="shrink-0 text-text-secondary" />
-      <div className={box}><Server size={18} className="mb-2 text-primary" /><p className="break-all font-medium">{hostname}</p><p className="mt-2 break-all font-mono">{route.match}</p>{route.removed_prefix && <p>Путь {route.removed_prefix}/… → /…</p>}</div>
-      <ArrowRight aria-label="К назначению" className="shrink-0 text-text-secondary" />
-      <div className="space-y-2">{route.targets.length ? route.targets.map((t, i) => <div key={i} className={box}>
-        <p className="text-text-secondary">{t.local ? 'На том же сервере' : 'Backend'}</p>
-        <p className="break-all font-medium">{t.dynamic ? 'Динамическая цель' : `${t.host}${t.port !== null ? ':' + t.port : ''}`}</p><p className="mt-1 break-all font-mono text-xs">{t.address}</p>{t.parameters && <p>{t.parameters}</p>}
-        <p className="mt-2 text-xs text-text-secondary">Доступность соединения не проверена</p>
-      </div>) : <div className={box}><p>{ACTION[route.action]}</p><p className="mt-2 break-all font-mono">{route.destination || 'Нужны дополнительные данные'}</p></div>}</div>
-    </div>
-  </div>
-}
+const tabs = [['graph', 'Связи'], ['config', 'Описание конфигурации'], ['sources', 'Источники'], ['history', 'История']] as const
+type Tab = typeof tabs[number][0]
 
 export function SnapshotPage({ id }: { id: number }) {
   const query = useSnapshot(id)
   const { navigate } = useRouter()
-  const history = useHistory(query.data?.server_id ?? 0)
-  const [tab, setTab] = useState('config')
-  const [siteIndex, setSiteIndex] = useState(0)
-  const [routeIndex, setRouteIndex] = useState(0)
-  const [search, setSearch] = useState('')
-  const [sourceIndex, setSourceIndex] = useState(0)
+  const [tab, setTab] = useState<Tab>('graph')
+  const [file, setFile] = useState('')
+  const history = useHistory(tab === 'history' ? query.data?.server_id ?? 0 : 0)
   if (query.isPending) return <p role="status">Загрузка снимка…</p>
   if (query.error) return <div role="alert"><p>{query.error.message}</p><Button onClick={() => query.refetch()}>Повторить</Button></div>
-  const data = query.data, doc = data.document, site = doc.servers[siteIndex]
-  const stream = doc.streams?.[siteIndex - doc.servers.length]
-  const route = site?.routes[routeIndex] ?? site?.routes[0]
-  const source = doc.sources[sourceIndex] ?? doc.sources[0]
-  const needle = search.toLowerCase()
-  function showSource(file: string) { setSourceIndex(Math.max(0, doc.sources.findIndex(s => s.path === file))); setSearch(''); setTab('sources') }
-  return <div className="space-y-4">
+  const data = query.data, doc = data.document
+  function showSource(path: string) { setFile(path); setTab('sources') }
+  return <div className="min-w-0 space-y-4">
+    <header className="flex flex-wrap items-start justify-between gap-2">
+      <h1 className="text-xl font-semibold">Конфиги reverse proxy (nginx)</h1>
+      <div className="ml-auto min-w-0 text-right"><h2 className="break-all text-lg font-semibold">{data.hostname}</h2><DossierGraphLink value={data.hostname} />
+        <p className="text-xs text-text-secondary">Импорт {dateText(data.imported_at)}</p></div>
+    </header>
     <Button onClick={() => navigate('/radar/nginx')}>← Все серверы</Button>
-    <div><h2 className="break-all text-xl font-semibold">{data.hostname}</h2><p className="mt-1 text-sm text-text-secondary">Импорт: {dateText(data.imported_at)}. Время сбора конфигурации неизвестно.</p>
-      {data.asset && <p className="text-sm">Совпадение в Assets: {data.asset.name} (#{data.asset.id})</p>}
-      {data.asset_ambiguous && <p className="text-sm text-kind-2">В Assets несколько совпадений — привязка не установлена.</p>}
-    </div>
-    <p className="rounded border border-border p-3 text-sm text-text-secondary">Показаны настройки из выгрузки. Наличие маршрута в конфигурации не подтверждает доступность из интернета или возможность эксплуатации уязвимости.</p>
-    {!!doc.warnings.length && <details className="rounded border border-border p-3 text-sm"><summary className="cursor-pointer">Ограничения разбора: {doc.warnings.length}</summary><ul className="mt-2 list-disc space-y-1 pl-5">{doc.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
-    <div className="flex flex-wrap gap-2">{[['config', 'Описание конфигурации'], ['graph', 'Связи'], ['sources', 'Источники'], ['history', 'История']].map(([key, title]) => <Button key={key} aria-pressed={tab === key} variant={tab === key ? 'primary' : 'secondary'} onClick={() => { setTab(key); setSearch('') }}>{title}</Button>)}</div>
-    <ServerAddresses serverId={data.server_id} />
+    <div className="flex flex-wrap gap-2">{tabs.map(([key, title]) =>
+      <Button key={key} aria-pressed={tab === key} variant={tab === key ? 'primary' : 'secondary'} onClick={() => { setTab(key); setFile('') }}>{title}</Button>)}</div>
+    {tab === 'graph' && <NginxGraphs doc={doc} showSource={showSource} />}
     {tab === 'config' && <NginxDescription doc={doc} showSource={showSource} />}
-    {tab === 'graph' && <label className="block text-sm">Вход nginx<select className={`${FIELD} mt-1 w-full`} aria-label="Вход nginx" value={siteIndex} onChange={e => { setSiteIndex(Number(e.target.value)); setRouteIndex(0) }}>{doc.servers.map((s, i) => <option key={i} value={i}>{s.names.join(', ') || 'Без server_name'} — {s.listen.join(', ') || 'listen не задан явно'} ({i + 1})</option>)}{doc.streams?.map((s, i) => <option key={'stream-' + i} value={doc.servers.length + i}>stream · {streamListen(s)} → {s.destination || 'не определено'}</option>)}</select></label>}
-    {tab === 'graph' && stream && <RouteGraph entry={streamListen(stream)} hostname={data.hostname}
-      route={{ ...stream, match: 'stream', action: stream.destination ? 'proxy' : 'unknown' }} />}
-    {tab === 'sources' && <input className={`${FIELD} w-full`} aria-label="Поиск в снимке" placeholder="Поиск по директивам исходного файла" value={search} onChange={e => setSearch(e.target.value)} />}
-    {tab === 'graph' && site && route && <div className="space-y-3"><label className="block text-sm">Маршрут<select className={`${FIELD} mt-1 w-full`} aria-label="Маршрут" value={routeIndex} onChange={e => setRouteIndex(Number(e.target.value))}>{site.routes.map((r, i) => <option key={i} value={i}>{r.match} → {r.destination || ACTION[r.action]}</option>)}</select></label><RouteGraph route={route} hostname={data.hostname} entry={[...site.names, ...site.listen].join(' · ') || 'Не задан явно'} /></div>}
-    {tab === 'sources' && <div className="space-y-3"><p className="text-sm text-text-secondary">Директивы с номерами строк исходных файлов. Комментарии и произвольные значения скрыты; это представление не предназначено для восстановления конфигурации.</p><select className={`${FIELD} w-full`} aria-label="Исходный файл" value={sourceIndex} onChange={e => setSourceIndex(Number(e.target.value))}>{doc.sources.map((s, i) => <option key={s.path} value={i}>{s.path}</option>)}</select><div className="overflow-x-auto rounded border border-border p-3 font-mono text-xs">{source?.directives.filter(s => `${s.name} ${s.value}`.toLowerCase().includes(needle)).map((s, i) => <div key={i} className="whitespace-pre"><span className="mr-4 inline-block w-8 text-right text-text-secondary">{s.line}</span>{'  '.repeat(s.depth ?? 0)}{s.name} {s.value}{s.block ? ' {' : ';'}</div>)}</div></div>}
-    {tab === 'history' && <div className="space-y-2"><p className="text-sm text-text-secondary">Последние 50 снимков. Выбор открывает сохранённую конфигурацию на момент импорта.</p>{history.error && <p role="alert">{history.error.message}</p>}{history.data?.items.map(s => <div key={s.id}><Button disabled={s.id === id} onClick={() => navigate(`/radar/nginx/${s.id}`)}>{dateText(s.imported_at)} · {s.sha256.slice(0, 12) || 'без исходника'}{s.id === id ? ' · открыт' : ''}</Button></div>)}</div>}
+    {(tab === 'config' || tab === 'graph') && !!doc.warnings.length && <details className="rounded border border-border p-3 text-sm"><summary className="cursor-pointer">Ограничения разбора: {doc.warnings.length}</summary><ul className="mt-2 list-disc space-y-1 pl-5">{doc.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
+    {tab === 'sources' && <NginxSources key={file} snapshot={data} initialFile={file} />}
+    {tab === 'history' && <div className="space-y-2"><p className="text-sm text-text-secondary">Последние 50 снимков.</p>{history.isPending && <p role="status">Загрузка истории…</p>}{history.error && <p role="alert">{history.error.message}</p>}{history.data?.items.map(s => <div key={s.id}><Button disabled={s.id === id} onClick={() => navigate(`/radar/nginx/${s.id}`)}>{dateText(s.imported_at)} · {s.sha256.slice(0, 12) || 'без исходника'}{s.id === id ? ' · открыт' : ''}</Button></div>)}</div>}
   </div>
 }

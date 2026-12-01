@@ -50,9 +50,12 @@ sbom_risk_hosts = table("vm_sbom_risk_host", column("asset_id", Integer), column
                         column("criticality", String), column("zone", String))
 
 
-def asset_risk_host_ids(asset_ids):
+def asset_risk_host_ids(asset_ids, *, with_asset=False):
     """Both confirmed SBOM and live MaxPatrol inventory identify an asset's risk hosts."""
     raw = select(VmHost.id).join(AssetObservation,
         VmHost.hostname + literal_column("'|'") + VmHost.ip == AssetObservation.source_key).where(
             AssetObservation.source == "vm", AssetObservation.gone_at.is_(None), AssetObservation.asset_id.in_(asset_ids))
-    return raw.union(select(sbom_risk_hosts.c.id).where(sbom_risk_hosts.c.asset_id.in_(asset_ids)))
+    sbom = select(sbom_risk_hosts.c.id).where(sbom_risk_hosts.c.asset_id.in_(asset_ids))
+    if with_asset:
+        return raw.add_columns(AssetObservation.asset_id).union(sbom.add_columns(sbom_risk_hosts.c.asset_id))
+    return raw.union(sbom)

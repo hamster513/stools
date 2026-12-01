@@ -275,7 +275,7 @@ def groups(db, obj, access, data_dir):
     return fill(section, rows)
 
 
-def devices(db, obj, access):
+def devices(db, obj, access, *, all_host_users=False):
     is_host = isinstance(obj, Asset)
     target_model = AssetUser if is_host else Asset
     section = Section(
@@ -286,7 +286,7 @@ def devices(db, obj, access):
     sources = [s for s in ("ad", "ksc", "vm") if allows(access, s, "read")]
     condition = AssetUserHost.asset_id == obj.id if is_host else AssetUserHost.user_id == obj.id
     join = target_model.id == (AssetUserHost.user_id if is_host else AssetUserHost.asset_id)
-    targets = db.scalars(
+    target_query = (
         select(target_model)
         .where(
             target_model.merged_into.is_(None),
@@ -295,20 +295,26 @@ def devices(db, obj, access):
             .exists(),
         )
         .order_by(target_model.id)
-        .limit(CAP + 1)
-    ).all()
-    ids = [x.id for x in targets]
-    key = AssetUserHost.user_id if is_host else AssetUserHost.asset_id
-    # At most 101 targets, three source/kind links per target in normal inventory.
-    links = db.scalars(
-        select(AssetUserHost)
-        .where(condition, key.in_(ids), AssetUserHost.source.in_(sources))
-        .order_by(AssetUserHost.id)
-        .limit((CAP + 1) * 20)
-    ).all()
+    )
+    complete = is_host and all_host_users
+    targets = []
     by_id = defaultdict(list)
-    for link in links:
-        by_id[getattr(link, "user_id" if is_host else "asset_id")].append(link)
+    after = 0
+    size = 500 if complete else CAP + 1
+    key = AssetUserHost.user_id if is_host else AssetUserHost.asset_id
+    while True:
+        batch = db.scalars(target_query.where(target_model.id > after).limit(size)).all()
+        if not batch:
+            break
+        targets.extend(batch)
+        links = db.scalars(select(AssetUserHost)
+            .where(condition, key.in_([item.id for item in batch]), AssetUserHost.source.in_(sources))
+            .order_by(AssetUserHost.id))
+        for link in links:
+            by_id[getattr(link, "user_id" if is_host else "asset_id")].append(link)
+        if not complete or len(batch) < size:
+            break
+        after = batch[-1].id
     rows = []
     for target in targets:
         mine = by_id[target.id]
@@ -335,6 +341,9 @@ def devices(db, obj, access):
         )
     if not sources:
         section.note = "Нет доступа к источникам AD/AV/VM для связей с хостами."
+    if complete:
+        section.items = rows
+        return section
     return fill(section, rows)
 
 

@@ -4,6 +4,7 @@ import datetime as dt
 
 import pytest
 
+from api.modules.ad.models import AdDomain, AdFinding, AdSnapshot
 from api.modules.assets.models import (
     Asset,
     AssetGroup,
@@ -12,7 +13,9 @@ from api.modules.assets.models import (
     AssetUser,
     AssetUserGroup,
     AssetUserHost,
+    AssetUserObservation,
 )
+from api.platform.findings.models import FindingState
 
 NOW = dt.datetime(2026, 11, 11, tzinfo=dt.UTC)
 API = "/api/search"
@@ -72,6 +75,55 @@ def people(db_session):
 
 def section(body, key):
     return next(s for s in body["dossier"]["sections"] if s["id"] == key)
+
+
+def test_graph_ad_risk_follows_sid_latest_snapshot_and_open_workflow(db_session, client_as, people):
+    host, user, _ = people
+    db = db_session
+    domain = AdDomain(sid="S-1-5-21-1", dns_root="corp.test")
+    db.add(domain)
+    db.flush()
+    old, latest = [AdSnapshot(domain_id=domain.id, collected_at=NOW + dt.timedelta(days=d), source="file")
+                   for d in (-1, 0)]
+    db.add_all([old, latest])
+    db.flush()
+    observation = AssetUserObservation(user_id=user.id, source="ad", source_key=user.sid,
+                                       seen_at=NOW, data={"domain_id": domain.id})
+    db.add(observation)
+
+    def finding(key, sid, level, snapshot):
+        return AdFinding(snapshot_id=snapshot.id, key=key, check="AdminPasswordAge", severity=level,
+                         severity_original="Critical", identity=user.sam, identity_sid=sid,
+                         details_json='{"password_age_days":1120}')
+
+    db.add_all([finding("old", user.sid, "Critical", old), finding("other", "different-sid", "Critical", latest),
+                finding("closed", user.sid, "Critical", latest), finding("active", user.sid, "Medium", latest)])
+    db.add(FindingState(module="ad", scope_id=domain.id, key="closed", status="accepted"))
+    db.commit()
+
+    def dossier(client, obj, kind):
+        response = client.post(API, json={"query": obj.sam if kind == "user" else obj.name,
+                                          "entity_id": f"{kind}:{obj.id}"})
+        assert response.status_code == 200
+        return response.json()["dossier"]
+
+    analyst = client_as({"assets": "read", "ad": "read", "ksc": "read"})
+    risk = dossier(analyst, user, "user")["entity"]["risk"]
+    assert risk == {"source": "AD", "state": "open", "level": "medium", "reason": "Пароль не менялся 1 120 дн."}
+    targets = [row["target"] for section in dossier(analyst, host, "host")["sections"]
+               for row in section["items"] if row["target"] and row["target"]["id"] == f"user:{user.id}"]
+    assert targets and all(t["risk"] == risk for t in targets)
+    db.add(FindingState(module="ad", scope_id=domain.id, key="active", status="resolved"))
+    db.commit()
+    assert dossier(analyst, user, "user")["entity"]["risk"]["state"] == "clear"
+    latest.unchecked_json = '{"AdminPasswordAge":"missing"}'
+    db.commit()
+    assert dossier(analyst, user, "user")["entity"]["risk"]["state"] == "unknown"
+    observation.gone_at = NOW
+    latest.unchecked_json = "{}"
+    db.commit()
+    assert dossier(analyst, user, "user")["entity"]["risk"]["state"] == "unknown"
+    assert dossier(client_as({"assets": "read"}), user, "user")["entity"]["risk"] is None
 
 
 def test_search_requires_session_but_not_toolbox(client, client_as):
@@ -533,3 +585,17 @@ def test_user_dossier_keeps_group_link_but_uses_current_ad_name(
     assert item["title"] == item["target"]["title"] == "CORP\\Current 000"
     assert item["target"]["id"] == f"group:{cached.id}"
     assert dt.datetime.fromisoformat(item["observed_at"]) == NOW
+
+
+def test_explicit_host_users_loads_every_allowed_user(auth_client, db_session, people):
+    host, _, _ = people
+    for i in range(104):
+        user = AssetUser(sid=f"S-1-5-21-99-{i}", name_key=f"example\\u{i}", sam=f"u{i}", last_seen=NOW)
+        db_session.add(user)
+        db_session.flush()
+        db_session.add(AssetUserHost(user_id=user.id, asset_id=host.id, source="ksc", kind="session", seen_at=NOW))
+    db_session.commit()
+    compact = auth_client.post(API, json={"query": host.fqdn}).json()
+    assert section(compact, "users")["has_more"]
+    full = auth_client.post(API, json={"query": host.fqdn, "entity_id": f"host:{host.id}", "all_host_users": True}).json()
+    assert len(section(full, "users")["items"]) == 105 and not section(full, "users")["has_more"]

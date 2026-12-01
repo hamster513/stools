@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { NatGraphLink } from './DossierGraphLink'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
@@ -12,6 +13,7 @@ import { NETTRACE, active, display, offlineNotice, statuses, verdicts, type Eval
 interface CheckInfo {
   configured: boolean
   device_id: string
+  source_device_name?: string
   device_name: string
   publication: Record<string, unknown>
   interfaces: Record<string, string>
@@ -63,7 +65,8 @@ export function InternetPublication({ device, index }: { device: number; index: 
     {query.isPending && <p role="status">Загрузка публикации…</p>}{query.error && <p role="alert">{query.error.message}</p>}
     {data && <>
       <div><h2 className="text-lg font-semibold">{display(data.publication.external)} → {display(data.publication.internal)}</h2>
-        <p>{data.device_name} · {display(data.publication.protocol).toUpperCase()} / {display(data.publication.ports)}</p></div>
+        <NatGraphLink record={data.publication} />
+        <p>{data.device_name}{data.source_device_name && data.source_device_name !== data.device_name && ' · узел ' + data.source_device_name} · {display(data.publication.protocol).toUpperCase()} / {display(data.publication.ports)}</p></div>
       <p className="text-sm text-text-secondary">Проверяется один внешний источник и порт по снимку политик. Разрешение с любого адреса (Any) и фактический ответ приложения требуют отдельных подтверждений.</p>
       {!data.configured && <p className="text-sm text-text-secondary">{offlineNotice}</p>}
       {write && data.configured && <CheckForm data={data} url={url} onCreated={id => { setChosen(id); void qc.invalidateQueries({ queryKey: ['radar', 'internet', device, index] }) }} />}

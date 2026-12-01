@@ -17,7 +17,8 @@ from api.modules.vm.risk_models import asset_risk_host_ids
 from api.modules.vm.sbom_models import HostSbomScan
 from api.platform.services.access import allows
 
-from . import ksc_groups, policies, relations
+from . import exposure, ksc_groups, policies, relations
+from .graph_risk import enrich_graph_risks
 from .models import Dossier, Row, SearchResult, Section
 from .observations import observations
 
@@ -50,7 +51,8 @@ def candidate_rows(db, q, kind):
                             ip_list_contains(AssetObservation.ips, normalized, db.get_bind().dialect.name),
                         ),
                     )
-                    condition = or_(condition, Asset.id.in_(secondary))
+                    condition = or_(condition, Asset.id.in_(secondary), ip_list_contains(
+                        Asset.preserved_ips, normalized, db.get_bind().dialect.name))
                 found.extend(
                     db.scalars(
                         select(Asset)
@@ -168,12 +170,12 @@ def vulnerabilities(db, obj, access):
     )
 
 
-def dossier(db, obj, access, data_dir):
+def dossier(db, obj, access, data_dir, *, all_host_users=False):
     sections = [observations(db, obj, access), relations.groups(db, obj, access, data_dir)]
     if isinstance(obj, AssetGroup):
         sections.append(relations.members(db, obj, access))
     else:
-        sections.append(relations.devices(db, obj, access))
+        sections.append(relations.devices(db, obj, access, all_host_users=all_host_users))
     sections.extend(
         [
             policies.ad_policies(db, obj, access, data_dir),
@@ -181,8 +183,13 @@ def dossier(db, obj, access, data_dir):
             vulnerabilities(db, obj, access),
         ]
     )
+    graph = None
+    if isinstance(obj, Asset) and allows(access, "radar", "read"):
+        external, graph = exposure.asset_exposure(db, access, asset=obj)
+        sections.insert(1, external)
     return Dossier(
         entity=relations.entity(obj),
+        external_access=graph,
         sections=sections,
         notes=[
             "Сведения получены из сохранённых снимков. Пустой раздел означает отсутствие доступных подтверждений, а не отсутствие связи."
@@ -228,8 +235,11 @@ def search(db, payload, access, data_dir: Path):
         result.dossier = (
             ksc_groups.dossier(db, obj, access)
             if isinstance(obj, ksc_groups.ManagementGroup)
-            else dossier(db, obj, access, data_dir)
+            else dossier(db, obj, access, data_dir, all_host_users=bool(payload.entity_id and payload.all_host_users))
         )
+    elif len(candidates) > 1 and payload.radar_address and payload.kind == "ip" and allows(access, "radar", "read"):
+        # A shared NAT/VIP address has its own evidence. Keep every matching asset distinct.
+        result.dossier = exposure.radar_dossier(db, access, q)
     elif not candidates:
         if payload.kind in ("user", "group"):
             if not allows(access, "assets", "read"):
@@ -241,5 +251,10 @@ def search(db, payload, access, data_dir: Path):
                 if payload.kind != "auto":
                     raise HTTPException(422, "Проверьте идентификатор и выбранный тип запроса.")
             else:
-                result.groups = lookup(db, normalized, kind, access).groups
+                if kind in ("ip", "name", "host", "domain") and allows(access, "radar", "read"):
+                    result.dossier = exposure.radar_dossier(db, access, normalized)
+                if not (payload.radar_address and kind == "ip" and result.dossier):
+                    result.groups = lookup(db, normalized, kind, access).groups
+    if result.dossier is not None:
+        enrich_graph_risks(db, result.dossier, access)
     return result

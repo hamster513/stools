@@ -189,8 +189,13 @@ def synchronize(db: Session, handle: JobHandle) -> dict[str, Any]:
     return {'hosts': len(result['ips']), 'complete': result['complete']}
 
 
+def host_snapshot(db: Session) -> dict[str, Any]:
+    """The saved host list is readable independently of connection credentials."""
+    return _read(db, SNAPSHOT)
+
+
 def inventory(db: Session, query: str, offset: int, limit: int) -> dict[str, Any]:
-    snapshot = _read(db, SNAPSHOT)
+    snapshot = host_snapshot(db)
     ips = snapshot.get('ips', [])
     matches = [ip for ip in ips if query in ip]
     return {'items': matches[offset:offset + limit], 'total': len(matches), 'hosts': len(ips),

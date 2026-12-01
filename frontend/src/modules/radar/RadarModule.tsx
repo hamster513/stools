@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { DossierGraphLink } from './DossierGraphLink'
 import { Cable, Globe, List, Network, Radar, Server, Settings, type LucideIcon } from 'lucide-react'
 import { AppShell } from '@/components/layout/AppShell'
 import { Button } from '@/components/ui/Button'
@@ -25,7 +26,7 @@ function ServersPage() {
     {query.data && <>
       <p className="text-sm text-text-secondary">Найдено серверов: {query.data.total}</p>
       {!query.data.total && <p className="rounded border border-border p-4 text-sm">{q ? 'Совпадений нет.' : 'Конфигурации ещё не загружены. Добавьте файлы в «Настройки → Радар».'}</p>}
-      {!!query.data.items.length && <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-border">{['Сервер', 'Домены / адреса', 'Маршруты', 'Доступ извне', 'Импорт'].map(t => <th className="p-3" key={t}>{t}</th>)}</tr></thead><tbody>{query.data.items.map(s => <tr key={s.id} className="border-b border-border align-top hover:bg-row-hover"><td className="p-3"><button className="break-all text-left text-primary underline" onClick={() => navigate(`/radar/nginx/${s.id}`)}>{s.hostname}</button>{s.warnings > 0 && <p className="mt-1 text-xs text-kind-2">Ограничений: {s.warnings}</p>}</td><td className="max-w-sm p-3"><details><summary className="cursor-pointer break-all">{s.domains[0] || 'Без server_name'} · адресов: {s.listen.length}</summary><p className="mt-2 break-all">{s.domains.join(', ')}</p><p className="break-all text-text-secondary">{s.listen.join(', ') || 'listen не задан явно'}</p></details></td><td className="p-3">{s.routes}</td><td className="p-3 text-text-secondary">Не установлен</td><td className="whitespace-nowrap p-3">{dateText(s.imported_at)}</td></tr>)}</tbody></table></div>}
+      {!!query.data.items.length && <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-border">{['Сервер', 'Домены / адреса', 'Маршруты', 'Доступ извне', 'Импорт'].map(t => <th className="p-3" key={t}>{t}</th>)}</tr></thead><tbody>{query.data.items.map(s => <tr key={s.id} className="border-b border-border align-top hover:bg-row-hover"><td className="p-3"><button className="break-all text-left text-primary underline" onClick={() => navigate(`/radar/nginx/${s.id}`)}>{s.hostname}</button><div><DossierGraphLink value={s.hostname} /></div>{s.warnings > 0 && <p className="mt-1 text-xs text-kind-2">Ограничений: {s.warnings}</p>}</td><td className="max-w-sm p-3"><details><summary className="cursor-pointer break-all">{s.domains[0] || 'Без server_name'} · адресов: {s.listen.length}</summary><p className="mt-2 break-all">{s.domains.join(', ')}</p><p className="break-all text-text-secondary">{s.listen.join(', ') || 'listen не задан явно'}</p></details></td><td className="p-3">{s.routes}</td><td className="p-3 text-text-secondary">Не установлен</td><td className="whitespace-nowrap p-3">{dateText(s.imported_at)}</td></tr>)}</tbody></table></div>}
       <div className="flex items-center gap-3"><Button disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 50))}>Назад</Button><span className="text-sm">Страница {offset / 50 + 1}</span><Button disabled={offset + 50 >= query.data.total} onClick={() => setOffset(offset + 50)}>Далее</Button></div>
     </>}
   </div>
@@ -59,7 +60,7 @@ export function RadarModule() {
     {write && <Link to="/settings/radar" title="Настройки Радара" aria-label="Настройки Радара" className="m-1 mt-3 flex items-center gap-2 border-t border-grid px-2.5 py-3 text-sm text-text-secondary hover:text-text"><Settings size={16} /><span className="hidden sm:inline">Настройки</span></Link>}
   </aside>}>
     <div className="h-full min-h-0 overflow-auto p-4 md:p-6"><div className="mx-auto max-w-7xl space-y-4">
-      <h1 className="text-xl font-semibold">{scanHosts ? 'Хосты ScanFactory' : section.label}</h1>
+      {!nginx && <h1 className="text-xl font-semibold">{scanHosts ? 'Хосты ScanFactory' : section.label}</h1>}
       {scanHosts ? <ScanFactoryPage /> : nginx ? <SnapshotPage key={nginx[1]} id={Number(nginx[1])} />
         : check ? <InternetPublication key={path} device={Number(check[1])} index={Number(check[2])} />
         : section.to === '/radar/nginx' ? <ServersPage /> : section.to === '/radar/nettrace' ? <NettracePage />

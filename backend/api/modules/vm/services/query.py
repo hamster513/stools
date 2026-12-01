@@ -556,3 +556,25 @@ def iter_keys(db: Session, f: VulnFilters, chunk: int) -> Iterator[str]:
             return
         yield from (pair_key(r.hostname, r.ip, r.cve_id) for r in rows)
         last = (rows[-1].host_id, rows[-1].cve_id)
+
+
+def asset_open_risk_scores(ids, levels=None):
+    # Use the same asset links, confirmed SBOM evidence and open statuses as the VM queue.
+    links = asset_risk_host_ids(ids, with_asset=True).cte('vm_links')
+    pairs = (base_select([VmHostCve.host_id, VmHostCve.cve_id, VmHostCve.risk], state=True)
+             .where(VmHostCve.host_id.in_(select(links.c.id)), *status_conditions(StatusFilter(statuses=OPEN)))
+             .subquery())
+    if levels is not None:
+        # A CVE may be confirmed by multiple sources for one asset. Count its highest open risk once.
+        findings = (select(links.c.asset_id, pairs.c.cve_id, func.max(pairs.c.risk).label('score'))
+                    .select_from(links).outerjoin(pairs, pairs.c.host_id == links.c.id)
+                    .group_by(links.c.asset_id, pairs.c.cve_id).subquery())
+        score = findings.c.score
+        return (select(findings.c.asset_id, func.max(score).label('score'),
+                       func.count(score).label('total'),
+                       func.count().filter(score >= levels.critical).label('critical'),
+                       func.count().filter(score.between(levels.high, levels.critical - 1)).label('high'))
+                .group_by(findings.c.asset_id))
+    stmt = (select(links.c.asset_id, func.max(pairs.c.risk).label('score')).select_from(links)
+            .outerjoin(pairs, pairs.c.host_id == links.c.id).group_by(links.c.asset_id))
+    return stmt

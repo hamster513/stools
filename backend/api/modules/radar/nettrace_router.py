@@ -13,6 +13,7 @@ from api.crypto import encrypt
 from api.db.base import get_db
 from api.db.models import AppUser
 from api.deps import get_current_user
+from api.modules.radar import clusters
 from api.modules.radar.models import (
     NettraceConfig,
     NettraceDevice,
@@ -148,24 +149,54 @@ def inventory(db: DB, q: str = Query('', max_length=255), offset: int = Query(0,
     snap = saved_snapshot(db, row)
     if not snap or not row:
         return {'configured': connection_ready(row), 'snapshot': None, 'total': 0, 'items': []}
-    query = select(NettraceDevice).where(NettraceDevice.snapshot_id == snap.id, NettraceDevice.name.icontains(q, autoescape=True))
-    total = db.scalar(select(func.count()).select_from(query.subquery()))
-    devices = db.scalars(query.order_by(NettraceDevice.name, NettraceDevice.id).limit(limit).offset(offset)).all()
+    groups = clusters.directory(db, row)['groups']
+    if groups:
+        total, items = clusters.inventory_page(db, snap, groups, q, offset, limit)
+    else:
+        query = select(NettraceDevice).where(NettraceDevice.snapshot_id == snap.id, NettraceDevice.name.icontains(q, autoescape=True))
+        total = db.scalar(select(func.count()).select_from(query.subquery()))
+        devices = db.scalars(query.order_by(NettraceDevice.name, NettraceDevice.id).limit(limit).offset(offset)).all()
+        items = [clusters.summary(d) for d in devices]
     return {'configured': connection_ready(row), 'snapshot': {'id': snap.id, 'snapshot_set_id': snap.snapshot_set_id,
             'collected_at': snap.collected_at, 'checked_at': row.synced_at, 'source': snap.snapshot_set, 'warnings': snap.warnings},
-            'total': total, 'items': [{'id': d.id, 'device_id': d.device_id, 'name': d.name,
-                'device': d.document['device'], 'interfaces_count': len(d.document['interfaces']),
-                'rules_count': len(d.document['rules']), 'publications_count': len(d.document['publications']),
-                'publications_status': d.document['publications_meta'].get('status')} for d in devices]}
+            'total': total, 'items': items}
+
+
+@router.get('/clusters')
+def cluster_directory(db: DB) -> dict[str, Any]:
+    cfg = db.get(NettraceConfig, 1)
+    snap = saved_snapshot(db, cfg)
+    devices = db.execute(select(NettraceDevice.device_id, NettraceDevice.name)
+                         .where(NettraceDevice.snapshot_id == snap.id)
+                         .order_by(NettraceDevice.name, NettraceDevice.device_id)).all() if snap else []
+    return {**clusters.directory(db, cfg), 'snapshot_id': snap.id if snap else None,
+            'devices': [{'id': d.device_id, 'name': d.name} for d in devices]}
+
+
+@router.put('/clusters')
+def save_clusters(payload: clusters.ClusterUpdate, db: DB, user: User, request: Request) -> dict[str, Any]:
+    cfg = db.get(NettraceConfig, 1, with_for_update=True)
+    if not cfg or not saved_snapshot(db, cfg):
+        raise HTTPException(409, 'Нет текущего снимка NetTrace.')
+    clusters.save(db, cfg, payload, user.login)
+    request.state.audit_summary = 'Обновлён состав кластеров NetTrace'
+    return cluster_directory(db)
+
 
 
 @router.get('/devices/{device_id}')
-def device(device_id: int, db: DB) -> dict[str, Any]:
+def device(device_id: int, db: DB, grouped: bool = False) -> dict[str, Any]:
     row = db.get(NettraceConfig, 1)
     item = db.get(NettraceDevice, device_id)
     snap = saved_snapshot(db, row)
     if not item or not snap or item.snapshot_id != snap.id:
         raise HTTPException(404, 'Устройство отсутствует в текущей синхронизации')
+    if grouped:
+        for group in clusters.directory(db, row)['groups']:
+            if item.device_id in group['members']:
+                members = list(db.scalars(select(NettraceDevice).where(NettraceDevice.snapshot_id == snap.id,
+                                          NettraceDevice.device_id.in_(group['members'])).order_by(NettraceDevice.id)))
+                return clusters.merged(members, group['name'], detail=True)[1]
     return item.document
 
 
@@ -257,7 +288,7 @@ def internet_publication(device_id: int, index: int, db: DB) -> dict[str, Any]:
             recent.append(evaluation_view(db, row))
             if len(recent) == 10:
                 break
-    return {'configured': connection_ready(cfg), 'device_id': device.device_id, 'device_name': device.name, 'publication': pub, 'snapshot_set_id': snap.snapshot_set_id,
+    return {'configured': connection_ready(cfg), 'device_id': device.device_id, 'device_name': clusters.display_name(db, cfg, device), 'source_device_name': device.name, 'publication': pub, 'snapshot_set_id': snap.snapshot_set_id,
             'interfaces': interfaces, 'known_ports': bool(ranges), 'recent': recent}
 
 

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { DossierGraphLink } from './DossierGraphLink'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
@@ -88,7 +89,7 @@ export function ScanFactoryPage() {
       <p>Проект «{data.project}» · загружено {dateText(data.imported_at)} · уникальных IPv4 {data.hosts}</p>
       {!data.complete && <p className="text-kind-2">Выгрузка неполная. За один сбор запрашивается до 2000 хостов.</p>}
       <input className={FIELD} aria-label="Поиск по IPv4" placeholder="Поиск по IPv4" value={q} onChange={e => { setQ(e.target.value); setOffset(0) }} />
-      {data.items.length ? <ul className="divide-y divide-border">{data.items.map(ip => <li className="py-1 font-mono" key={ip}>{ip}</li>)}</ul> : <p>{q ? 'Совпадений нет.' : 'В выбранном проекте нет активных нескрытых хостов.'}</p>}
+      {data.items.length ? <ul className="divide-y divide-border">{data.items.map(ip => <li className="flex items-center gap-3 py-1" key={ip}><span className="font-mono">{ip}</span><DossierGraphLink value={ip} ipOnly /></li>)}</ul> : <p>{q ? 'Совпадений нет.' : 'В выбранном проекте нет активных нескрытых хостов.'}</p>}
       {(offset > 0 || data.total > PAGE) && <div className="flex items-center gap-3"><Button disabled={!offset} onClick={() => setOffset(offset - PAGE)}>Назад</Button>{offset + 1}–{Math.min(offset + PAGE, data.total)} из {data.total}<Button disabled={offset + PAGE >= data.total} onClick={() => setOffset(offset + PAGE)}>Далее</Button></div>}
     </> : <p className="text-text-secondary">Выгрузки пока нет. Для первого сбора настройте подключение и запустите синхронизацию.</p>)}
   </section>

@@ -129,3 +129,40 @@ test('layout grows left to right in aligned levels without wrapping fifty groups
   assert.equal(new Set(groups.map(n=>positions[n.id].x)).size,1)
   assert(groups.every(n=>positions[n.id].x>positions[categoryId(user.id,'groups')].x))
 })
+
+
+test('full Radar slice appears immediately, with direction, connected hosts and source filters', () => {
+  const edgeHost = entity('host:2', 'edge.example')
+  const rows = [
+    { ...row(host), id: 'public', title: '198.51.100.1', kind: 'entry' as const, target: null, source: 'Радар' },
+    { ...row(host), id: 'nat', title: 'FW-01', kind: 'nat' as const, target: null, source: 'Радар' },
+    { ...row(edgeHost), id: 'proxy', title: 'reverse proxy', kind: 'proxy' as const, source: 'Радар' },
+    { ...row(host), id: 'end', title: 'application', kind: 'endpoint' as const, source: 'Радар' },
+  ]
+  const base: Dossier = { ...dossier(host, [section('external_access', [rows[1]])]),
+    external_access: { nodes: rows, anchors: ['end'], edges: [
+      {source:'public', target:'nat', label:'TCP 443'}, {source:'nat', target:'proxy', label:'NAT'},
+      {source:'proxy', target:'end', label:'/app'}] } }
+  const all = { [host.id]: base, [edgeHost.id]: dossier(edgeHost, [section('users', [row(user)])]) }
+  const state = initialState(host.id), graph = buildGraph(host.id, all, state)
+  assert.equal(graph.nodes.length, 6)
+  assert(!graph.nodes.some(n => n.kind === 'category'))
+  const positions = layoutGraph(graph)
+  for (const edge of graph.edges) assert(positions[edge.from].x < positions[edge.to].x)
+  const hidden = hideNode(state, graph.nodes.find(n => n.id === 'proxy')!, host.id)
+  const result = searchGraph(host.id, all, 'reverse proxy')[0]
+  assert(buildGraph(host.id, all, revealHit(hidden, result)).nodes.some(n => n.id === 'proxy'))
+  const match = searchGraph(host.id, all, 'Alice')[0]
+  assert(buildGraph(host.id, all, revealHit(hidden, match)).nodes.some(n => n.id === user.id))
+  assert.equal(filterGraph(graph, new Set(['entry','nat','proxy','endpoint','host']), new Set(['AD'])).nodes.length, 1)
+})
+
+test('the interactive expansion budget never cuts already collected external routes', () => {
+  const nodes = Array.from({length:MAX_NODES+11}, (_, i) => ({
+    ...row(host), id:`entry-${i}`, title:`entry-${i}`, kind:'entry' as const, source:'Радар'
+  }))
+  const base: Dossier = {...dossier(host,[]), external_access:{nodes, edges:[], anchors:nodes.map(n=>n.id)}}
+  const graph = buildGraph(host.id, {[host.id]:base}, initialState(host.id))
+  assert.equal(graph.nodes.length, nodes.length+1)
+  assert.equal(graph.limited,false)
+})
