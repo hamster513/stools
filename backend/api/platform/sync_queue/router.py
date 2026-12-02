@@ -1,5 +1,7 @@
 """Public queue API with per-target permissions, including dependency visibility."""
-from typing import Annotated, Any
+import datetime as dt
+from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,9 +14,12 @@ from api.deps import get_current_user
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
 
+from api.settings import get_settings
+
 from . import service
+from .activity import activity, visible_steps
 from .catalog import targets
-from .models import SyncRun
+from .models import SyncRun, SyncStep
 
 router = APIRouter(tags=["settings"])
 Db = Annotated[Session, Depends(get_db)]
@@ -79,14 +84,25 @@ def submit(payload: RunIn, db: Db, access: Permissions, user: User) -> dict[str,
     return service.view(db, run)
 
 
+@router.get("/sync-activity")
+def queue_activity(db: Db, access: Permissions, day: dt.date | None = None,
+                   span: Literal["day", "week"] = "day") -> dict[str, Any]:
+    now = dt.datetime.now(dt.UTC)
+    tz = get_settings().tz
+    latest = now.astimezone(ZoneInfo(tz)).date() + dt.timedelta(days=365)
+    if day is not None and (day.year < 2 or day > latest):
+        raise HTTPException(422, "Выберите прошедший день или дату в пределах ближайшего года")
+    return {**activity(db, access, now, day, span, tz), "latest": latest}
+
+
 @router.get("/sync-runs")
 def history(db: Db, access: Permissions, limit: Annotated[int, Query(ge=1, le=100)] = 30,
             before: Annotated[int | None, Query(ge=1)] = None) -> dict[str, Any]:
-    query = select(SyncRun)
+    query = select(SyncRun).where(SyncRun.id.in_(select(SyncStep.run_id).where(visible_steps(access))))
     if before is not None:
         query = query.where(SyncRun.id < before)
     rows = list(db.scalars(query.order_by(SyncRun.id.desc()).limit(limit)))
-    return {"items": [service.view(db, run, include_result=False) for run in rows if service.visible(db, run, access)],
+    return {"items": [service.view(db, run, include_result=False) for run in rows],
             "next_before": rows[-1].id if len(rows) == limit else None}
 
 

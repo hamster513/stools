@@ -46,7 +46,7 @@ def test_existing_schedule_changes_in_place(auth_client, db_session):
 
 def test_feeds_run_through_scheduler(auth_client, db_session, monkeypatch):
     items = auth_client.get(URL).json()["items"]
-    assert {i["kind"][4:] for i in items if i["kind"].startswith("ref_")} == set(REF_NAMES)
+    assert {i["kind"][4:] for i in items if i["kind"].startswith("ref_")} == set(REF_NAMES) | {"trivy", "oval"}
     queued = []
     monkeypatch.setattr(collector_routes, "spawn", queued.append)
     saved = auth_client.put(f"{URL}/vm/ref_epss/0", json=WEEK).json()

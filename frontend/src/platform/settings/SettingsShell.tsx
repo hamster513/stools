@@ -35,12 +35,15 @@ export function SettingsShell() {
   else page = <entry.page />
 
   return (
-    <AppShell sidebar={<SettingsSidebar />}>
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-        {/* Ключ по разделу: ошибка одного раздела не должна переезжать в следующий. */}
-        <ErrorBoundary key={section ?? ''} resetLabel="Показать снова">
-          {page}
-        </ErrorBoundary>
+    <AppShell>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
+        <SettingsSidebar />
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+          {/* Ключ по разделу: ошибка одного раздела не должна переезжать в следующий. */}
+          <ErrorBoundary key={section ?? ''} resetLabel="Показать снова">
+            {page}
+          </ErrorBoundary>
+        </div>
       </div>
     </AppShell>
   )

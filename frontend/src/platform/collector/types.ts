@@ -192,6 +192,7 @@ export interface FindingFilters extends FindingFacetFilters {
 
 /** Расписание задачи планировщика (скан сети, DNS, синхронизация, сбор по подключению); окно — местное время пояса STOOLS_TZ (`tz`). */
 export interface ScheduleView {
+  run_times?: string[]
   weekdays?: number[]
   run_time?: string | null
   id: number
@@ -206,6 +207,7 @@ export interface ScheduleView {
 }
 
 export interface ScheduleIn {
+  run_times?: string[]
   weekdays?: number[]
   run_time?: string | null
   interval_hours: number

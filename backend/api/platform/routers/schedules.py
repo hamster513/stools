@@ -76,6 +76,7 @@ def list_schedules(db: Session = Depends(get_db), access: Access = Depends(curre
 class Timing(ScheduleIn):
     weekdays: list[int] = Field(default_factory=list, max_length=7)
     run_time: str | None = None
+    run_times: list[str] | None = Field(default=None, max_length=1440)
 
 
 def _target(db: Session, module: str, kind: str, target_id: int, access: Access):
@@ -111,7 +112,7 @@ def save(module: str, kind: str, target_id: int, payload: Timing,
         schedule = upsert_schedule(db, module=module, kind=kind, target_id=target_id,
                                    interval_hours=payload.interval_hours, window_from=payload.window_from,
                                    window_to=payload.window_to, enabled=payload.enabled, weekdays=days,
-                                   run_time=payload.run_time)
+                                   run_time=payload.run_time, run_times=payload.run_times)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     if module == "assets" and owner is not None:

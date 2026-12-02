@@ -62,7 +62,7 @@ MODULE_ADMIN_WRITES: tuple[re.Pattern[str], ...] = tuple(re.compile(p) for p in 
     r"(PUT|DELETE) /api/assets/sync/schedule",
 ))
 #: Чтение под /api/settings/, открытое любому вошедшему: его показывают страницы модулей.
-OPEN_SETTINGS_READS = frozenset({"/api/settings/llm", "/api/settings/findings", "/api/settings/data-status", "/api/settings/schedules"})
+OPEN_SETTINGS_READS = frozenset({"/api/settings/llm", "/api/settings/findings", "/api/settings/data-status", "/api/settings/schedules", "/api/settings/sync-activity"})
 
 
 def needed(method: str, path: str) -> tuple[str, str] | None:

@@ -23,10 +23,10 @@ import datetime as dt
 import logging
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Boolean, DateTime, Integer, String, UniqueConstraint, select
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, UniqueConstraint, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
@@ -48,6 +48,12 @@ class PlatformSchedule(Base):
     interval_hours: Mapped[int] = mapped_column(Integer)
     weekdays: Mapped[str | None] = mapped_column(String(7), nullable=True)
     run_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    additional_times: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+
+    @property
+    def times(self) -> list[str]:
+        return [self.run_time, *(self.additional_times or [])] if self.run_time else []
+
     #: HH:MM, оба пустые — без окна.
     window_from: Mapped[str | None] = mapped_column(String(5), nullable=True)
     window_to: Mapped[str | None] = mapped_column(String(5), nullable=True)
@@ -114,23 +120,38 @@ def next_run(
     return opening.astimezone(dt.UTC)
 
 
-def next_calendar_run(after: dt.datetime, weekdays: str, run_time: str, tz: str) -> dt.datetime:
+def calendar_starts(after: dt.datetime, weekdays: str, run_time: str | list[str], tz: str, days: int) -> Iterator[dt.datetime]:
     """Первое будущее вхождение по местному календарю. При переводе часов пропускаем
     несуществующую минуту, повторяющуюся минуту исполняем только один раз."""
-    if not re.fullmatch(r"[0-6]{1,7}", weekdays) or not _HHMM.fullmatch(run_time):
+    times = [run_time] if isinstance(run_time, str) else sorted(set(run_time))
+    if not re.fullmatch(r"[0-6]{1,7}", weekdays) or not times or any(not _HHMM.fullmatch(t) for t in times):
         raise ValueError("задайте дни недели и время ЧЧ:ММ")
     zone = ZoneInfo(tz)
     today = after.astimezone(zone).date()
-    time = dt.time.fromisoformat(run_time)
-    for offset in range(15):
+    wall_times = [dt.time.fromisoformat(t) for t in times]
+    for offset in range(days):
         day = today + dt.timedelta(days=offset)
         if str(day.weekday()) not in weekdays:
             continue
-        wall = dt.datetime.combine(day, time)
-        candidate = wall.replace(tzinfo=zone, fold=0).astimezone(dt.UTC)
-        if candidate > after and candidate.astimezone(zone).replace(tzinfo=None) == wall:
-            return candidate
-    raise ValueError("нет ближайшей даты в расписании")
+        for time in wall_times:
+            wall = dt.datetime.combine(day, time)
+            candidate = wall.replace(tzinfo=zone, fold=0).astimezone(dt.UTC)
+            if candidate > after and candidate.astimezone(zone).replace(tzinfo=None) == wall:
+                yield candidate
+
+
+
+def next_calendar_run(after: dt.datetime, weekdays: str, run_time: str | list[str], tz: str) -> dt.datetime:
+    first = next(calendar_starts(after, weekdays, run_time, tz, 15), None)
+    if first is None:
+        raise ValueError("нет ближайшей даты в расписании")
+    return first
+
+
+def next_occurrence(sched: PlatformSchedule, after: dt.datetime, tz: str) -> dt.datetime:
+    if sched.weekdays:
+        return next_calendar_run(after, sched.weekdays, sched.times, tz)
+    return next_run(after, sched.interval_hours, sched.window_from, sched.window_to, tz)
 
 
 def tick(db: Session, now: dt.datetime, *, period_s: float = 60, tz: str = "UTC") -> list[int]:
@@ -149,18 +170,28 @@ def tick(db: Session, now: dt.datetime, *, period_s: float = 60, tz: str = "UTC"
         if sched is None:
             continue
         module, kind = sched.module, sched.kind
+        from api.platform.sync_queue.catalog import is_queueable
+        queued = is_queueable(module, kind)
+        if queued:
+            # Use the same lock order as dispatch. Reserve the due slot and enqueue it in one commit.
+            from api.platform.sync_queue.service import lock
+            lock(db)
+            sched = db.scalar(select(PlatformSchedule).where(
+                PlatformSchedule.id == schedule_id, PlatformSchedule.enabled.is_(True),
+                PlatformSchedule.next_run_at <= now).with_for_update().execution_options(populate_existing=True))
+            if sched is None:
+                db.commit()
+                continue
         # До обработчика: с битым окном срок не посчитать, и задача запускалась бы каждый тик.
         try:
-            nxt = (next_calendar_run(now, sched.weekdays, sched.run_time or "", tz) if sched.weekdays
-                   else next_run(now, sched.interval_hours, sched.window_from, sched.window_to, tz))
+            nxt = next_occurrence(sched, now, tz)
         except ValueError as exc:
             log.warning("расписание %s (%s/%s) выключено: %s", schedule_id, module, kind, exc)
             sched.enabled = False
             sched.next_run_at = None
             db.commit()
             continue
-        from api.platform.sync_queue.catalog import is_queueable
-        if is_queueable(module, kind):
+        if queued:
             from fastapi import HTTPException
 
             from api.platform.sync_queue.catalog import resolve
@@ -168,7 +199,7 @@ def tick(db: Session, now: dt.datetime, *, period_s: float = 60, tz: str = "UTC"
             try:
                 from api.collector_routes import SCHEDULE_STARTED_BY
                 run = enqueue(db, [{"key": f"{module}/{kind}/{sched.target_id}"}],
-                              actor=SCHEDULE_STARTED_BY, origin="schedule")
+                              actor=SCHEDULE_STARTED_BY, origin="schedule", reuse_active=not bool(sched.additional_times), commit=False)
                 sched.last_run_at, sched.last_run_id, sched.last_job_id = now, run.id, None
                 sched.next_run_at = nxt
                 db.commit()
@@ -233,6 +264,7 @@ def upsert_schedule(
     enabled: bool,
     weekdays: str | None = None,
     run_time: str | None = None,
+    run_times: list[str] | None = None,
     now: dt.datetime | None = None,
     tz: str | None = None,
 ) -> PlatformSchedule:
@@ -247,20 +279,28 @@ def upsert_schedule(
             PlatformSchedule.module == module, PlatformSchedule.kind == kind, PlatformSchedule.target_id == target_id,
         )
     ).scalar_one_or_none()
-    if bool(weekdays) != bool(run_time) or (weekdays and window_from):
+    times = sorted(set(run_times)) if run_times is not None else ([run_time] if run_time else [])
+    if run_times is None and sched is not None and run_time and run_time == sched.run_time:
+        times = sched.times  # A single-time client can still pause an existing calendar.
+    if run_times is not None and run_time and run_time not in times:
+        raise ValueError("время запуска должно входить в список времён")
+    if any(not _HHMM.fullmatch(t) for t in times):
+        raise ValueError("время запуска задаётся в формате ЧЧ:ММ")
+    if bool(weekdays) != bool(times) or (weekdays and window_from):
         raise ValueError("выберите один режим расписания")
-    timing = (interval_hours, window_from, window_to, weekdays, run_time)
+    timing = (interval_hours, window_from, window_to, weekdays, times)
     if sched is None:
         sched = PlatformSchedule(module=module, kind=kind, target_id=target_id)
         db.add(sched)
         changed = True
     else:
-        changed = (sched.interval_hours, sched.window_from, sched.window_to, sched.weekdays, sched.run_time) != timing or (enabled and not sched.enabled)
-    sched.interval_hours, sched.window_from, sched.window_to, sched.weekdays, sched.run_time = timing
+        changed = (sched.interval_hours, sched.window_from, sched.window_to, sched.weekdays, sched.times) != timing or (enabled and not sched.enabled)
+    sched.interval_hours, sched.window_from, sched.window_to, sched.weekdays = interval_hours, window_from, window_to, weekdays
+    sched.run_time = times[0] if times else None
+    sched.additional_times = times[1:] or None
     sched.enabled = enabled
     if changed:
-        sched.next_run_at = (next_calendar_run(now, weekdays, run_time or "", tz) if weekdays
-                             else next_run(now, interval_hours, window_from, window_to, tz))
+        sched.next_run_at = next_occurrence(sched, now, tz)
     db.flush()
     return sched
 

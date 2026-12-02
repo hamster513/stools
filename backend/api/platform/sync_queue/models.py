@@ -37,7 +37,9 @@ class SyncRun(Base):
 
 class SyncStep(Base):
     __tablename__ = "platform_sync_step"
-    __table_args__ = (Index("ix_sync_step_task_status", "key", "status"),)
+    __table_args__ = (
+        Index("ix_sync_step_task_status", "key", "status"), Index("ix_sync_step_finished_at", "finished_at"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("platform_sync_run.id", ondelete="CASCADE"), index=True)
     key: Mapped[str] = mapped_column(String(160))

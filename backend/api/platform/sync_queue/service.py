@@ -108,7 +108,8 @@ def validate_options(task: Task, options: dict[str, Any] | None) -> dict[str, An
 
 
 def enqueue(db: Session, roots: list[dict[str, Any]], *, actor: str, user_id: int | None = None,
-            access: Access | None = None, origin: str = "manual") -> SyncRun:
+            access: Access | None = None, origin: str = "manual", reuse_active: bool = True,
+            commit: bool = True) -> SyncRun:
     lock(db)
     graph = configs(db)
     validate_graph(graph)
@@ -146,11 +147,13 @@ def enqueue(db: Session, roots: list[dict[str, Any]], *, actor: str, user_id: in
     fingerprint = hashlib.sha256(json.dumps(
         {"roots": requests, "user_id": user_id, "origin": origin}, sort_keys=True
     ).encode()).hexdigest()
-    previous = db.scalar(select(SyncRun).where(SyncRun.fingerprint == fingerprint, SyncRun.status.in_(ACTIVE))
-                         .order_by(SyncRun.id).limit(1))
-    if previous is not None:
-        db.commit()
-        return previous
+    if reuse_active:
+        previous = db.scalar(select(SyncRun).where(SyncRun.fingerprint == fingerprint, SyncRun.status.in_(ACTIVE))
+                             .order_by(SyncRun.id).limit(1))
+        if previous is not None:
+            if commit:
+                db.commit()
+            return previous
     count = db.scalar(select(func.count()).select_from(SyncRun).where(SyncRun.status.in_(ACTIVE)))
     if (count or 0) >= 1000:
         raise HTTPException(429, "Очередь заполнена; дождитесь выполнения или отмените ожидающие запуски")
@@ -161,7 +164,8 @@ def enqueue(db: Session, roots: list[dict[str, Any]], *, actor: str, user_id: in
         db.add(SyncStep(run_id=run.id, key=key, title=task.title, module=task.module, kind=task.kind,
                         target_id=task.target_id, is_root=key in requests,
                         dependencies=graph.get(key, []), options=requests.get(key, {})))
-    db.commit()
+    if commit:
+        db.commit()
     return run
 
 

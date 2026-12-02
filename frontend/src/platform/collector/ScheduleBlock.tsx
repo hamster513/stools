@@ -25,7 +25,8 @@ export function ScheduleBlock({ title, enableLabel, note, current, save, remove 
 }) {
   const [weekly, setWeekly] = useState(!!current?.weekdays?.length)
   const [days, setDays] = useState<number[]>(current?.weekdays?.length ? current.weekdays : [0, 1, 2, 3, 4])
-  const [time, setTime] = useState(current?.run_time ?? '03:00')
+  const [times, setTimes] = useState<string[]>(current?.run_times?.length ? current.run_times : [current?.run_time ?? '03:00'])
+  const validTimes = times.length > 0 && times.every(Boolean) && new Set(times).size === times.length
   const [hours, setHours] = useState<number>(current?.interval_hours ?? 24)
   const [from, setFrom] = useState(current?.window_from ?? '')
   const [to, setTo] = useState(current?.window_to ?? '')
@@ -43,7 +44,17 @@ export function ScheduleBlock({ title, enableLabel, note, current, save, remove 
           {DAYS.map((day, i) => <label key={day} className="text-xs"><input type="checkbox" checked={days.includes(i)}
             onChange={(e) => setDays(e.target.checked ? [...days, i] : days.filter((d) => d !== i))} /> {day}</label>)}
         </div></fieldset>
-        <Field label="Время запуска"><input type="time" className={FIELD} value={time} onChange={(e) => setTime(e.target.value)} /></Field>
+        <fieldset><legend className="mb-1 text-xs font-medium">Время запуска</legend>
+          <div className="flex flex-wrap gap-2">{times.map((time, i) => <div key={i} className="flex items-center rounded border border-grid bg-app-bg">
+            <input type="time" aria-label={`Время запуска ${i + 1}`} className="rounded bg-app-bg px-2 py-1.5 text-sm" value={time}
+              onChange={e => setTimes(values => values.map((v, j) => i === j ? e.target.value : v))} />
+            {times.length > 1 && <button type="button" className="px-2 text-text-secondary hover:text-text"
+              aria-label={`Удалить время ${i + 1}`} onClick={() => setTimes(values => values.filter((_, j) => i !== j))}>×</button>}
+          </div>)}</div>
+          <button type="button" className="mt-2 text-xs font-medium text-attack-suggested hover:underline" disabled={times.includes('')}
+            onClick={() => setTimes([...times, ''])}>+ Добавить время</button>
+          {new Set(times.filter(Boolean)).size < times.filter(Boolean).length && <p role="alert" className="text-xs text-risk-critical">Время повторяется.</p>}
+        </fieldset>
       </div> : <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <Field label="Интервал, часов" hint="1–720"><input className={FIELD} type="number" min={1} max={720} value={shown(hours)} onChange={(e) => setHours(numberOrEmpty(e.target.value))} /></Field>
         <Field label="Окно с" hint="Пусто — без окна"><input className={FIELD} type="time" value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
@@ -53,9 +64,9 @@ export function ScheduleBlock({ title, enableLabel, note, current, save, remove 
         Часовой пояс сервера{current ? ` (${current.tz})` : ''}. {note}
       </p>
       <div className="mt-2 flex items-center gap-2">
-        <Button loading={save.isPending} disabled={remove.isPending || (weekly ? !days.length || !time : !Number.isInteger(hours) || hours < 1 || hours > 720 || Boolean(from) !== Boolean(to))}
+        <Button loading={save.isPending} disabled={remove.isPending || (weekly ? !days.length || !validTimes : !Number.isInteger(hours) || hours < 1 || hours > 720 || Boolean(from) !== Boolean(to))}
           onClick={() => save.mutate({ interval_hours: weekly ? 24 : hours, window_from: !weekly && from || null, window_to: !weekly && to || null,
-            weekdays: weekly ? days : [], run_time: weekly ? time : null, enabled })}>
+            weekdays: weekly ? days : [], run_times: weekly ? [...times].sort() : [], run_time: weekly ? [...times].sort()[0] : null, enabled })}>
           Сохранить расписание
         </Button>
         {current && <Button variant="ghost" disabled={save.isPending} loading={remove.isPending} onClick={() => remove.mutate()}>Удалить расписание</Button>}
