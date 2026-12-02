@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { OverviewFilters } from './OverviewFilters'
+import { DestinationServers, OverviewGroupRows, PublicationHost } from './OverviewGroups'
 import { NatGraphLink } from './DossierGraphLink'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, Globe, Server, Shield, AppWindow } from 'lucide-react'
@@ -12,7 +14,7 @@ import { LEVEL_TEXT } from '@/modules/vm/components/RiskBadge'
 import { ACTION, dateText } from './api'
 import { ScanFactoryObservation } from './ScanFactory'
 import { display, offlineNotice, verdicts } from './nettraceApi'
-import { PATHS, evidence, candidateKey, type Candidate, type NginxPath, type PathTarget, type PublicationList, type PublicationRow, type PublicationPath, type PublicationServer } from './pathApi'
+import { PATHS, overviewFields, evidence, candidateKey, type Candidate, type NginxPath, type PathTarget, type PublicationList, type PublicationPath, type PublicationServer } from './pathApi'
 
 const BOX = 'w-80 shrink-0 space-y-2 rounded border border-border bg-panel p-3 text-sm'
 const Arrow = () => <ArrowRight className="mt-7 shrink-0 text-primary" aria-hidden />
@@ -76,30 +78,6 @@ function HostSeverity({ server }: { server?: PublicationServer }) {
     title={`Открыть уязвимости хоста ${server.name} в VM`}>{LEVEL_LABELS[server.vm_level]} · {server.vm_score}</Link>
 }
 
-function DestinationServers({ item, showSeverity }: { item: PublicationRow; showSeverity: boolean }) {
-  const destinations = item.nginx_destination_hosts ?? item.nginx_destinations?.map(address => ({
-    addresses: [address], server: null, ambiguous: false,
-  })) ?? []
-  return <>
-    {destinations.length ? <ul className="space-y-1">
-      {destinations.map(({ server, addresses, ambiguous }) => {
-        const raw = addresses.join(', ')
-        const level = showSeverity ? server?.vm_level : undefined
-        const risk = level ? LEVEL_LABELS[level] : showSeverity && server?.source === 'asset'
-          ? (server.vm_score === null ? 'Нет открытых уязвимостей' : 'Нет данных VM') : ''
-        const details = [raw, ambiguous && 'Несколько совпадений', risk].filter(Boolean).join(' · ')
-        return <li key={server ? server.source + server.id : raw}>
-          {server ? <Link to={server.source === 'asset' ? `/assets/list?asset=${server.id}` : `/radar/nginx/${server.id}`}
-            className={`break-all underline ${level ? LEVEL_TEXT[level] : 'text-text-secondary'}`}
-            title={details}>{server.name}{level && <span className="sr-only"> · {LEVEL_LABELS[level]}</span>}</Link>
-            : <span className="break-all font-mono text-xs" title={details}>{raw}</span>}
-        </li>
-      })}
-    </ul> : !item.nginx_incomplete && <span className="text-text-secondary" title="В известных конфигах назначений не найдено">—</span>}
-    {item.nginx_incomplete && <span className="text-xs text-text-secondary">{destinations.length ? 'Часть адресов не определена' : 'Недостаточно данных'}</span>}
-  </>
-}
-
 const columns = [
   ['external', 'Внешний адрес'], ['internal', 'Внутренний адрес'], ['server', 'Имя сервера'], ['severity', 'Критичность уязвимостей'], ['protocol', 'Протокол'],
   ['ports', 'Порты'], ['firewall', 'Firewall'],
@@ -107,9 +85,9 @@ const columns = [
 type SortField = typeof columns[number][0]
 
 export function PathsPage({ section }: { section: string }) {
-  const { path } = useRouter()
+  const { path, navigate } = useRouter()
   const params = useSearchParams()
-  const [q, setQ] = useState(() => params.get('q') ?? ''), [offset, setOffset] = useState(0)
+  const [localQuery, setQ] = useState(() => params.get('q') ?? ''), [offset, setOffset] = useState(0)
   const [sort, setSort] = useState<{ field: SortField; direction: 'asc' | 'desc' }>({ field: 'external', direction: 'asc' })
   function sortBy(field: SortField) {
     setSort(prev => ({ field, direction: prev.field === field ? (prev.direction === 'asc' ? 'desc' : 'asc') : (field === 'severity' ? 'desc' : 'asc') }))
@@ -122,8 +100,26 @@ export function PathsPage({ section }: { section: string }) {
   const sortField = sort.field === 'severity' && !showSeverity ? 'external' : sort.field
   const overview = section === '/radar'
   const access = section === '/radar/access'
-  const query = useQuery({ queryKey: ['radar', 'publications', q, offset, access, overview, assetsReadable, showSeverity, sortField, sort.direction],
-    queryFn: () => api.get<PublicationList>(`${PATHS}/publications?q=${encodeURIComponent(q)}&offset=${offset}&limit=50&with_checks=${access}&overview=${overview}&sort=${sortField}&direction=${sort.direction}`), enabled: !match, staleTime: access ? 0 : undefined, refetchInterval: access ? 30000 : false })
+  const q = overview ? params.get('q') ?? '' : localQuery
+  const groupBy = params.get('group_by') === 'server' ? 'server' : 'internal'
+  const options = new URLSearchParams()
+  if (overview) {
+    options.set('group_by', groupBy)
+    for (const [key] of overviewFields) {
+      if (key === 'severity_filter' && !showSeverity) continue
+      const value = params.get(key)
+      if (value) options.set(key, value)
+    }
+  }
+  function setParam(key: string, value: string) {
+    const next = new URLSearchParams(params)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    setOffset(0)
+    navigate(path + (next.size ? '?' + next.toString() : ''), { replace: true })
+  }
+  const query = useQuery({ queryKey: ['radar', 'publications', q, offset, access, overview, assetsReadable, showSeverity, sortField, sort.direction, options.toString()],
+    queryFn: () => api.get<PublicationList>(`${PATHS}/publications?q=${encodeURIComponent(q)}&offset=${offset}&limit=50&with_checks=${access}&overview=${overview}&sort=${sortField}&direction=${sort.direction}&${options}`), enabled: !match, staleTime: access ? 0 : undefined, refetchInterval: access ? 30000 : false })
   function sortButton(field: SortField, label: string) {
     const selected = sortField === field
     const Icon = selected ? (sort.direction === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown
@@ -136,19 +132,19 @@ export function PathsPage({ section }: { section: string }) {
   return <div className="space-y-4">
     {access && <p className="text-sm text-text-secondary">Выберите публикацию для проверки входящего потока по правилам firewall. NetTrace учитывает порядок фильтрации и NAT на устройстве.</p>}
     {section === '/radar/paths' && <p className="text-sm text-text-secondary">Выберите публикацию, чтобы проследить путь через nginx до приложения.</p>}
-    <label className="block space-y-1 text-sm"><span>{overview ? 'Поиск по IP или сервису' : 'Найти публикацию'}</span>
+    {overview ? <OverviewFilters params={params} setParam={setParam} showSeverity={showSeverity} /> : <label className="block space-y-1 text-sm"><span>Найти публикацию</span>
       <input className={FIELD + ' w-full'} placeholder="IP, имя сервера, HTTPS, TCP/443, UDP или имя firewall" value={q}
-        onChange={e => { setQ(e.target.value); setOffset(0) }} /></label>
+        onChange={e => { setQ(e.target.value); setOffset(0) }} /></label>}
     {query.isPending && <p role="status">Загрузка публикаций…</p>}{query.error && <p role="alert">{query.error.message}</p>}
     {query.data && <>
       {!query.data.snapshot ? <p>{query.data.configured ? 'Выгрузки ещё нет. Запустите синхронизацию NetTrace.' : 'Сохранённого снимка NetTrace нет. Для первой выгрузки настройте подключение в настройках Радара.'}</p> : <>
-        <p className="text-sm text-text-secondary">Публикаций: {query.data.total} · Снимок от {dateText(query.data.snapshot.collected_at)}</p>
+        <p className="text-sm text-text-secondary">{overview && query.data.groups ? 'Групп' : 'Публикаций'}: {query.data.total} · Снимок от {dateText(query.data.snapshot.collected_at)}</p>
         {!query.data.configured && <p className="text-sm text-text-secondary">{offlineNotice}</p>}
         <WarningList items={query.data.snapshot.warnings} />
       </>}
       {!!query.data.incomplete_devices && <p className="text-sm text-kind-2">Firewall с неполными данными о публикациях: {query.data.incomplete_devices}.</p>}
-      {query.data.snapshot && !query.data.total && <p>{q ? 'Публикации по запросу не найдены.' : 'В доступных данных публикаций нет.'}</p>}
-      {query.data.items.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+      {query.data.snapshot && !query.data.total && <p>{q || (overview && overviewFields.some(([key]) => options.has(key))) ? 'Публикации по заданным фильтрам не найдены.' : 'В доступных данных публикаций нет.'}</p>}
+      {(query.data.items.length > 0 || !!query.data.groups?.length) && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <thead><tr>{columns.map(([field, label]) => {
           if (field === 'severity' && !showSeverity) return null
           if (overview && (field === 'severity' || field === 'protocol' || field === 'ports' || field === 'firewall')) return null
@@ -162,6 +158,7 @@ export function PathsPage({ section }: { section: string }) {
             </div>}
           </th>
         })}{overview && <th scope="col" className="p-2 align-top">Конечные серверы</th>}{access && <th scope="col" className="p-2">Недавняя проверка потока</th>}</tr></thead>
+        {overview && query.data.groups && <OverviewGroupRows groups={query.data.groups} showSeverity={showSeverity} />}
         {query.data.items.map(item => {
           const key = `${item.device_row_id}/${item.publication_index}`, pub = item.publication
           const to = section === '/radar/paths' ? '/radar/paths/' + key : '/radar/access/' + key
@@ -175,14 +172,7 @@ export function PathsPage({ section }: { section: string }) {
                   {overview && <div className="text-xs text-text-secondary" title="Протокол и порты публикации NetTrace">{display(pub.protocol).toUpperCase()}/{display(pub.ports)}</div>}
                 </td>
               </>}
-              <td className="px-2 py-1">{server ? <>
-                <Link className={`underline ${overview && showSeverity && server.vm_level ? LEVEL_TEXT[server.vm_level] : 'text-primary'}`} to={server.source === 'asset' ? `/assets/list?asset=${server.id}` : `/radar/nginx/${server.id}`}
-                  title={overview && showSeverity && server.vm_level ? `Открыть карточку актива · ${LEVEL_LABELS[server.vm_level]}` : server.source === 'asset' ? 'Открыть карточку актива' : 'Открыть конфигурацию nginx'}>{server.name}</Link>
-                {server.vip && <span className="ml-1 text-xs text-text-secondary" title="Участник группы с этим виртуальным IP">VIP</span>}
-                {overview && showSeverity && <div className="mt-0.5 text-xs text-text-secondary">{server.vm_critical !== undefined && server.vm_high !== undefined
-                  ? <Link to={`/vm/vulns?asset_id=${server.id}`} className="hover:underline" title="Открытые уязвимости этого сервера в VM">Критичных: {server.vm_critical} · Высоких: {server.vm_high}</Link>
-                  : 'Нет данных VM'}</div>}
-              </> : <span title="Для этого адреса нет доступной привязки к серверу">—</span>}</td>
+              <td className="px-2 py-1"><PublicationHost server={server} overview={overview} showSeverity={showSeverity} /></td>
               {!overview && showSeverity && <td className="whitespace-nowrap px-2 py-1"><HostSeverity server={server} /></td>}
               {overview && index === 0 && <td rowSpan={span} className="p-2">
                 <DestinationServers item={item} showSeverity={showSeverity} />

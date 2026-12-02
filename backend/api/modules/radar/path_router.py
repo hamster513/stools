@@ -33,6 +33,7 @@ from api.modules.radar.paths import (
     target_candidates,
 )
 from api.modules.radar.publication_checks import latest_checks
+from api.modules.radar.publication_groups import grouped_page, summarize_groups
 from api.modules.radar.publication_hosts import (
     destination_hosts,
     enrich_page,
@@ -41,6 +42,7 @@ from api.modules.radar.publication_hosts import (
     host_ctes,
 )
 from api.modules.radar.snapshot_document import snapshot_document
+from api.modules.vm.services.settings import load_settings as load_vm_settings
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
 
@@ -88,7 +90,11 @@ def save_addresses(server_id: int, payload: AddressesIn, request: Request, db: D
 PublicationSort = Literal['external', 'internal', 'server', 'severity', 'protocol', 'ports', 'firewall']
 
 
-def _publication_order(field: PublicationSort | None, direction: Literal['asc', 'desc']) -> str:
+def _search_pattern(value: str) -> str:
+    return '%' + value.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+
+
+def _publication_order(field: PublicationSort | None, direction: Literal['asc', 'desc'], server_groups: bool = False) -> str:
     # Only application-owned expressions reach ORDER BY. The original row index is also its link identifier.
     keys = []
     if field in ('external', 'internal'):
@@ -101,9 +107,9 @@ def _publication_order(field: PublicationSort | None, direction: Literal['asc', 
     elif field == 'protocol':
         keys = ["lower(p.value->>'protocol')"]
     elif field == 'server':
-        keys = ['h.sort_name']
+        keys = ["lower(member.value->>'name')" if server_groups else 'h.sort_name']
     elif field == 'severity':
-        keys = ['h.sort_risk']
+        keys = ["(member.value->>'vm_score')::integer" if server_groups else 'h.sort_risk']
     elif field == 'firewall':
         keys = ['lower(d.name)']
     suffix = ' DESC NULLS LAST' if direction == 'desc' else ' ASC NULLS LAST'
@@ -146,7 +152,21 @@ def _overview_destinations(db: Session, access: Access, page: list[dict]) -> Non
 def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool = False,
                  offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
                  sort: PublicationSort | None = None, direction: Literal['asc', 'desc'] = 'asc',
-                 access: Annotated[Access | None, Depends(current_access)] = None, overview: bool = False) -> dict[str, Any]:
+                 access: Annotated[Access | None, Depends(current_access)] = None, overview: bool = False,
+                 group_by: Literal['internal', 'server'] | None = None,
+                 external_ip: Annotated[str, Query(max_length=255)] = '', internal_ip: Annotated[str, Query(max_length=255)] = '',
+                 firewall: Annotated[str, Query(max_length=255)] = '',
+                 protocol_filter: Literal['tcp', 'udp', 'icmp', 'any'] | None = None,
+                 port_filter: Annotated[int | None, Query(ge=1, le=65535)] = None,
+                 severity_filter: Literal['critical', 'high', 'medium', 'low', 'clean', 'unknown'] | None = None) -> dict[str, Any]:
+    if group_by and (not overview or with_checks):
+        raise HTTPException(422, 'Группировка доступна в обзоре публикаций.')
+    if severity_filter and not group_by:
+        raise HTTPException(422, 'Отбор по критичности доступен в сгруппированном обзоре.')
+    server_groups = group_by == 'server'
+    expand_servers = server_groups or severity_filter is not None
+    if severity_filter and not (allows(access or {}, 'assets', 'read') and allows(access or {}, 'vm', 'read')):
+        raise HTTPException(403, 'Для отбора по критичности нужен доступ к Assets и VM.')
     cfg = db.get(NettraceConfig, 1)
     snap = saved_snapshot(db, cfg)
     if snap is None:
@@ -162,7 +182,7 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
           SELECT d.id,d.device_id,d.name,CAST(:members AS jsonb)->>d.device_id AS cluster
           FROM radar_nettrace_device d WHERE d.snapshot_id=:sid
         ), entries AS (
-          SELECT r.id,r.device_id,coalesce(r.cluster,r.name) AS name,r.cluster,p.value,p.idx,
+          SELECT r.id,r.device_id,coalesce(r.cluster,r.name) AS name,r.name AS source_name,r.cluster,p.value,p.idx,
             row_number() OVER (PARTITION BY r.cluster,
               CASE WHEN r.cluster IS NULL THEN r.id END, CASE WHEN r.cluster IS NULL THEN p.idx END,
               (p.value - 'nat_rule_id') ORDER BY r.id,p.idx) AS copy_number
@@ -171,7 +191,7 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
           WHERE raw.document->'publications_meta'->>'status'='ok'
         ) '''
         source = 'FROM entries d CROSS JOIN LATERAL (SELECT d.value,d.idx) p'
-        restriction = ' WHERE d.copy_number=1'
+        restriction = ' WHERE true' if group_by else ' WHERE d.copy_number=1'
     protocol, port = service_query(q)
     assets_readable = allows(access or {}, 'assets', 'read')
     vm_readable = assets_readable and allows(access or {}, 'vm', 'read')
@@ -179,44 +199,80 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
         sort = 'external'
     # Numeric IP/service filters keep the page-first lookup, even on large inventories.
     name_search = bool(q.strip()) and not (port or protocol) and not ipv4(q.strip())
-    global_hosts = sort in ('server', 'severity') or name_search
+    global_hosts = expand_servers or sort in ('server', 'severity') or name_search
     if global_hosts:
         targets = """SELECT DISTINCT j.value->>'internal' FROM radar_nettrace_device raw
                      CROSS JOIN LATERAL jsonb_array_elements(raw.document->'publications') AS j(value)
                      WHERE raw.snapshot_id=:sid AND raw.document->'publications_meta'->>'status'='ok'"""
-        prefix = (prefix.rstrip() + ', ' if prefix else 'WITH ') + host_ctes(targets, assets_readable, sort_by_risk=sort == 'severity')
+        prefix = (prefix.rstrip() + ', ' if prefix else 'WITH ') + host_ctes(targets, assets_readable, sort_by_risk=sort == 'severity' or bool(severity_filter), with_alias=expand_servers)
         source += " LEFT JOIN publication_hosts h ON h.raw = p.value->>'internal'"
+    if expand_servers:
+        source += " LEFT JOIN LATERAL jsonb_array_elements(h.servers) AS member(value) ON true"
     clause = source + restriction
+
+    for name, value in [('external', external_ip), ('internal', internal_ip)]:
+        if value.strip():
+            clause += f" AND p.value->>'{name}' ILIKE :{name}"
+            params[name] = _search_pattern(value)
+    if firewall.strip():
+        clause += ' AND (d.name ILIKE :firewall OR d.source_name ILIKE :firewall)' if members else ' AND d.name ILIKE :firewall'
+        params['firewall'] = _search_pattern(firewall)
+    if severity_filter:
+        score = "(member.value->>'vm_score')::integer"
+        if severity_filter == 'unknown':
+            clause += " AND NOT coalesce(jsonb_exists(member.value,'vm_score'),false)"
+        elif severity_filter == 'clean':
+            clause += f" AND jsonb_exists(member.value,'vm_score') AND {score} IS NULL"
+        else:
+            levels = load_vm_settings(db).weights.levels
+            bounds = {'low': (0, levels.medium - 1), 'medium': (levels.medium, levels.high - 1),
+                      'high': (levels.high, levels.critical - 1), 'critical': (levels.critical, 100)}
+            params['min_score'], params['max_score'] = bounds[severity_filter]
+            clause += f" AND {score} BETWEEN :min_score AND :max_score"
+    if protocol_filter:
+        clause += " AND lower(p.value->>'protocol') = :protocol_filter"
+        params['protocol_filter'] = protocol_filter
     if protocol:
         clause += " AND lower(p.value->>'protocol') IN (:protocol, 'any')"
         params['protocol'] = protocol
-    if port:
+    for port_param, value in (('port', port), ('port_filter', port_filter)):
+        if value is None:
+            continue
         clause += """ AND lower(p.value->>'protocol') IN ('tcp','udp','any') AND (lower(p.value->>'ports') = 'any' OR EXISTS (
           SELECT 1 FROM regexp_split_to_table(p.value->>'ports', ',') AS token(value)
           CROSS JOIN LATERAL regexp_matches(trim(token.value), '^([0-9]{1,5})(?:-([0-9]{1,5}))?$') AS r(bounds)
           WHERE :port BETWEEN CAST(r.bounds[1] AS integer) AND CAST(COALESCE(r.bounds[2],r.bounds[1]) AS integer)
-          AND CAST(r.bounds[1] AS integer) >= 1 AND CAST(COALESCE(r.bounds[2],r.bounds[1]) AS integer) <= 65535))"""
-        params['port'] = port
+          AND CAST(r.bounds[1] AS integer) >= 1 AND CAST(COALESCE(r.bounds[2],r.bounds[1]) AS integer) <= 65535))""".replace(':port', ':' + port_param)
+        params[port_param] = value
     if q.strip() and not (protocol or port):
         conditions = ["d.name ILIKE :q", "p.value->>'external' ILIKE :q", "p.value->>'internal' ILIKE :q",
                       "p.value->>'ports' ILIKE :q", "p.value->>'protocol' ILIKE :q"]
-        if name_search:
+        if expand_servers:
+            conditions.extend(["member.value->>'name' ILIKE :q", "member.value->>'alias' ILIKE :q"])
+        elif name_search:
             conditions.append('EXISTS (SELECT 1 FROM unnest(h.names) AS host(name) WHERE host.name ILIKE :q)')
-        if members:
+        if members and group_by:
+            conditions.append('d.source_name ILIKE :q')
+        elif members:
             conditions.append('EXISTS (SELECT 1 FROM roster r WHERE r.cluster=d.cluster AND r.name ILIKE :q)')
         clause += ' AND (' + ' OR '.join(conditions) + ')'
-        params['q'] = '%' + q.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-    order = _publication_order(sort, direction)
+        params['q'] = _search_pattern(q)
+    order = _publication_order(sort, direction, expand_servers)
     select_servers = ", coalesce(h.servers, '[]'::jsonb) AS servers" if global_hosts else ''
-    rows = db.execute(text(prefix + 'SELECT d.id AS device_row_id,d.name AS device_name,d.device_id,'
-                           'p.idx-1 AS publication_index,p.value AS publication,count(*) OVER () AS total'
-                           + select_servers + ' ' + clause + ' ORDER BY ' + order + ' LIMIT :limit OFFSET :offset'), params).mappings()
-    page = [dict(row) for row in rows]
-    total = page[0]['total'] if page else 0
-    for row in page:
-        del row['total']
-    if not page and offset:
-        total = db.scalar(text(prefix + 'SELECT count(*) ' + clause), params)
+    if expand_servers:
+        select_servers = ", CASE WHEN member.value IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(member.value - 'alias') END AS servers"
+    if group_by:
+        page, total = grouped_page(db, prefix, clause, params, order, server_groups, select_servers, bool(members))
+    else:
+        rows = db.execute(text(prefix + 'SELECT d.id AS device_row_id,d.name AS device_name,d.device_id,'
+                               'p.idx-1 AS publication_index,p.value AS publication,count(*) OVER () AS total'
+                               + select_servers + ' ' + clause + ' ORDER BY ' + order + ' LIMIT :limit OFFSET :offset'), params).mappings()
+        page = [dict(row) for row in rows]
+        total = page[0]['total'] if page else 0
+        for row in page:
+            del row['total']
+        if not page and offset:
+            total = db.scalar(text(prefix + 'SELECT count(*) ' + clause), params)
     if not global_hosts:
         enrich_page(db, page, assets_readable)
     if overview and page:
@@ -229,7 +285,8 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
     if with_checks:
         latest_checks(db, snap, page)
     return {'configured': connection_ready(cfg), 'snapshot': {'id': snap.id, 'snapshot_set_id': snap.snapshot_set_id, 'collected_at': snap.collected_at, 'warnings': snap.warnings},
-            'total': total, 'incomplete_devices': incomplete, 'items': page}
+            'total': total, 'incomplete_devices': incomplete, 'items': [] if group_by else page,
+            **({'groups': summarize_groups(page)} if group_by else {})}
 
 
 @router.get('/paths/publications/{device_row_id}/{publication_index}')

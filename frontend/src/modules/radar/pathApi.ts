@@ -10,8 +10,18 @@ export interface NginxPath { snapshot_id: number; server_id: number; hostname: s
 export interface PublicationServer { id: number; name: string; source: 'asset' | 'nginx'; vip: boolean; vm_score?: number | null; vm_level?: RiskLevel; vm_high?: number; vm_critical?: number }
 export interface DestinationHost { server: PublicationServer | null; addresses: string[]; ambiguous: boolean }
 export interface PublicationRow { nginx_destination_hosts?: DestinationHost[]; nginx_destinations?: string[]; nginx_incomplete?: boolean; servers?: PublicationServer[]; latest_check?: { id: number; request: PathRequest; verdict: string; finished_at: string; zone: string }; device_row_id: number; device_name: string; publication_index: number; publication: Record<string, unknown> }
-export interface PublicationList { configured: boolean; total: number; incomplete_devices: number; items: PublicationRow[]; snapshot: { id: number; snapshot_set_id: string; collected_at: string; warnings: string[] } | null }
+export interface PublicationMapping {
+  publication: { external: string; internal: string; protocol: string; ports: string }
+  sources: { device_row_id: number; publication_index: number; device_name: string; source_name: string }[]
+}
+export interface PublicationGroup { key: string; mappings: PublicationMapping[]; servers: PublicationServer[]; nginx_destination_hosts: DestinationHost[]; nginx_incomplete: boolean }
+export interface PublicationList { groups?: PublicationGroup[]; configured: boolean; total: number; incomplete_devices: number; items: PublicationRow[]; snapshot: { id: number; snapshot_set_id: string; collected_at: string; warnings: string[] } | null }
 export interface PublicationPath { configured: boolean; device: { id: string; name: string; source_name?: string }; publication: Record<string, unknown>; rule: Record<string, unknown> | null; snapshot: { id: number; snapshot_set_id: string; collected_at: string; policy: unknown }; candidates: Candidate[]; candidate_total: number; warnings: string[] }
 export const evidence: Record<string, string> = { loopback: 'Loopback этого же сервера', listen: 'Явный IP в listen', config_listen: 'IP в другом listen этого же сервера', server_addr_map: 'Возможное совпадение по условию map $server_addr', manual: 'Ранее сохранённая привязка IP', assets: 'Точное совпадение в Assets', name: 'Совпадение имени; DNS не проверен' }
 
 export const candidateKey = (items: Candidate[], total: number) => JSON.stringify([total, items.map(c => [c.snapshot_id, c.site, c.port, c.evidence])])
+
+export const overviewFields = [
+  ['external_ip', 'Внешний адрес'], ['internal_ip', 'Внутренний адрес'], ['protocol_filter', 'Протокол'],
+  ['port_filter', 'Порт'], ['firewall', 'Firewall или кластер'], ['severity_filter', 'Критичность сервера'],
+] as const

@@ -343,6 +343,12 @@ def test_publication_vm_severity_by_host_and_global_sort(inventory, db_session, 
     assert (servers[sbom.id]['vm_score'], servers[sbom.id]['vm_level']) == (80, 'high')
     assert servers[sibling.id]['vm_score'] is None
     assert 'vm_score' not in servers[unknown.id]
+    for group_by in ('internal', 'server'):
+        for severity, expected in [('critical', main), ('high', sbom), ('clean', sibling), ('unknown', unknown)]:
+            params = {'overview': True, 'group_by': group_by, 'severity_filter': severity, 'sort': 'severity'}
+            filtered = client.get(url, params=params).json()['groups']
+            assert len(filtered) == 1
+            assert [host['id'] for host in filtered[0]['servers']] == [expected.id]
     for sort in ('external', 'server', 'severity'):
         visible = {h['id']: h for row in rows(overview=True, sort=sort) for h in row['servers']}
         assert (visible[main.id]['vm_high'], visible[main.id]['vm_critical']) == (1, 1)
@@ -367,6 +373,8 @@ def test_publication_vm_severity_by_host_and_global_sort(inventory, db_session, 
     assert rows(sort='severity', direction='desc', limit=1, offset=2)[0]['publication']['internal'] == unknown.ip
     assert rows(q='srv-a')[0]['servers'][0]['vm_score'] == 85
     client = client_as({'assets': 'read', 'radar': 'read'})
+    denied = client.get(url, params={'overview': True, 'group_by': 'server', 'severity_filter': 'critical'})
+    assert denied.status_code == 403
     assert dossier_risk(main) is None
     assert all({'vm_score', 'vm_level', 'vm_high', 'vm_critical'}.isdisjoint(h) for row in rows(sort='severity', overview=True) for h in row['servers'])
     client = client_as({'vm': 'read', 'radar': 'read'})
@@ -711,3 +719,53 @@ def test_search_keeps_proxy_cycle_and_every_distinct_terminal_port(inventory, db
     assert any(e['source']==e['target'] and '/loop' in e['label'] for e in graph['edges'])
     ports = {f['value'] for n in graph['nodes'] if n['title']=='apps.example' for f in n['facts'] if f['label']=='Порт'}
     assert ports=={'8000','9000'}
+
+
+def test_overview_groups_across_pages_firewalls_and_services(inventory, auth_client, client_as, db_session):
+    _, _, _, _, device, cfg = inventory
+    pub = device.document['publications'][0]
+    same = {**pub, 'nat_rule_id': 'different', 'ports': '0443'}
+    # Copies straddle the old 50-record boundary and have different source IDs.
+    pubs = [pub] * 52 + [{**pub, 'ports': '80-90'}, {**pub, 'internal': '10.0.0.6'},
+                         {**pub, 'internal': '10.0.0.7'}, {**pub, 'internal': '10.0.0.8'}]
+    device.document = {**device.document, 'publications': pubs}
+    other = NettraceDevice(snapshot_id=device.snapshot_id, device_id='22222222-2222-2222-2222-222222222222',
+                           name='secondary-fw', document={**device.document, 'publications': [same]})
+    db_session.add_all([other, Asset(name='main', fqdn='srv.example', ip=pub['internal'], preserved_ips=['10.0.0.6']),
+                        Asset(name='vip-alias', fqdn='vip-member.example', ip=pub['internal'])])
+    db_session.commit()
+    url = BASE + '/paths/publications'
+    def groups(mode='internal', client=auth_client, **extra):
+        response = client.get(url, params={'overview': True, 'group_by': mode, 'sort': 'internal', **extra})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    for clustered in [False, True]:
+        if clustered:
+            payload = {'snapshot_id': cfg.latest_snapshot_id, 'revision': 0, 'groups': [
+                {'name': 'fw-pair', 'members': [other.device_id, device.device_id]}]}
+            assert auth_client.put(BASE + '/nettrace/clusters', json=payload).status_code == 200
+        first = groups(limit=1)
+        assert first['total'] == 4 and len(first['groups']) == 1
+        root = first['groups'][0]
+        assert root['key'] == 'ip:10.0.0.5'
+        mapping = {m['publication']['ports']: m['sources'] for m in root['mappings']}
+        assert len(mapping['443']) == 53 and len(mapping['80-90']) == 1
+        assert {(r['device_row_id'], r['publication_index']) for r in mapping['443']} == {
+            *((device.id, n) for n in range(52)), (other.id, 0)}
+        assert groups(limit=1, offset=1)['groups'][0]['key'] == 'ip:10.0.0.6'
+        assert groups(limit=1, offset=12)['total'] == 4 and groups(limit=1, offset=12)['groups'] == []
+        assert groups(firewall='secondary')['groups'][0]['mappings'][0]['sources'][0]['source_name'] == other.name
+        assert groups(port_filter=84, external_ip='203.0.113.', internal_ip='10.0.0.5',
+                      protocol_filter='tcp')['groups'][0]['mappings'][0]['publication']['ports'] == '80-90'
+        assert groups(port_filter=9000)['total'] == groups(protocol_filter='udp')['total'] == 0
+
+    by_name = {g['key']: g for g in groups('server')['groups']}
+    assert set(by_name) == {'name:srv.example', 'name:vip-member.example', 'ip:10.0.0.7', 'ip:10.0.0.8'}
+    main = by_name['name:srv.example']
+    assert {m['publication']['internal'] for m in main['mappings']} == {'10.0.0.5', '10.0.0.6'}
+    assert [h['name'] for h in main['servers']] == ['srv.example']
+    assert [g['key'] for g in groups('server', q='vip-alias')['groups']] == ['name:vip-member.example']
+    restricted = groups('server', client_as({'radar': 'read'}))
+    assert all(g['key'].startswith('ip:') and not g['servers'] for g in restricted['groups'])
+    assert auth_client.get(url, params={'group_by': 'server'}).status_code == 422

@@ -45,13 +45,14 @@ def _sort_scores_sql() -> str:
     return str(asset_open_risk_scores(ids).compile(compile_kwargs={'literal_binds': True}))
 
 
-def host_ctes(address_query: str, assets_readable: bool, sort_by_risk: bool = False) -> str:
+def host_ctes(address_query: str, assets_readable: bool, sort_by_risk: bool = False, with_alias: bool = False) -> str:
     # address_query is one of the two application-owned SELECTs. Only local
     # nginx bindings are joined for a reader without access to Assets.
     asset_ctes = _ASSETS if assets_readable else ''
     asset_rows = """SELECT ip,name,alias,id,'asset' AS source,vip FROM named_assets WHERE name IS NOT NULL
                     UNION ALL""" if assets_readable else ''
     fallback = 'AND NOT EXISTS (SELECT 1 FROM named_assets a WHERE a.ip=w.ip AND a.name IS NOT NULL)' if assets_readable else ''
+    alias_field = " || jsonb_build_object('alias',h.alias)" if with_alias else ''
     scores = score_join = score_field = score_sort = ''
     if sort_by_risk:
         scores = f'vm_scores AS ({_sort_scores_sql()}),'
@@ -92,7 +93,7 @@ def host_ctes(address_query: str, assets_readable: bool, sort_by_risk: bool = Fa
     {scores}
     publication_hosts AS (
         SELECT a.raw, min(lower(h.name)) AS sort_name, {score_sort}
-               jsonb_agg(jsonb_build_object('name',h.name,'id',h.id,'source',h.source,'vip',h.vip){score_field}
+               jsonb_agg(jsonb_build_object('name',h.name,'id',h.id,'source',h.source,'vip',h.vip){score_field}{alias_field}
                          ORDER BY lower(h.name),h.id) AS servers,
                array_agg(h.name) || array_agg(h.alias) AS names
         FROM addresses a JOIN host_rows h ON a.ip=h.ip {score_join} GROUP BY a.raw
