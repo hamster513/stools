@@ -1,6 +1,16 @@
 import type { NetworkService } from '../api.ts'
 
-export const serviceLabel = ({ protocol, port }: NetworkService) => `${protocol}/${port}`
+export const serviceLabel = ({ protocol, port }: NetworkService) => `${port} ${protocol}`
+
+export function serviceSummary(services: NetworkService[]) {
+  const ports = new Map<string, string[]>()
+  for (const { protocol, port } of services) {
+    const group = ports.get(protocol)
+    if (group) group.push(port)
+    else ports.set(protocol, [port])
+  }
+  return [...ports].map(([protocol, values]) => `${values.join(', ')} ${protocol}`).join(' · ')
+}
 
 const byService = new Intl.Collator('en', { numeric: true })
 

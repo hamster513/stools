@@ -54,7 +54,7 @@ export function SearchPage() {
     setHistory(h => h.slice(0, -1)); setInput(previous.query); setKind(previous.kind); search.mutate(previous)
   }
   const groups = data?.groups.filter(g => g.items.length) ?? []
-  return <div className="h-full overflow-y-auto p-4 sm:p-6"><div className="mx-auto max-w-7xl space-y-6">
+  return <div className="h-full overflow-y-auto p-4 sm:p-6"><div className={`mx-auto w-full min-w-0 space-y-6 ${dossier && mode === 'graph' ? '' : 'max-w-7xl'}`}>
     <header><h1 className="flex items-center gap-2 text-xl font-semibold"><Search size={22} aria-hidden />Поиск</h1>
       <p className="mt-2 text-sm text-text-secondary">Всё известное о хосте, пользователе, группе или угрозе — по собранным данным STools.</p></header>
     <form onSubmit={submit} className="flex flex-wrap items-end gap-3">

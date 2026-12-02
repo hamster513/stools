@@ -1,7 +1,8 @@
 import { uniqueServices } from './networkServices.ts'
+import { roleAddress } from './roleAddress.ts'
 import type { Edge, Graph, GraphNode, RouteStep, SearchHit } from './model.ts'
 
-export type ExposureMode = 'hosts' | 'routes'
+export type ExposureMode = 'hosts' | 'ip' | 'routes'
 
 export function roleHost(node: GraphNode) {
   const target = node.row?.target
@@ -9,10 +10,10 @@ export function roleHost(node: GraphNode) {
 }
 
 export function riskOf(node: GraphNode) {
-  return (node.entity ?? roleHost(node))?.risk
+  return (node.entity ?? (node.roles ? node.row?.target : roleHost(node)))?.risk
 }
 
-export function hostViewId(node: GraphNode) {
+function hostViewId(node: GraphNode) {
   const asset = roleHost(node)
   if (asset) return asset.id
   // Only a listener belongs to the nginx snapshot. An upstream can cite the very same configuration.
@@ -34,19 +35,48 @@ function routeName(node: GraphNode) {
   return detail ? `${node.title} · ${detail}` : node.title
 }
 
-export function hostView(graph: Graph): Graph {
+type Root = Pick<GraphNode, 'id' | 'title'>
+
+function groupFor(node: GraphNode, mode: ExposureMode, root?: Root) {
+  return (mode === 'ip' && roleAddress(node, root)) || { id: hostViewId(node), ip: undefined }
+}
+
+export function exposureView(graph: Graph, mode: ExposureMode = 'hosts'): Graph {
+  if (mode === 'routes') return graph
   const nodes = new Map(graph.nodes.map(n => [n.id, n]))
+  const root = nodes.get(graph.rootId)
   const ids = new Map<string, string>()
+  const addresses = new Set<string>()
   for (const role of graph.nodes) {
-    const id = hostViewId(role)
-    if (id === role.id || role.id === graph.rootId) continue
-    // A type filter or an explicit hide can remove the canonical host from the visible graph.
-    if (roleHost(role) && !nodes.has(id)) continue
-    const host = nodes.get(id)
-    if (!host?.roles) nodes.set(id, { ...(host ?? role), id, roles: [] })
-    nodes.get(id)!.roles!.push(role)
+    if (!role.row || role.id === graph.rootId) continue
+    const { id, ip } = groupFor(role, mode, root)
+    if (id === role.id) continue
+    // Keep a role visible when its canonical asset has been filtered out.
+    if (!ip && roleHost(role) && !nodes.has(id)) continue
+    let group = nodes.get(id)
+    if (!group?.roles) {
+      group = { ...(group ?? role), id, roles: [] }
+      if (ip && !group.entity) {
+        group.title = ip
+        group.row = { ...role.row, id, title: ip, target: null }
+        addresses.add(id)
+      }
+      nodes.set(id, group)
+    }
+    group.roles!.push(role)
     ids.set(role.id, id)
     nodes.delete(role.id)
+  }
+  for (const id of addresses) {
+    const group = nodes.get(id)!
+    const roles = group.roles!
+    // Shared addresses can represent multiple assets. Keep each asset and its own risk in the graph.
+    const owners = new Map(roles.flatMap(role => {
+      const host = roleHost(role)
+      return host ? [[host.id, host] as const] : []
+    }))
+    if (owners.size === 1) group.row!.target = owners.values().next().value
+    group.kind = roles.some(r => r.kind === 'entry') ? 'entry' : roles.every(r => r.kind === 'sensor') ? 'sensor' : 'endpoint'
   }
   if (!ids.size) return graph
 
@@ -66,7 +96,7 @@ export function hostView(graph: Graph): Graph {
       }
       continue
     }
-    const id = JSON.stringify(['host-edge', from, to]), existing = edges.get(id)
+    const id = JSON.stringify([mode === 'ip' ? 'ip-edge' : 'host-edge', from, to]), existing = edges.get(id)
     if (existing) {
       existing.steps!.push(step)
       existing.evidence.push(...edge.evidence)
@@ -102,15 +132,26 @@ export function routeOffsets(edges: Edge[]) {
   return offsets
 }
 
-export function hostViewHits(hits: SearchHit[]): SearchHit[] {
+export function exposureHits(hits: SearchHit[], mode: ExposureMode = 'hosts', root?: Root): SearchHit[] {
+  if (mode === 'routes') return hits
   const visible = new Map<string, SearchHit>()
+  const networks = new Map<string, Set<string>>()
   for (const hit of hits) {
-    const id = hostViewId(hit.node)
+    const { id, ip } = groupFor(hit.node, mode, root)
+    if (ip && hit.network) {
+      const paths = networks.get(id) ?? new Set<string>()
+      for (const step of hit.network) paths.add(step)
+      networks.set(id, paths)
+    }
     if (visible.has(id)) continue
     if (id === hit.node.id) { visible.set(id, hit); continue }
-    const entity = roleHost(hit.node)
-    const node: GraphNode = entity ? { ...entity, entity } : { ...hit.node, id }
+    const entity = !ip && roleHost(hit.node)
+    const node: GraphNode = entity ? { ...entity, entity } : { ...hit.node, id, title: ip ?? hit.node.title }
     visible.set(id, { ...hit, node })
+  }
+  for (const [id, paths] of networks) {
+    const hit = visible.get(id)!
+    visible.set(id, { ...hit, network: [...paths] })
   }
   return [...visible.values()]
 }

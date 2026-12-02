@@ -243,7 +243,7 @@ export function filterGraph(graph: Graph, kinds: Set<string>, enabledSources: Se
   return { ...graph, nodes: graph.nodes.filter(n => reachable.has(n.id)).map(n => n.category ? { ...n, category: { ...n.category, count: new Set(edges.find(e => e.id === n.id)?.evidence.map(e => e.nodeId)).size, visible: edges.filter(e => e.from === n.id).length } } : n), edges: edges.filter(e => reachable.has(e.from) && reachable.has(e.to)) }
 }
 
-export function layoutGraph(graph: Graph): Record<string, Point> {
+export function layoutGraph(graph: Graph, viewport?: { width: number; height: number }): Record<string, Point> {
   // Follow the exploration direction; cycles cannot move discovered nodes back a level.
   const outgoing = adjacency(graph.edges)
   const exposure = graph.edges.some(e => e.kind === 'radar')
@@ -276,9 +276,16 @@ export function layoutGraph(graph: Graph): Record<string, Point> {
   for (const [id, level] of depth) (levels[level] ??= []).push(id)
   const detached = graph.nodes.filter(node => !depth.has(node.id)).map(node => node.id)
   if (detached.length) levels.push(detached)
+  // Use the available width even when the fit is limited by a tall column of nodes.
+  let columnWidth = 232
+  if (viewport && viewport.height > 0 && levels.length > 1 && graph.nodes.length > 2) {
+    const rows = levels.reduce((max, level) => Math.max(max, level.length), 1)
+    const fitHeight = Math.min(1.15, viewport.height / ((rows - 1) * 112 + 132))
+    columnWidth = Math.max(columnWidth, (viewport.width * 0.92 / fitHeight - 204) / (levels.length - 1))
+  }
   const positions: Record<string, Point> = {}
   levels.forEach((ids, level) => ids.forEach((id, index) => {
-    positions[id] = { x: level * 232, y: (index - (ids.length - 1) / 2) * 112 }
+    positions[id] = { x: level * columnWidth, y: (index - (ids.length - 1) / 2) * 112 }
   }))
   return positions
 }

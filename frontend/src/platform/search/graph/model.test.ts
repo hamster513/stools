@@ -117,6 +117,17 @@ test('layout of all fifty groups has no overlapping coordinates', () => {
 })
 
 
+test('a wider canvas spreads graph columns without stretching rows or changing their order', () => {
+  const state = initialState(user.id)
+  state.expanded[categoryId(user.id, 'groups')] = true
+  const graph = buildGraph(user.id, cache, state)
+  const wide = layoutGraph(graph, { width: 1800, height: 800 })
+  const narrow = layoutGraph(graph, { width: 700, height: 800 })
+  const category = categoryId(user.id, 'groups')
+  assert(wide[category].x > narrow[category].x)
+  assert(graph.nodes.every(n => wide[n.id].y === narrow[n.id].y))
+})
+
 test('layout grows left to right in aligned levels without wrapping fifty groups left', () => {
   const state=initialState(user.id)
   state.expanded[categoryId(user.id,'groups')]=true

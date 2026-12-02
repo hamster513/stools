@@ -5,7 +5,7 @@ import { ObjectIcon } from '../ObjectIcon'
 import { riskOf, routeCaption, routeOffsets } from './exposureView'
 import { riskCaption, riskDescription } from './risk'
 import { EdgeServicesDialog } from './EdgeServicesDialog'
-import { serviceLabel } from './networkServices'
+import { serviceSummary } from './networkServices'
 import { layoutGraph, type Graph, type GraphNode, type Point } from './model'
 
 const LABELS = { host: 'Хост', user: 'Пользователь', group: 'Группа', policy: 'Политика', cve: 'Уязвимость', evidence: 'Сведения', category: 'Категория', entry: 'Внешний адрес', nat: 'Правило NAT', proxy: 'Прокси nginx', endpoint: 'Назначение', sensor: 'ScanFactory' }
@@ -49,7 +49,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
     return () => resize.disconnect()
   }, [])
   const offsets = useMemo(() => routeOffsets(graph.edges), [graph.edges])
-  const layout = useMemo(() => layoutGraph(graph), [graph])
+  const layout = useMemo(() => layoutGraph(graph, size), [graph, size])
   const [manual, setManual] = useState<Record<string, Point>>({})
   const points = useMemo(() => Object.fromEntries(graph.nodes.map(n => [n.id, manual[n.id] ?? layout[n.id] ?? { x: 0, y: 0 }])), [graph.nodes, manual, layout])
   const viewKey = [size.width, size.height, ...graph.nodes.map(n => n.id)].join('|')
@@ -115,7 +115,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
         if (points[id]) { onSelect(id); setCamera({ ...points[id], zoom: 1 }) }
       }}><option value="">Выберите объект</option>{graph.nodes.map(n => <option key={n.id} value={n.id}>{n.title} · {LABELS[n.kind]}</option>)}</select>
     </label>}
-    <svg ref={svg} role="group" tabIndex={0} aria-label="Граф связей" className="block h-[clamp(360px,62vh,680px)] w-full touch-none select-none bg-app-bg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
+    <svg ref={svg} role="group" tabIndex={0} aria-label="Граф связей" className="block h-[max(18rem,calc(100dvh-13rem))] sm:h-[max(24rem,calc(100dvh-11rem))] w-full touch-none select-none bg-app-bg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
       viewBox={`${camera.x - size.width / (2 * camera.zoom)} ${camera.y - size.height / (2 * camera.zoom)} ${size.width / camera.zoom} ${size.height / camera.zoom}`}
       onKeyDown={e => {
         if (e.target !== e.currentTarget) return
@@ -150,7 +150,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
           <path d={path} fill="none" markerEnd={`url(#${marker})`} className={active ? 'stroke-focus-ring' : warm ? 'stroke-kind-2/70' : edge.kind === 'radar' ? 'stroke-focus-ring/55' : 'stroke-border/75'} strokeWidth={active ? 2.4 : 1.5} />
           {services.length > 0 && <foreignObject x={labelX - 175} y={labelY - 15} width="350" height="24" pointerEvents="none">
             <div className="flex h-full items-center justify-center">
-              <span data-edge-services={edge.id} className="rounded bg-app-bg/95 px-1 font-mono text-[11px] leading-5 text-text">{services.slice(0, 3).map(serviceLabel).join(' · ')}</span>
+              <span data-edge-services={edge.id} className="rounded bg-app-bg/95 px-1 font-mono text-[11px] leading-5 text-text">{serviceSummary(services.slice(0, 3))}</span>
               {services.length > 3 && <button type="button" data-edge-more={edge.id} aria-haspopup="dialog"
                 aria-label={`Все протоколы и порты (${services.length}): ${nodeById.get(edge.from)?.title} → ${nodeById.get(edge.to)?.title}`}
                 className="pointer-events-auto min-h-6 min-w-7 cursor-pointer rounded border border-border bg-surface px-1 text-sm leading-4 text-primary hover:border-focus-ring focus-visible:outline-2 focus-visible:outline-focus-ring"

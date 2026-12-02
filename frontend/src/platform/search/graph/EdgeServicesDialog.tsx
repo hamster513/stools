@@ -3,7 +3,7 @@ import { X } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Link } from '@/lib/router'
 import type { Edge } from './model'
-import { serviceLabel } from './networkServices'
+import { serviceLabel, serviceSummary } from './networkServices'
 
 export function EdgeServicesDialog({ edge, from, to, onClose }: { edge: Edge; from: string; to: string; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -29,7 +29,7 @@ export function EdgeServicesDialog({ edge, from, to, onClose }: { edge: Edge; fr
         <h3 className="mb-2 font-medium">Маршруты</h3>
         <ul className="divide-y divide-grid">{(edge.steps ?? [{ from, to, label: edge.label }]).map((step, index) =>
           <li key={index} className="break-words py-2">
-            <p>{step.label}{!!edge.steps && !!step.services?.length && <span className="ml-2 font-mono text-xs">{step.services.map(serviceLabel).join(', ')}</span>}</p>
+            <p>{step.label}{!!edge.steps && !!step.services?.length && <span className="ml-2 font-mono text-xs">{serviceSummary(step.services)}</span>}</p>
             {edge.steps && <p className="text-xs text-text-secondary">{step.from} → {step.to}</p>}
           </li>)}
         </ul>

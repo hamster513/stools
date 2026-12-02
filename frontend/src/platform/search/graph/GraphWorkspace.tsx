@@ -6,7 +6,7 @@ import { FIELD } from '@/components/ui/Field'
 import { DossierSections } from '../DossierSections'
 import { ObjectIcon } from '../ObjectIcon'
 import type { Dossier, Entity, SearchResult } from '../api'
-import { hostView, hostViewHits, hostViewId, routeCaption, type ExposureMode } from './exposureView'
+import { exposureView, exposureHits, routeCaption, type ExposureMode } from './exposureView'
 import { GraphCanvas, type CanvasHandle } from './GraphCanvas'
 import { NodeDetails } from './NodeDetails'
 import { NodeMenu, type MenuState } from './NodeMenu'
@@ -23,8 +23,10 @@ export function GraphWorkspace({ dossier }: { dossier: Dossier }) {
   const [dossiers, setDossiers] = useState<Record<string, Dossier>>({ [rootId]: dossier })
   const [state, setState] = useState(() => initialState(rootId))
   const [mode, setMode] = useState<ExposureMode>(() => {
-    try { return localStorage.getItem(EXPOSURE_PREFERENCE) === 'routes' ? 'routes' : 'hosts' }
-    catch { return 'hosts' }
+    try {
+      const saved = localStorage.getItem(EXPOSURE_PREFERENCE)
+      return saved === 'routes' || saved === 'ip' ? saved : 'hosts'
+    } catch { return 'hosts' }
   })
   const [selectedId, setSelected] = useState<string | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
@@ -44,14 +46,14 @@ export function GraphWorkspace({ dossier }: { dossier: Dossier }) {
   const sourceNames = useMemo(() => [...new Set(graph.edges.flatMap(e => e.evidence.flatMap(item => sources(item.source))))].sort(), [graph])
   const filtered = useMemo(() => filterGraph(graph, new Set(Object.keys(KIND_LABELS).filter(k => !hiddenKinds.includes(k))), new Set(sourceNames.filter(s => !hiddenSources.includes(s)))), [graph, sourceNames, hiddenKinds, hiddenSources])
   const hasExposure = !!dossier.external_access?.nodes.length
-  const byHost = hasExposure && mode === 'hosts'
-  const visible = useMemo(() => byHost ? hostView(filtered) : filtered, [byHost, filtered])
+  const projection = hasExposure ? mode : 'routes'
+  const visible = useMemo(() => exposureView(filtered, projection), [filtered, projection])
   const selected = visible.nodes.find(n => n.id === selectedId)
   const detailsNode = selected && !selected.category && (selected.entity || selected.row) ? selected : null
   const hits = useMemo(() => {
     const matches = searchGraph(rootId, dossiers, query)
-    return byHost ? hostViewHits(matches) : matches
-  }, [rootId, dossiers, query, byHost])
+    return exposureHits(matches, projection, dossier.entity)
+  }, [rootId, dossiers, query, projection, dossier.entity])
   const menuNode = menu ? visible.nodes.find(n => n.id === menu.node.id) : undefined
   const menuEntity = menuNode?.entity ?? menuNode?.row?.target
   const canExpand = !!menuNode && !pending && (menuNode.category ? !state.expanded[menuNode.id] || menuNode.category.visible < menuNode.category.count : !!menuEntity && !state.expanded[menuEntity.id] && (!dossiers[menuEntity.id] || categories(dossiers[menuEntity.id]).length > 0 || (menuEntity.id === rootId && !!dossier.external_access)))
@@ -108,7 +110,7 @@ export function GraphWorkspace({ dossier }: { dossier: Dossier }) {
   function select(id: string | null) { setSelected(id); closeMenu(); setSearchOpen(false) }
   function showHit(hit: SearchHit) {
     const next = revealHit(state, hit), raw = buildGraph(rootId, dossiers, next)
-    const candidate = byHost ? hostView(raw) : raw
+    const candidate = exposureView(raw, projection)
     if (!candidate.nodes.some(n => n.id === hit.node.id)) { setNotice('Недостаточно места для этой ветки. Скройте ненужные объекты и повторите поиск.'); return }
     setState(next); setSelected(hit.node.id); setSearchOpen(false); closeMenu()
     setNotice(hiddenKinds.length || hiddenSources.length ? 'Фильтры сброшены, чтобы показать найденный объект и путь к нему.' : '')
@@ -118,9 +120,11 @@ export function GraphWorkspace({ dossier }: { dossier: Dossier }) {
   function changeMode(next: ExposureMode) {
     if (mode === next) return
     if (selected) {
-      const id = next === 'hosts' ? hostViewId(selected) : selected.entity ? selected.id : selected.roles?.[0]?.id ?? selected.id
-      const nextGraph = next === 'hosts' ? hostView(filtered) : filtered
-      setSelected(nextGraph.nodes.some(node => node.id === id) ? id : selected.id)
+      const nextNodes = exposureView(filtered, next).nodes
+      const members = new Set([selected.id, ...(selected.roles ?? []).map(role => role.id)])
+      const match = nextNodes.find(node => node.id === selected.id)
+        ?? nextNodes.find(node => members.has(node.id) || node.roles?.some(role => members.has(role.id)))
+      setSelected(match?.id ?? null)
     }
     setMode(next)
     closeMenu()
@@ -133,19 +137,19 @@ export function GraphWorkspace({ dossier }: { dossier: Dossier }) {
   function users(host: Entity) { closeMenu(); void load(host, 'users') }
   function navigate(id: string) { select(id); canvas.current?.focus(id) }
   return <section aria-label="Рабочее поле графа" className="space-y-3">
-    {exposure && dossier.external_access && <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 className="font-semibold">Внешний доступ</h3><span className="text-sm text-text-secondary">Публикации · {exposure.items.filter(r => r.source === 'Радар').length}{exposure.items.some(r => r.source === 'ScanFactory') && ` · Наблюдения ScanFactory: ${exposure.items.filter(r => r.source === 'ScanFactory').length}`}</span><p className="w-full text-xs text-text-secondary">{exposure.note}</p></div>}
+    {exposure && dossier.external_access && <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 className="font-semibold">Внешний доступ</h3><span className="text-sm text-text-secondary">Публикации · {exposure.items.filter(r => r.source === 'Радар').length}{exposure.items.some(r => r.source === 'ScanFactory') && ` · Наблюдения ScanFactory: ${exposure.items.filter(r => r.source === 'ScanFactory').length}`}</span></div>}
     <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><p role="status">Объекты: {visible.nodes.filter(n => !n.category).length} · Категории: {visible.nodes.filter(n => n.category).length}</p>
       {hasExposure && <div role="group" aria-label="Представление внешнего доступа" className="inline-flex rounded border border-grid bg-app-bg p-0.5">
-        {(['hosts', 'routes'] as const).map(value => <button key={value} type="button" aria-pressed={mode === value} onClick={() => changeMode(value)}
+        {(['hosts', 'ip', 'routes'] as const).map(value => <button key={value} type="button" aria-pressed={mode === value} onClick={() => changeMode(value)}
           className="min-h-9 rounded px-3 text-sm text-text-secondary hover:bg-row-hover focus-visible:outline-focus-ring aria-pressed:bg-row-selected aria-pressed:font-semibold aria-pressed:text-text">
-          {value === 'hosts' ? 'По хостам' : 'По маршрутам'}
+          {{ hosts: 'По хостам', ip: 'По IP', routes: 'По маршрутам' }[value]}
         </button>)}
       </div>}
     </div>
     <div className="grid items-start gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
     <div className="min-w-0 space-y-2">
       <label className="block text-sm"><span className="sr-only">Поиск в графе</span><span className="relative block"><Search size={16} aria-hidden className="absolute left-3 top-2.5 text-text-secondary" /><input className={`${FIELD} pl-9`} value={query} onFocus={() => setSearchOpen(true)} onChange={e => { setQuery(e.target.value); setSearchOpen(true) }} placeholder="Найти адрес, хост или другой узел в графе" onKeyDown={e => { if (e.key === 'Escape') setSearchOpen(false) }} /></span></label>
-      {query.trim() && searchOpen && <div className="rounded border border-grid"><p role="status" className="border-b border-grid px-3 py-2 text-xs text-text-secondary">Найдено: {hits.length}{hits.length > 100 ? '. Показаны первые 100 — уточните запрос.' : ''}</p><ul aria-label="Результаты поиска в графе" className="max-h-64 overflow-y-auto">{hits.slice(0, 100).map(hit => <li key={hit.node.id}><button className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left hover:bg-row-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary" onClick={() => showHit(hit)} aria-label={`Показать ${hit.node.title}`}><ObjectIcon kind={hit.node.category?.objectKind ?? hit.node.kind} /><span className="min-w-0"><span className="block break-words text-sm font-medium">{hit.node.title}</span><span className="block text-xs text-text-secondary">{!byHost && routeCaption(hit.node) || hit.context}</span></span></button></li>)}</ul></div>}
+      {query.trim() && searchOpen && <div className="rounded border border-grid"><p role="status" className="border-b border-grid px-3 py-2 text-xs text-text-secondary">Найдено: {hits.length}{hits.length > 100 ? '. Показаны первые 100 — уточните запрос.' : ''}</p><ul aria-label="Результаты поиска в графе" className="max-h-64 overflow-y-auto">{hits.slice(0, 100).map(hit => <li key={hit.node.id}><button className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left hover:bg-row-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary" onClick={() => showHit(hit)} aria-label={`Показать ${hit.node.title}`}><ObjectIcon kind={hit.node.category?.objectKind ?? hit.node.kind} /><span className="min-w-0"><span className="block break-words text-sm font-medium">{hit.node.title}</span><span className="block text-xs text-text-secondary">{projection === 'routes' && routeCaption(hit.node) || hit.context}</span></span></button></li>)}</ul></div>}
     </div>
     <details className="rounded border border-grid px-3 py-2 text-sm sm:max-w-80"><summary className="cursor-pointer font-medium">Фильтры типов и источников{hiddenKinds.length || hiddenSources.length ? ' · активны' : ''}</summary><div className="mt-3 space-y-3">
       <fieldset className="flex flex-wrap gap-x-4 gap-y-2"><legend className="mb-2 font-medium">Типы объектов</legend>{Object.entries(KIND_LABELS).map(([id, label]) => <label key={id} className="flex items-center gap-1.5"><input type="checkbox" checked={!hiddenKinds.includes(id)} onChange={() => setHiddenKinds(k => toggle(k, id))} className="accent-primary" />{label}</label>)}</fieldset>
@@ -159,7 +163,7 @@ export function GraphWorkspace({ dossier }: { dossier: Dossier }) {
     {notice && <p role="status" className="text-sm text-text-secondary">{notice}</p>}
     {failure && <div role="alert" className="flex flex-wrap items-center gap-3 rounded border border-kind-1/50 p-3 text-sm"><span>{failure.entity.title}: {failure.message}</span><Button disabled={!!pending} onClick={() => void load(failure.entity, failure.action)}>Повторить загрузку</Button></div>}
     <div className={`grid min-w-0 overflow-hidden rounded border border-grid ${detailsNode ? 'xl:grid-cols-[minmax(0,1fr)_320px]' : ''}`}>
-      <GraphCanvas ref={canvas} graph={visible} showRouteLabels={hasExposure && !byHost} selected={selected?.id ?? null} onSelect={select} onMenu={(node, point, trigger) => { setSearchOpen(false); setMenu({ node, point, trigger }) }} />
+      <GraphCanvas ref={canvas} graph={visible} showRouteLabels={hasExposure && mode === 'routes'} selected={selected?.id ?? null} onSelect={select} onMenu={(node, point, trigger) => { setSearchOpen(false); setMenu({ node, point, trigger }) }} />
       {detailsNode && <NodeDetails key={detailsNode.id} node={detailsNode} graph={visible} pending={!!pending} onPreview={() => { const object = detailsNode.entity ?? detailsNode.row?.target; if (object) void load(object, 'preview') }} onUsers={detailsHost ? () => users(detailsHost) : undefined} onNavigate={navigate} onClose={() => setSelected(null)} />}
     </div>
     {menu && menuNode && <NodeMenu menu={menu} canExpand={canExpand} canHide={canHide} onUsers={menuHost && !pending ? () => users(menuHost) : undefined} onClose={closeMenu} onExpand={() => expand(menuNode)} onHide={() => hide(menuNode)} />}
