@@ -42,6 +42,7 @@ from api.modules.toolbox.core.scrub.engine import EDGE_AFTER, EDGE_BEFORE, Statu
 from api.modules.toolbox.core.scrub.files import UnpackLimit, Entry, output_name
 from api.modules.toolbox.core.scrub.types import KINDS, STORED_KINDS, Ctx, Finding
 from api.modules.toolbox.models import ToolboxAlias, ToolboxFinding, ToolboxJob, ToolboxSettings
+from api.modules.toolbox.services.settings_store import load as load_settings_backup
 from api.modules.toolbox.services.aliases import AliasTaken, DbAliases
 from api.modules.toolbox.services.dictionaries import build_ctx
 from api.platform.scheduler import PlatformSchedule, upsert_schedule
@@ -124,8 +125,9 @@ def get_settings_row(db: Session) -> ToolboxSettings:
     row = db.get(ToolboxSettings, 1)
     if row is None:
         # Два первых запроса разом: второй не перезапишет ключ первого.
+        restored = load_settings_backup(get_settings().data_dir) or {'words': [], 'subnets': [], 'retention_days': 7}
         db.execute(insert(ToolboxSettings).values(
-            id=1, key=secrets.token_bytes(32), words=[], subnets=[], retention_days=7,
+            id=1, key=secrets.token_bytes(32), **restored,
         ).on_conflict_do_nothing())
         if db.scalar(select(PlatformSchedule.id).where(
             PlatformSchedule.module == CLEANUP[0], PlatformSchedule.kind == CLEANUP[1],

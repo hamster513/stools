@@ -171,6 +171,8 @@ export function useToolboxSettings(enabled = true) {
   return useQuery<ToolboxSettings, ApiRequestError>({
     queryKey: ['toolbox-settings'],
     queryFn: () => api.get('/api/toolbox/settings'),
+    refetchOnMount: 'always',
+    refetchOnReconnect: false,
     // Форма держит несохранённые правки; фоновое перечитывание не должно их сбрасывать.
     refetchOnWindowFocus: false,
     enabled,

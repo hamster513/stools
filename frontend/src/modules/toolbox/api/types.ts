@@ -150,6 +150,7 @@ export interface AliasesQuery {
 }
 
 export interface ToolboxSettings {
+  revision: string
   words: { word: string; alias: string }[]
   subnets: { cidr: string; to: string }[]
   retention_days: number

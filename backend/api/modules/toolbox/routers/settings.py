@@ -1,69 +1,76 @@
-"""Настройки ToolBox (спека §6): слова, подсети, срок хранения файлов. Ключ HMAC наружу не отдаётся."""
+"""Blindspot rules: partial updates, optimistic concurrency and durable snapshots."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from api.audit import changes_summary
 from api.db.base import get_db
-from api.modules.toolbox.services.dictionaries import RulesError, parse_subnets
+from api.modules.toolbox.services import settings_store as store
+from api.modules.toolbox.services.dictionaries import RulesError
 from api.modules.toolbox.services.scrub import get_settings_row
+from api.modules.toolbox.services.settings_store import ToolboxSettingsIn
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
+from api.settings import get_settings as app_settings
 
-router = APIRouter(prefix="/settings", tags=["toolbox"])
-
-
-class WordIn(BaseModel):
-    word: str = Field(min_length=1, max_length=255)
-    alias: str = Field(default="", max_length=255)
-
-
-class SubnetIn(BaseModel):
-    cidr: str = Field(max_length=64)
-    to: str = Field(max_length=64)
-
-
-class ToolboxSettingsIn(BaseModel):
-    words: list[WordIn] = Field(default_factory=list, max_length=1000)
-    subnets: list[SubnetIn] = Field(default_factory=list, max_length=1000)
-    retention_days: int = Field(default=7, ge=0, le=3650)
+router = APIRouter(prefix='/settings', tags=['toolbox'])
+STORE_ERROR = 'Хранилище копии правил недоступно или повреждено. Проверьте /data и перезагрузите настройки.'
+CONFLICT = 'Настройки изменились. Перезагрузите страницу перед сохранением; списки не перезаписаны.'
 
 
 def require_admin(access: Access) -> None:
-    if not allows(access, "toolbox", "admin"):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="нет доступа: toolbox, нужен уровень администратор")
+    if not allows(access, 'toolbox', 'admin'):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail='нет доступа: toolbox, нужен уровень администратор')
 
 
-@router.get("", response_model=ToolboxSettingsIn)
+def response(data):
+    return ToolboxSettingsIn(**data, revision=store.revision(data))
+
+
+@router.get('', response_model=ToolboxSettingsIn)
 def get_settings(db: Session = Depends(get_db), access: Access = Depends(current_access)) -> ToolboxSettingsIn:
-    # Настройки — только администратору (спека §6): в словах и подсетях — настоящие значения.
     require_admin(access)
-    row = get_settings_row(db)
-    return ToolboxSettingsIn.model_validate(
-        {"words": row.words, "subnets": row.subnets, "retention_days": row.retention_days},
-    )
+    data_dir = app_settings().data_dir
+    try:
+        with store.guard(data_dir):
+            row = get_settings_row(db)
+            data = store.values(row)
+            # Also protect rules saved before this feature was installed.
+            with store.prepared(data_dir, data) as publish:
+                publish()
+            return response(data)
+    except store.SettingsStoreError as exc:
+        raise HTTPException(503, detail=STORE_ERROR) from exc
 
 
-@router.put("", response_model=ToolboxSettingsIn)
+@router.put('', response_model=ToolboxSettingsIn)
 def put_settings(
     payload: ToolboxSettingsIn, request: Request, db: Session = Depends(get_db), access: Access = Depends(current_access),
 ) -> ToolboxSettingsIn:
     require_admin(access)
-    data = payload.model_dump()
+    data_dir = app_settings().data_dir
     try:
-        parse_subnets(data["subnets"])
-    except RulesError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
-    # Одинаковые слова или псевдонимы слов дали бы одно значение двум псевдонимам или наоборот.
-    for field in ("word", "alias"):
-        values = [w[field].lower() for w in data["words"] if w[field]]
-        if len(values) != len(set(values)):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"повторяется {field} в списке слов")
-    row = get_settings_row(db)
-    changed = [name for name in ("words", "subnets", "retention_days") if getattr(row, name) != data[name]]
-    row.words, row.subnets, row.retention_days = data["words"], data["subnets"], data["retention_days"]
-    db.commit()
-    request.state.audit_summary = changes_summary(changed)
-    return ToolboxSettingsIn(**data)
+        with store.guard(data_dir):
+            row = get_settings_row(db)
+            db.refresh(row, with_for_update=True)
+            before = store.values(row)
+            data = {**before, **payload.model_dump(exclude_unset=True, exclude={'revision'})}
+            try:
+                store.validate(data)
+            except RulesError as exc:
+                raise HTTPException(422, detail=str(exc)) from None
+            changes_lists = any(before[name] != data[name] for name in ('words', 'subnets'))
+            if ((payload.revision is not None and payload.revision != store.revision(before))
+                    or (payload.revision is None and changes_lists and (before['words'] or before['subnets']))):
+                raise HTTPException(409, detail=CONFLICT)
+            changed = [name for name in store.FIELDS if before[name] != data[name]]
+            with store.prepared(data_dir, data) as publish:
+                for name in store.FIELDS:
+                    setattr(row, name, data[name])
+                db.commit()
+                publish()
+            request.state.audit_summary = changes_summary(changed)
+            return response(data)
+    except store.SettingsStoreError as exc:
+        raise HTTPException(503, detail=STORE_ERROR) from exc

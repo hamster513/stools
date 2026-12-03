@@ -26,9 +26,9 @@ export function SettingsPage() {
   if (!admin) {
     return <div className="p-6"><EmptyState icon={Lock} title="Только для администратора" description="Слова, подсети и срок хранения файлов меняет администратор." /></div>
   }
-  if (settings.isLoading) return <FullPageSpinner />
+  if (settings.isLoading || !settings.isFetchedAfterMount) return <FullPageSpinner />
   if (settings.isError || !settings.data) return <div className="p-6"><ErrorState message={settings.error?.message ?? 'Не удалось загрузить настройки'} onRetry={() => settings.refetch()} /></div>
-  // Форма берёт данные один раз: фоновое обновление запроса не должно затирать правки.
+  // Дождались свежего ответа при открытии; дальнейшие refetch не размонтируют форму с правками.
   return <SettingsForm initial={settings.data} />
 }
 
@@ -42,6 +42,7 @@ function SettingsForm({ initial }: { initial: ToolboxSettings }) {
   const [subnets, setSubnets] = useState<Row[]>(() => fromSubnets(initial))
   const [days, setDays] = useState(String(initial.retention_days))
   const [saved, setSaved] = useState(false)
+  const [revision, setRevision] = useState(initial.revision)
 
   const daysNum = Number(days)
   const daysOk = days.trim() !== '' && Number.isInteger(daysNum) && daysNum >= 0 && daysNum <= RETENTION_MAX
@@ -62,6 +63,7 @@ function SettingsForm({ initial }: { initial: ToolboxSettings }) {
         words: words.filter(used).map((r) => ({ word: r.a.trim(), alias: r.b.trim() })),
         subnets: subnets.filter(used).map((r) => ({ cidr: r.a.trim(), to: r.b.trim() })),
         retention_days: daysNum,
+        revision,
       },
       {
         // Форма показывает то, что сервер сохранил (он мог нормализовать значения), а не то, что отправили.
@@ -69,6 +71,7 @@ function SettingsForm({ initial }: { initial: ToolboxSettings }) {
           setWords(fromWords(r))
           setSubnets(fromSubnets(r))
           setDays(String(r.retention_days))
+          setRevision(r.revision)
           setSaved(true)
         },
       },
