@@ -62,6 +62,10 @@ def test_ad_layer_counts_findings_and_respects_statuses(auth_client: TestClient,
     db_session.expire_all()
     after = LAYERS["ad"].build(db_session)
     assert after.cells["T1558"].count == kerb.count - 1
+    summary = LAYERS["ad"].summary(db_session)
+    assert summary.technique_ids == after.technique_ids and summary.note == after.note
+    assert {k: c.count for k, c in summary.cells.items()} == {k: c.count for k, c in after.cells.items()}
+    assert all(not cell.items for cell in summary.cells.values())
 
 
 def test_ad_layer_skips_allowlisted_findings(auth_client: TestClient, db_session: Any) -> None:

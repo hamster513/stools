@@ -102,7 +102,9 @@ def layer(db: Session) -> RuTtp:
         return _cache[1]
 
     raw: dict[str, Usage] = {}
-    for row in db.query(RuTtpProcedure).all():
+    p = RuTtpProcedure
+    records = db.query(p.technique_id, p.actors_json, p.malware_json, p.tools_json, p.command_line)
+    for row in records:
         entry = raw.setdefault(row.technique_id, Usage())
         _merge(
             entry,

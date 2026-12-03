@@ -10,9 +10,9 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
-from api.db.models import RuleRow, Snapshot
+from api.db.models import AttackMarkup, RuleRow, Snapshot
 from api.modules.attack.layers import (
     MAX_ITEMS,
     Layer,
@@ -24,7 +24,6 @@ from api.modules.attack.layers import (
 from api.modules.siem.services.attack import (
     STATUS_CONFIRMED,
     STATUS_UNMAPPED,
-    markup_by_rule,
     techniques_of,
 )
 from api.modules.siem.services.rule_attention import group_key
@@ -44,15 +43,17 @@ def _scan(
     же правилам ради одного лишь набора идентификаторов — это тот же счёт,
     сделанный дважды.
     """
-    markup = markup_by_rule(db)
+    marked = (
+        db.query(RuleRow, AttackMarkup).join(AttackMarkup, AttackMarkup.rule_uuid == RuleRow.uuid)
+        .filter(RuleRow.snapshot_id == snapshot_id)
+        .options(load_only(RuleRow.author, RuleRow.type_id_cat, RuleRow.type_id_group),
+                 load_only(AttackMarkup.status, AttackMarkup.techniques_json))
+    )
     rank = {STATUS_UNMAPPED: 0, "suggested": 1, STATUS_CONFIRMED: 2}
     state: dict[str, str] = {}
     by_group: dict[str, list[str]] = {}
     ids: set[str] = set()
-    for rule in rules_of(db, snapshot_id):
-        row = markup.get(rule.uuid)
-        if row is None:
-            continue
+    for rule, row in marked:
         group = group_key(rule)
         # Покрытием считается `confirmed` или `suggested`, поэтому техники
         # неразмеченной строки в набор не идут: иначе платформа считала бы

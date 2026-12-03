@@ -55,6 +55,7 @@ class Layer:
     #: Формы единицы для счётчика: («хост», «хоста», «хостов»).
     unit: tuple[str, str, str]
     build: Callable[[Session], LayerResult]
+    summary: Callable[[Session], LayerResult] | None = None
 
 
 LAYERS: dict[str, Layer] = {}
@@ -70,12 +71,13 @@ def parent_of(technique_id: str) -> str:
     return technique_id.split(".", 1)[0]
 
 
-def collect(db: Session) -> dict[str, LayerResult]:
+def collect(db: Session, *, summary: bool = False) -> dict[str, LayerResult]:
     """Все слои; упавший помечается недоступным, остальные не страдают."""
     out: dict[str, LayerResult] = {}
     for layer in LAYERS.values():
         try:
-            out[layer.id] = layer.build(db)
+            build = layer.summary if summary and layer.summary is not None else layer.build
+            out[layer.id] = build(db)
         except Exception as exc:
             logger.exception("слой %s не построен", layer.id)
             out[layer.id] = LayerResult(cells={}, note=f"ошибка: {exc}"[:200], available=False)

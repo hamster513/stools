@@ -1,3 +1,4 @@
+import { LIST_QUERY_OPTIONS } from '@/api/listCache'
 /**
  * Хуки TanStack Query модуля ATT&CK. Ключи запросов держим здесь же,
  * чтобы инвалидация не расползалась по компонентам.
@@ -27,6 +28,7 @@ import type {
 /** Матрица целиком, включая незакрытые техники: её смысл в пробелах. */
 export function useAttackMatrix() {
   return useQuery<AttackMatrix, ApiRequestError>({
+    ...LIST_QUERY_OPTIONS,
     queryKey: ['attack-matrix'],
     queryFn: () => api.get('/api/attack/matrix'),
   })

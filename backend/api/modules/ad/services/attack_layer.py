@@ -10,12 +10,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from api.modules.ad.core.checks import CHECK_BY_CODE
 from api.modules.ad.core.findings import SEVERITY_RANK
-from api.modules.ad.models import AdDomain, AdFinding
+from api.modules.ad.models import AdDomain, AdFinding, AdSnapshot
 from api.modules.ad.services.snapshots import latest_snapshot
 from api.modules.attack.layers import (
     MAX_ITEMS,
@@ -26,6 +26,7 @@ from api.modules.attack.layers import (
     parent_of,
 )
 from api.platform.findings import service as finding_svc
+from api.platform.findings.models import FindingState
 
 
 def build(db: Session) -> LayerResult:
@@ -82,10 +83,42 @@ def build(db: Session) -> LayerResult:
     )
 
 
+def summary(db: Session) -> LayerResult:
+    """Сетке нужны количества по проверкам, без текста и карточек отдельных находок."""
+    latest = (
+        select(AdSnapshot.domain_id, AdSnapshot.id)
+        .distinct(AdSnapshot.domain_id)
+        .order_by(AdSnapshot.domain_id, AdSnapshot.collected_at.desc(), AdSnapshot.id.desc())
+        .subquery()
+    )
+    domains = db.scalar(select(func.count()).select_from(latest))
+    if not domains:
+        return LayerResult(cells={}, note="нет снапшотов AD", available=False)
+    rows = (
+        select(AdFinding.check, func.count()).join(latest, AdFinding.snapshot_id == latest.c.id)
+        .outerjoin(FindingState, and_(FindingState.module == "ad",
+                   FindingState.scope_id == latest.c.domain_id, FindingState.key == AdFinding.key))
+        .where(AdFinding.allowlisted.is_(False),
+               func.coalesce(FindingState.status, "new").in_(finding_svc.counted_statuses(db)))
+        .group_by(AdFinding.check)
+    )
+    counts: dict[str, int] = defaultdict(int)
+    ids: set[str] = set()
+    for check, count in db.execute(rows):
+        spec = CHECK_BY_CODE.get(check)
+        if spec:
+            for technique in spec.techniques:
+                ids.add(technique)
+                counts[parent_of(technique)] += count
+    return LayerResult(cells={key: LayerCell(count=count) for key, count in counts.items()},
+                       technique_ids=frozenset(ids), note=f"доменов: {domains}")
+
+
 LAYER = Layer(
     id="ad",
     title="Active Directory",
     kind="exposure",
     unit=("находка", "находки", "находок"),
     build=build,
+    summary=summary,
 )

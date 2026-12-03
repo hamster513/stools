@@ -1,14 +1,19 @@
-import { useState } from 'react'
-import { Swords } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Download, FileChartColumn, Swords } from 'lucide-react'
 import { ApiRequestError } from '@/api/client'
 import { useAttackMatrix } from '@/modules/attack/api/queries'
 import {
   ruHint,
   ruWords,
   tacticLabel,
+  type AttackMatrix,
   type AttackMatrixCell,
   type LayerMeta,
 } from '@/modules/attack/api/types'
+import { CoverageReport } from './CoverageReport'
+import { coverageLabels, matrixView, reportTotals, type Coverage, type MatrixView } from '../lib/matrixView'
+import { navigatorLayer } from '../lib/matrixExport'
+import { downloadLocal } from '@/modules/toolbox/lib/download'
 import { plural } from '@/modules/attack/lib/plural'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { FullPageSpinner } from '@/components/ui/Spinner'
@@ -61,17 +66,6 @@ const COVERAGE_OFF = 'Слой покрытия выключен: закрыто
 
 export function MatrixPage() {
   const matrix = useAttackMatrix()
-  //: Слои: пусто — значит «как пришло», доступные включены.
-  const [enabled, setEnabled] = useState<Record<string, boolean>>({})
-  const [onlyCovered, setOnlyCovered] = useState(false)
-  const [onlyUncovered, setOnlyUncovered] = useState(false)
-  const [onlyExposed, setOnlyExposed] = useState(false)
-  const [onlyGaps, setOnlyGaps] = useState(false)
-  const [onlyRu, setOnlyRu] = useState(false)
-  const [onlyWw, setOnlyWw] = useState(false)
-  const [overlay, setOverlay] = useState(false)
-  const [selected, setSelected] = useState<string | null>(null)
-
   if (matrix.isLoading) return <FullPageSpinner />
   if (matrix.isError || !matrix.data) {
     const message =
@@ -83,62 +77,62 @@ export function MatrixPage() {
     )
   }
 
-  const data = matrix.data
-  const layers = data.layers
-  const isOn = (id: string) => enabled[id] ?? layers.find((l) => l.id === id)?.available ?? false
-  const exposure = layers.filter((l) => l.kind === 'exposure')
-  const coverage = layers.filter((l) => l.kind === 'coverage')
-  const coverageOn = coverage.some((l) => isOn(l.id))
-  const shownExposure = exposure.filter((l) => isOn(l.id))
+  return <LoadedMatrix data={matrix.data} />
+}
 
-  const cellCovered = (c: AttackMatrixCell) => coverageOn && c.covered
-  const cellExposed = (c: AttackMatrixCell) => shownExposure.some((l) => c.layers[l.id])
-  //: Без слоя покрытия разрыва не существует: «есть чем выполнить, нечем
-  //: заметить» — утверждение о правилах, а мы их сейчас не спрашивали.
-  const cellGap = (c: AttackMatrixCell) => coverageOn && cellExposed(c) && !c.covered
-  //: Статус берётся у первого включённого слоя покрытия, который эту
-  //: технику назвал: цвет ячейки обязан отвечать за то, что показано.
-  const cellStatus = (c: AttackMatrixCell) =>
-    coverage.filter((l) => isOn(l.id)).map((l) => c.layers[l.id]?.status).find(Boolean) ??
-    'confirmed'
-  //: Фильтры о правилах действуют только при включённом покрытии: иначе
-  //: выключение слоя втихую опустошало бы матрицу отмеченной галочкой.
-  const filterCovered = coverageOn && onlyCovered
-  const filterUncovered = coverageOn && onlyUncovered
-  const filterGaps = coverageOn && onlyGaps
+function LoadedMatrix({ data }: { data: AttackMatrix }) {
+  //: Слои: пусто — значит «как пришло», доступные включены.
+  const [enabled, setEnabled] = useState<Record<string, boolean>>({})
+  const [coverageFilter, setCoverageFilter] = useState<Coverage | null>(null)
+  const [report, setReport] = useState<{ view: MatrixView; at: Date } | null>(null)
+  const [onlyExposed, setOnlyExposed] = useState(false)
+  const [onlyGaps, setOnlyGaps] = useState(false)
+  const [onlyRu, setOnlyRu] = useState(false)
+  const [onlyWw, setOnlyWw] = useState(false)
+  const [overlay, setOverlay] = useState(false)
+  const [selected, setSelected] = useState<string | null>(null)
 
-  // Техника стоит в нескольких тактиках, и складывать колонки нельзя:
-  // получилось бы больше техник, чем их есть. Считаем по идентификатору.
-  const unique = [
-    ...new Map(data.tactics.flatMap((t) => t.techniques).map((c) => [c.technique_id, c])).values(),
-  ]
-  const totalCovered = unique.filter(cellCovered).length
-  const totalExposed = unique.filter(cellExposed).length
-  const totalGaps = unique.filter(cellGap).length
+  const view = useMemo(() => matrixView(data, {
+    enabled, coverage: coverageFilter, exposed: onlyExposed, gaps: onlyGaps, ru: onlyRu, world: onlyWw, overlay,
+  }), [data, enabled, coverageFilter, onlyExposed, onlyGaps, onlyRu, onlyWw, overlay])
+  const { coverageOn, exposure: shownExposure, visible } = view
+  const totals = reportTotals(view)
+  const totalExposed = visible.filter(row => row.exposed).length
   const score = (seen: (c: AttackMatrixCell) => boolean) => {
-    const all = unique.filter(seen)
-    return { seen: all.length, covered: all.filter(cellCovered).length }
+    const rows = visible.filter(row => seen(row.cell))
+    return { seen: rows.length, covered: rows.filter(row => row.status === 'confirmed').length,
+      uncovered: rows.filter(row => row.status === 'uncovered').length }
   }
   const ruScore = score((c) => c.ru !== null)
   const wwScore = score((c) => c.actor_groups > 0 || c.campaigns > 0)
 
+  if (report) return <CoverageReport view={report.view} at={report.at} onBack={() => setReport(null)} />
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-6">
-      <div>
-        <h1 className="text-base font-semibold text-text">Матрица ATT&CK</h1>
-        <p className="max-w-3xl text-xs text-text-secondary">
-          Одна матрица на все модули: покрытие правилами SIEM и экспозиция по данным VM и AD.
-          Матрица {data.attack_version}, все техники, а не только закрытые: смысл её в пробелах.
-        </p>
-      </div>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold text-text">Матрица ATT&CK</h1>
+          <p className="mt-1 text-xs text-text-secondary">Enterprise ATT&CK {data.attack_version} · покрытие и экспозиция по выбранным слоям</p>
+        </div>
+        <div className="flex flex-wrap gap-2 text-sm">
+          <button type="button" className={cn(TOGGLE, 'border-grid bg-surface hover:border-primary')} onClick={() =>
+            downloadLocal('stools-attack-navigator.json', JSON.stringify(navigatorLayer(view), null, 2), 'application/json')}>
+            <Download size={15} aria-hidden /> Navigator JSON
+          </button>
+          <button type="button" className={cn(TOGGLE, 'border-primary/60 bg-primary/10 text-primary hover:border-primary')} onClick={() => setReport({ view, at: new Date() })}>
+            <FileChartColumn size={15} aria-hidden /> Отчёт о покрытии
+          </button>
+        </div>
+      </header>
 
       {/* Слои включаются и выключаются здесь: вопрос «что закрыто» и
           вопрос «чем это можно выполнить» задают разные люди, и матрица
           должна отвечать на каждый по отдельности. */}
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
         <span className="font-semibold text-text">Слои:</span>
-        {layers.map((layer) => {
-          const on = isOn(layer.id)
+        {data.layers.map((layer) => {
+          const on = view.active.some(l => l.id === layer.id)
           return (
             <button
               key={layer.id}
@@ -169,41 +163,29 @@ export function MatrixPage() {
         <span>
           {coverageOn ? (
             <>
-              закрыто <span className="font-mono text-text">{totalCovered}</span> из{' '}
-              <span className="font-mono">{unique.length}</span> техник ·{' '}
+              закрыто <span className="font-mono text-text">{totals.confirmed}</span> из{' '}
+              <span className="font-mono">{visible.length}</span> техник ·{' '}
               с экспозицией <span className="font-mono text-text">{totalExposed}</span> ·{' '}
-              разрывов <span className="font-mono text-actor">{totalGaps}</span>
+              разрывов <span className="font-mono text-actor">{totals.gaps}</span>
             </>
           ) : (
             <>
               слой покрытия выключен · техник{' '}
-              <span className="font-mono text-text">{unique.length}</span> ·{' '}
+              <span className="font-mono text-text">{visible.length}</span> ·{' '}
               с экспозицией <span className="font-mono text-text">{totalExposed}</span>
             </>
           )}
         </span>
-        <label className={cn('flex items-center gap-1.5', !coverageOn && 'opacity-50')}>
-          <input
-            type="checkbox"
-            checked={onlyCovered}
-            onChange={(e) => setOnlyCovered(e.target.checked)}
-            disabled={!coverageOn}
-            title={coverageOn ? undefined : COVERAGE_OFF}
-            className="accent-primary"
-          />
-          <span>только закрытые</span>
-        </label>
-        {/* Обратный фильтр: вопрос экрана — не «что сделано», а «что нет». */}
-        <label className={cn('flex items-center gap-1.5', !coverageOn && 'opacity-50')}>
-          <input
-            type="checkbox"
-            checked={onlyUncovered}
-            onChange={(e) => setOnlyUncovered(e.target.checked)}
-            disabled={!coverageOn}
-            title={coverageOn ? undefined : COVERAGE_OFF}
-            className="accent-primary"
-          />
-          <span>только незакрытые</span>
+        <label className="flex items-center gap-2">
+          Покрытие
+          <select className="rounded border border-grid bg-surface px-2 py-1 text-text disabled:opacity-50"
+            value={coverageOn ? coverageFilter ?? '' : ''} disabled={!coverageOn} title={coverageOn ? undefined : COVERAGE_OFF}
+            onChange={event => setCoverageFilter((event.target.value || null) as Coverage | null)}>
+            <option value="">Все статусы</option>
+            <option value="confirmed">Только закрытые</option>
+            <option value="uncovered">Только незакрытые</option>
+            <option value="suggested">Требуют подтверждения</option>
+          </select>
         </label>
         <label className="flex items-center gap-1.5">
           <input
@@ -299,7 +281,7 @@ export function MatrixPage() {
                 подтверждено
               </Legend>
               <Legend className="border-attack-suggested/60 bg-attack-suggested/15">
-                предложено моделью
+                требует подтверждения
               </Legend>
               <Legend className="border-grid bg-surface">не закрыто</Legend>
               <Legend className="border-actor bg-surface">красная рамка — разрыв</Legend>
@@ -348,7 +330,7 @@ export function MatrixPage() {
                 {coverageOn && (
                   <>
                     , закрыто <span className="font-mono">{ruScore.covered}</span>, не закрыто{' '}
-                    <span className="font-mono text-actor">{ruScore.seen - ruScore.covered}</span>
+                    <span className="font-mono text-actor">{ruScore.uncovered}</span>
                   </>
                 )}
                 .
@@ -361,7 +343,7 @@ export function MatrixPage() {
             {coverageOn && (
               <>
                 , закрыто <span className="font-mono">{wwScore.covered}</span>, не закрыто{' '}
-                <span className="font-mono text-actor">{wwScore.seen - wwScore.covered}</span>
+                <span className="font-mono text-actor">{wwScore.uncovered}</span>
               </>
             )}
             .
@@ -387,27 +369,8 @@ export function MatrixPage() {
           страница: `flex-1` здесь схлопывал её в ноль. */}
       <div className="overflow-x-auto rounded border border-grid">
         <div className="flex w-max items-start gap-px bg-grid p-px">
-          {data.tactics.map((tactic) => {
-            const cells = tactic.techniques.filter((c) => {
-              const covered = cellCovered(c)
-              return (
-                (!filterCovered || covered) &&
-                (!filterUncovered || !covered) &&
-                (!onlyExposed || cellExposed(c)) &&
-                (!filterGaps || cellGap(c)) &&
-                (!onlyRu || c.ru !== null) &&
-                (!onlyWw || c.actor_groups > 0 || c.campaigns > 0)
-              )
-            })
-            const coveredHere = tactic.techniques.filter(cellCovered).length
-            const gapsHere = tactic.techniques.filter(cellGap).length
-            // Тактика без единого правила — не пробел, а пропущенный шаг
-            // атаки целиком. У разведки и подготовки ресурсов это норма:
-            // они происходят вне периметра, правил на них не бывает.
-            // Без включённого покрытия это утверждение непроверяемо: правил
-            // не видно не потому, что их нет, а потому, что их не спросили.
-            const blind =
-              coverageOn && overlay && tactic.observable && tactic.techniques.length > 0 && coveredHere === 0
+          {view.columns.map(({ tactic, visible: cells, confirmed: coveredHere, gaps: gapsHere, state }) => {
+            const blind = overlay && tactic.observable && state === 'Без покрытия'
             return (
               <div key={tactic.shortname} className="flex w-40 shrink-0 flex-col gap-px">
                 <div className={cn('sticky top-0 z-10 px-2 py-2', blind ? 'bg-actor/20' : 'bg-surface')}>
@@ -424,19 +387,18 @@ export function MatrixPage() {
                   )}
                   {blind && (
                     <div className="mt-0.5 text-[10px] font-semibold text-actor">
-                      ни одного правила
+                      без покрытия
                     </div>
                   )}
                 </div>
-                {cells.map((cell) => (
+                {cells.map(({ cell, status, gap }) => (
                   <Cell
                     key={cell.technique_id}
                     cell={cell}
                     layers={shownExposure}
-                    covered={cellCovered(cell)}
                     coverageOn={coverageOn}
-                    status={cellStatus(cell)}
-                    gap={cellGap(cell)}
+                    status={status}
+                    gap={gap}
                     overlay={overlay}
                     ruLoaded={data.ru_source !== null}
                     onSelect={() => setSelected(cell.technique_id)}
@@ -455,7 +417,7 @@ export function MatrixPage() {
 
       <TechniqueDrawer
         techniqueId={selected}
-        layers={layers}
+        layers={data.layers}
         onClose={() => setSelected(null)}
       />
     </div>
@@ -465,7 +427,6 @@ export function MatrixPage() {
 function Cell({
   cell,
   layers,
-  covered,
   coverageOn,
   status,
   gap,
@@ -476,10 +437,9 @@ function Cell({
   cell: AttackMatrixCell
   /** Только включённые слои экспозиции: счётчик показывает то, что спросили. */
   layers: LayerMeta[]
-  covered: boolean
   /** Спрашивали ли правила вообще: без этого «правил нет» сказать нельзя. */
   coverageOn: boolean
-  status: 'confirmed' | 'suggested'
+  status: Coverage
   gap: boolean
   overlay: boolean
   ruLoaded: boolean
@@ -488,7 +448,7 @@ function Cell({
   // Цвет покрытия главнее: если техника закрыта, вопрос «насколько часто
   // её применяют» вторичен — работа по ней уже сделана. Наложение
   // раскрашивает именно незакрытое, ради чего и включается.
-  const paint = overlay && !covered && cell.level > 0
+  const paint = overlay && (status === 'uncovered' || status === 'unknown') && cell.level > 0
   //: Слои, которым есть что сказать про эту технику. Пустая строка
   //: счётчиков не рисуется вовсе: она занимала бы место в каждой ячейке.
   const counted = layers.flatMap((layer) => {
@@ -502,7 +462,7 @@ function Cell({
       className={cn(
         'border-l-2 px-2 py-1 text-left text-[11px] leading-snug',
         'cell-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
-        paint ? 'text-text' : CELL_STYLE[covered ? status : 'unmapped'],
+        paint ? 'text-text' : CELL_STYLE[status === 'confirmed' || status === 'suggested' ? status : 'unmapped'],
         gap && 'ring-1 ring-inset ring-actor',
       )}
       style={
@@ -510,7 +470,7 @@ function Cell({
           ? { backgroundColor: fill(cell.level), borderLeftColor: 'var(--color-actor)' }
           : undefined
       }
-      title={describe(cell, layers, covered, coverageOn, gap, overlay, ruLoaded)}
+      title={describe(cell, layers, status, coverageOn, gap, overlay, ruLoaded)}
     >
       {cell.name_ru ?? cell.name}
       {cell.subtechnique_count > 0 && (
@@ -557,7 +517,7 @@ function Tick({ on, label, tone }: { on: boolean; label: string; tone: string })
 function describe(
   cell: AttackMatrixCell,
   layers: LayerMeta[],
-  covered: boolean,
+  status: Coverage,
   coverageOn: boolean,
   gap: boolean,
   overlay: boolean,
@@ -566,7 +526,7 @@ function describe(
   const lines = [`${cell.technique_id} — ${cell.name_ru ?? cell.name}`]
   // «Правил нет» — утверждение о базе правил, а не о текущем виде экрана:
   // с выключенным слоем покрытия его сказать не о чем.
-  lines.push(!coverageOn ? COVERAGE_OFF : covered ? 'закрыта правилом' : 'правил нет')
+  lines.push(!coverageOn ? COVERAGE_OFF : coverageLabels[status])
   for (const layer of layers) {
     const layerCell = cell.layers[layer.id]
     if (layerCell) lines.push(`${layer.title}: ${plural(layerCell.count, layer.unit)}`)

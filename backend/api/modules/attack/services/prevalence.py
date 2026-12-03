@@ -10,6 +10,7 @@ from functools import lru_cache
 from sqlalchemy.orm import Session
 
 from api.modules.attack.services.attack_bundle import current as current_bundle
+from kbaudit.attack.bundle import AttackBundle
 from kbaudit.attack.campaigns import Campaign
 from kbaudit.attack.campaigns import load as load_campaigns
 from kbaudit.attack.prevalence import Prevalence, load
@@ -27,9 +28,10 @@ def _cached(version: str | None, parents: tuple[tuple[str, str], ...]) -> Preval
     return load(parent_of=dict(parents))
 
 
-def prevalence_for(db: Session) -> Prevalence:
+def prevalence_for(db: Session, book: AttackBundle | None = None) -> Prevalence:
     """Пак, свёрнутый под действующую матрицу — вид для матрицы."""
-    book = current_bundle(db)
+    if book is None:
+        book = current_bundle(db)
     parents = tuple(
         sorted((t.technique_id, t.parent_id) for t in book.techniques if t.parent_id)
     )

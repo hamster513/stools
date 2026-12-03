@@ -1,6 +1,7 @@
 """Склейка матрицы из бандла, распространённости, РФ TTP и слоёв модулей."""
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -85,9 +86,10 @@ def build_matrix(db: Session) -> dict[str, Any]:
     подтехникой её родителю сами.
     """
     book = current_bundle(db)
-    stats = prevalence_for(db)
+    stats = prevalence_for(db, book)
     ru = ru_layer(db)
-    results = collect(db)
+    results = collect(db, summary=True)
+    children = Counter(t.parent_id for t in book.techniques if t.parent_id)
     by_tactic: dict[str, list[dict[str, Any]]] = {t.shortname: [] for t in book.tactics}
     for technique in book.parents_only():
         tid = technique.technique_id
@@ -98,7 +100,7 @@ def build_matrix(db: Session) -> dict[str, Any]:
             "technique_id": tid,
             "name": technique.name,
             "name_ru": technique.name_ru,
-            "subtechnique_count": len(book.children_of(tid)),
+            "subtechnique_count": children[tid],
             # Уровень 0..4 для наложения. Ноль означает «данных нет»,
             # а не «редко»: у техник разведки нулевая телеметрия — это
             # свойство сенсора, а не редкость приёма.
