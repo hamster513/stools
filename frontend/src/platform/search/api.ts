@@ -21,7 +21,7 @@ export interface Entity {
   facts: { label: string; value: string }[]
 }
 export interface Row extends LookupEvidence { target?: Entity | null }
-export interface Section { id: string; title: string; note: string; items: Row[]; has_more: boolean }
+export interface Section { id: string; title: string; note: string; items: Row[]; has_more: boolean; high_risk_count?: number | null }
 export type RadarKind = 'entry' | 'nat' | 'proxy' | 'endpoint' | 'sensor'
 export interface NetworkService { protocol: string; port: string }
 export interface ExposureGraph {

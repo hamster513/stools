@@ -118,11 +118,19 @@ def test_graph_ad_risk_follows_sid_latest_snapshot_and_open_workflow(db_session,
     assert dossier(analyst, user, "user")["entity"]["risk"]["state"] == "clear"
     latest.unchecked_json = '{"AdminPasswordAge":"missing"}'
     db.commit()
-    assert dossier(analyst, user, "user")["entity"]["risk"]["state"] == "unknown"
+    partial = dossier(analyst, user, "user")["entity"]["risk"]
+    assert partial["state"] == "unknown" and partial["reason"] == "По выполненным проверкам находок нет"
+    observation.seen_at = old.collected_at
+    db.commit()
+    assert dossier(analyst, user, "user")["entity"]["risk"]["reason"] == "Ожидается сверка с последним снимком AD"
     observation.gone_at = NOW
     latest.unchecked_json = "{}"
     db.commit()
-    assert dossier(analyst, user, "user")["entity"]["risk"]["state"] == "unknown"
+    assert dossier(analyst, user, "user")["entity"]["risk"]["reason"] == "Нет привязки к снимку AD"
+    local = AssetUser(name_key="pc01/local", sam="local", local=True)
+    db.add(local)
+    db.commit()
+    assert dossier(analyst, local, "user")["entity"]["risk"] is None
     assert dossier(client_as({"assets": "read"}), user, "user")["entity"]["risk"] is None
 
 
@@ -332,6 +340,7 @@ def test_vulnerability_summary_covers_all_hosts_before_limiting_rows(client_as, 
     result = section(response.json(), "vulnerabilities")
     assert "Пар хост–CVE: 102; уникальных CVE: 1; максимальный риск: 99." in result["note"]
     assert len(result["items"]) == 100 and result["has_more"]
+    assert result["high_risk_count"] == 1
     assert result["items"][0]["reason"] == "node-101.example.test"
 
 

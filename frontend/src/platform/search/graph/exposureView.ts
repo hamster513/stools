@@ -38,7 +38,9 @@ function routeName(node: GraphNode) {
 type Root = Pick<GraphNode, 'id' | 'title'>
 
 function groupFor(node: GraphNode, mode: ExposureMode, root?: Root) {
-  return (mode === 'ip' && roleAddress(node, root)) || { id: hostViewId(node), ip: undefined }
+  const hostId = hostViewId(node)
+  const unboundAddress = hostId === node.id && (node.kind === 'endpoint' || node.kind === 'entry')
+  return ((mode === 'ip' || unboundAddress) && roleAddress(node, root)) || { id: hostId, ip: undefined }
 }
 
 export function exposureView(graph: Graph, mode: ExposureMode = 'hosts'): Graph {

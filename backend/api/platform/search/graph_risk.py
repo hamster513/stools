@@ -59,7 +59,7 @@ def _user_risks(db: Session, ids: set[int]) -> dict[int, GraphRisk]:
         select(AssetUser.id, AssetUser.sid, obs.seen_at, obs.data["domain_id"].as_string().label("domain_id"))
         .outerjoin(obs, and_(obs.user_id == AssetUser.id, obs.source == "ad",
                              obs.source_key == AssetUser.sid, obs.gone_at.is_(None)))
-        .where(AssetUser.id.in_(ids), AssetUser.sid != "", AssetUser.local.is_(False), AssetUser.merged_into.is_(None))
+        .where(AssetUser.id.in_(ids), AssetUser.local.is_(False), AssetUser.merged_into.is_(None))
     ).all()
     if not accounts:
         return {}
@@ -69,17 +69,25 @@ def _user_risks(db: Session, ids: set[int]) -> dict[int, GraphRisk]:
         select(snap.domain_id, snap.id, snap.collected_at, snap.unchecked_json).distinct(snap.domain_id)
         .order_by(snap.domain_id, snap.collected_at.desc(), snap.id.desc())
     )}
-    if not latest:
-        return {}
     risks = {}
-    by_sid = {u.sid: u.id for u in accounts}
+    by_sid = {u.sid: u.id for u in accounts if u.sid}
     for user in accounts:
         current = latest.get(user.domain_id)
-        if current and user.seen_at == current.collected_at:
-            if current.unchecked_json.strip() == "{}":
-                risks[user.id] = GraphRisk(source="AD", state="clear", reason="Открытых находок AD нет")
-            else:
-                risks[user.id] = GraphRisk(source="AD", state="unknown", reason="Неполные данные AD")
+        if user.domain_id is None:
+            reason = "Нет привязки к снимку AD"
+        elif current is None:
+            reason = "Нет снимка домена AD"
+        elif user.seen_at != current.collected_at:
+            reason = "Ожидается сверка с последним снимком AD"
+        elif current.unchecked_json.strip() != "{}":
+            reason = "По выполненным проверкам находок нет"
+        else:
+            risks[user.id] = GraphRisk(source="AD", state="clear", reason="Открытых находок AD нет")
+            continue
+        risks[user.id] = GraphRisk(source="AD", state="unknown", reason=reason)
+
+    if not by_sid or not latest:
+        return risks
 
     finding, state = AdFinding, FindingState
     rank = case(SEVERITY_RANK, value=finding.severity, else_=100)
@@ -108,7 +116,7 @@ def enrich_graph_risks(db: Session, dossier: Dossier, access: Access) -> None:
         if not allows(access, source.lower(), "read"):
             continue
         subjects = {}
-        unknown = GraphRisk(source=source, state="unknown", reason=f"Нет данных {source}")
+        unknown = GraphRisk(source="VM", state="unknown", reason="Нет данных VM") if kind == "host" else None
         for entity in entities:
             if entity.kind != kind:
                 continue

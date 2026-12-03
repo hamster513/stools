@@ -43,6 +43,7 @@ class Section(BaseModel):
     note: str = ""
     items: list[Row] = Field(default_factory=list)
     has_more: bool = False
+    high_risk_count: int | None = None
 
 
 class RadarNode(Row):

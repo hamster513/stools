@@ -62,7 +62,7 @@ test('ports are deduplicated per directed host pair and retain each contributing
   assert.deepEqual(view.nodes.find(n => n.id === host.id)?.internalSteps?.[0].services, [tcp('8080')])
 })
 
-test('IP view folds one address across ports, deduplicates by direction and keeps each source route', () => {
+test('host and IP views fold one address across ports and keep directed routes and search hits', () => {
   const address = '192.0.2.14'
   const dest = (id: string, title = address) => ({ ...role(id, 'endpoint', null), title })
   const svc = (port: string, protocol = 'TCP') => ({ protocol, port })
@@ -75,31 +75,55 @@ test('IP view folds one address across ports, deduplicates by direction and keep
   const data: Dossier = { ...dossier, external_access: { nodes: [roles[0], roles[1], dest('d1'), dest('d2'), dest('d3', address + '/32')], anchors: ['siteA'], edges } }
   const docs = { [host.id]: data }
   const original = buildGraph(host.id, docs, initial)
-  const view = exposureView(original, 'ip')
-  const ip = view.nodes.find(n => n.title === address)!
-  assert.deepEqual(ip.roles?.map(r => r.id).sort(), ['d1', 'd2', 'd3'])
-  assert.equal(view.nodes.length, 2)
-  assert.equal(view.edges.length, 2)
-  const forward = view.edges.find(e => e.to === ip.id)!
-  assert.equal(forward.steps?.length, 3)
-  assert.equal(serviceSummary(forward.services!), '80, 443, 8443 TCP · 53 UDP')
-  assert.equal(serviceSummary(view.edges.find(e => e.from === ip.id)!.services!), '123 UDP')
-  assert.deepEqual(new Set(forward.evidence.map(e => e.id)), new Set(['d1', 'd2', 'd3']))
-  const hidden = hideNode(initial, ip, host.id)
-  const hits = exposureHits(searchGraph(host.id, docs, address), 'ip', host)
-  assert.equal(hits.length, 1)
-  const restored = exposureView(buildGraph(host.id, docs, revealHit(hidden, hits[0])), 'ip')
-  assert.equal(restored.nodes.find(n => n.id === ip.id)?.roles?.length, 3)
+  for (const mode of ['hosts', 'ip'] as const) {
+    const view = exposureView(original, mode)
+    const ip = view.nodes.find(n => n.title === address)!
+    assert.deepEqual(ip.roles?.map(r => r.id).sort(), ['d1', 'd2', 'd3'])
+    assert.equal(view.nodes.length, 2)
+    assert.equal(view.edges.length, 2)
+    const forward = view.edges.find(e => e.to === ip.id)!
+    assert.deepEqual(forward.steps?.map(s => s.label), ['/app', '/api', '/dns'])
+    assert.equal(serviceSummary(forward.services!.slice(0, 3)), '80, 443, 8443 TCP')
+    assert.equal(serviceSummary(forward.services!), '80, 443, 8443 TCP · 53 UDP')
+    assert.equal(serviceSummary(view.edges.find(e => e.from === ip.id)!.services!), '123 UDP')
+    assert.deepEqual(new Set(forward.evidence.map(e => e.id)), new Set(['d1', 'd2', 'd3']))
+    const hidden = hideNode(initial, ip, host.id)
+    const hits = exposureHits(searchGraph(host.id, docs, address), mode, host)
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0].node.id, ip.id)
+    const restored = exposureView(buildGraph(host.id, docs, revealHit(hidden, hits[0])), mode)
+    assert.equal(restored.nodes.find(n => n.id === ip.id)?.roles?.length, 3)
+  }
   assert.equal(exposureView(original, 'routes'), original)
-  assert.equal(exposureView(original).nodes.filter(n => n.kind === 'endpoint').length, 3)
+  assert.equal(original.nodes.filter(n => n.kind === 'endpoint').length, 3)
 })
 
-test('IP view retains separate owners of a shared address and the original lookup root', () => {
+test('host view keeps the observation and NAT rule when grouping external addresses across ports', () => {
+  const title = '203.0.113.10'
+  const nodes = [role('fw', 'nat', null), { ...role('scan', 'sensor', null), title },
+    ...['https', 'http'].map(id => ({ ...role(id, 'entry', null), title }))]
+  const edges = ['https', 'http'].flatMap((id, i) => [
+    { source: 'scan', target: id, label: 'Наблюдался IP' },
+    { source: id, target: 'fw', label: id, services: [{ protocol: 'TCP', port: i ? '80' : '443' }] },
+  ])
+  const d = { ...dossier, external_access: { nodes, anchors: [], edges } }
+  const view = exposureView(buildGraph(host.id, { [host.id]: d }, initial))
+  const entry = view.nodes.find(n => n.kind === 'entry')!
+  assert.deepEqual(entry.roles?.map(n => n.id), ['https', 'http'])
+  assert(view.edges.some(e => e.from === 'scan' && e.to === entry.id))
+  assert.equal(serviceSummary(view.edges.find(e => e.from === entry.id && e.to === 'fw')!.services!), '80, 443 TCP')
+})
+
+test('host and IP views retain separate owners of a shared address and the original lookup root', () => {
   const title = '198.51.100.20'
   const root = { ...host, id: 'radar:query:example', title }
   const address = (id: string, target: Entity) => ({ ...role(id, 'endpoint', target), title })
   const d: Dossier = { ...dossier, entity: root, external_access: { nodes: [address('a', host), address('b', other)], anchors: ['a', 'b'], edges: [] } }
-  const view = exposureView(buildGraph(root.id, { [root.id]: d }, initialState(root.id)), 'ip')
+  const rawShared = buildGraph(root.id, { [root.id]: d }, initialState(root.id))
+  const hosts = exposureView(rawShared)
+  assert.deepEqual(hosts.nodes.find(n => n.id === host.id)?.roles?.map(n => n.id), ['a'])
+  assert.deepEqual(hosts.nodes.find(n => n.id === other.id)?.roles?.map(n => n.id), ['b'])
+  const view = exposureView(rawShared, 'ip')
   assert.deepEqual(new Set(view.nodes.map(n => n.id)), new Set([root.id, host.id, other.id]))
   assert.equal(view.nodes.find(n => n.id === root.id)?.roles?.length, 2)
   const namedRoot = { ...d, entity: host }

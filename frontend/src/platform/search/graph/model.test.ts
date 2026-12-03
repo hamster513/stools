@@ -59,12 +59,30 @@ test('canonical identities stay separate even for equal display names', () => {
   assert.equal(buildGraph(user.id,{[user.id]:a},state).nodes.filter(n=>n.kind==='group').length,2)
 })
 test('relationship evidence retains direction and indirect user CVE context', () => {
-  const a = dossier(user,[section('hosts',[row(host,'Владелец','KSC')]),section('vulnerabilities',[{...row(host,'PC1','VM'),target:null,title:'CVE-2026-1'}])])
+  const a = dossier(user,[section('hosts',[row(host,'Владелец','KSC')]),{...section('vulnerabilities',[{...row(host,'PC1','VM'),target:null,title:'CVE-2026-1'}]),high_risk_count:1}])
   const b = dossier(host,[section('users',[row(user,'Владелец','KSC')])])
   assert.equal(connections(a)[0].edge.id,connections(b)[0].edge.id)
   assert.equal(connections(a)[0].edge.label,'Связь с хостом')
   assert.equal(connections(a)[1].edge.label,'CVE связанного хоста')
 })
+test('only high and critical findings expand and appear in graph searches and counts', () => {
+  const findings = ['critical', 'high', 'medium'].map(id => ({ ...row(host), id, title: 'CVE-' + id, target: null }))
+  const vm = { ...section('vulnerabilities', findings, true), high_risk_count: 2 }
+  const data = dossier(host, [vm]), docs = { [host.id]: data }
+  const state = initialState(host.id)
+  state.expanded[categoryId(host.id, vm.id)] = true
+  const graph = () => buildGraph(host.id, docs, state)
+  assert.deepEqual(graph().nodes.filter(n => n.kind === 'cve').map(n => n.title), ['CVE-critical', 'CVE-high'])
+  assert.equal(graph().nodes.find(n => n.category)?.category?.count, 2)
+  assert.deepEqual(graph().sourceTruncated, [])
+  assert.equal(searchGraph(host.id, docs, 'CVE-medium').length, 0)
+  assert.equal(vm.items.length, 3)
+  vm.high_risk_count = 7
+  assert.equal(graph().nodes.find(n => n.category)?.category?.hasMore, true)
+  vm.high_risk_count = 0
+  assert.equal(graph().nodes.length, 1)
+})
+
 test('KSC membership matches reverse direction; user group remains indirect', () => {
   const management = {...group,id:'kscgroup:1:12'}
   const a=dossier(host,[section('antivirus',[row(management,'Хост PC1','KSC')])])

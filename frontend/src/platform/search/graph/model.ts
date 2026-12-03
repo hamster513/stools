@@ -22,9 +22,19 @@ export const categoryId = (ownerId: string, sectionId: string) => JSON.stringify
 export const initialState = (rootId: string): GraphState => ({ expanded: { [rootId]: true }, revealed: {}, hidden: [] })
 const entityNode = (entity: Entity): GraphNode => ({ ...entity, entity })
 
-export function connections(dossier: Dossier) {
+function graphSections(dossier: Dossier) {
+  return dossier.sections.map(section => {
+    if (section.id !== 'vulnerabilities') return section
+    // VM returns host–CVE pairs by descending risk and counts both top levels before pagination.
+    const count = section.high_risk_count ?? 0
+    return { ...section, title: 'Критические и высокие уязвимости',
+      items: section.items.slice(0, count), has_more: count > section.items.length }
+  })
+}
+
+export function connections(dossier: Dossier, sections = graphSections(dossier)) {
   const root = dossier.entity
-  const queues = dossier.sections.filter(s => s.id !== 'observations' && s.id !== 'external_access').map(section => section.items.map(row => {
+  const queues = sections.filter(s => s.id !== 'observations' && s.id !== 'external_access').map(section => section.items.map(row => {
     const node: GraphNode = row.target ? entityNode(row.target) : {
       id: JSON.stringify(['evidence', root.id, section.id, row.id]), title: row.title, row,
       kind: section.id === 'vulnerabilities' ? 'cve' : ['ad_policies', 'antivirus'].includes(section.id) ? 'policy' : 'evidence',
@@ -51,9 +61,9 @@ export function connections(dossier: Dossier) {
   return Array.from({ length: Math.max(0, ...queues.map(q => q.length)) }, (_, i) => queues.flatMap(q => q[i] ? [q[i]] : [])).flat()
 }
 
-export function categories(dossier: Dossier) {
-  const all = connections(dossier)
-  return dossier.sections.filter(s => s.id !== 'observations' && s.id !== 'external_access' && s.items.length).map(section => {
+export function categories(dossier: Dossier, sections = graphSections(dossier)) {
+  const all = connections(dossier, sections)
+  return sections.filter(s => s.id !== 'observations' && s.id !== 'external_access' && s.items.length).map(section => {
     const unique = new Map<string, typeof all[number]>()
     for (const item of all.filter(c => c.sectionId === section.id)) {
       const previous = unique.get(item.node.id)
@@ -125,9 +135,10 @@ export function buildGraph(rootId: string, dossiers: Record<string, Dossier>, st
     visited.add(id)
     const dossier = dossiers[id]
     if (!dossier) continue
-    if (dossier.sections.some(s => s.id !== 'observations' && s.has_more)) graph.sourceTruncated.push(id)
+    const sections = graphSections(dossier)
+    if (sections.some(s => s.id !== 'observations' && s.has_more)) graph.sourceTruncated.push(id)
     if (!state.expanded[id]) continue
-    for (const { node: category, items } of categories(dossier)) {
+    for (const { node: category, items } of categories(dossier, sections)) {
       if (nodes.size >= nodeBudget || edges.size >= edgeBudget) { graph.limited = true; continue }
       nodes.set(category.id, category)
       edges.set(category.id, { id: category.id, from: id, to: category.id, kind: 'category', label: '', evidence: items.flatMap(item => item.edge.evidence.map(e => ({ ...e, nodeId: item.node.id, objectKind: item.node.kind as ObjectKind }))) })

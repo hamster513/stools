@@ -15,6 +15,7 @@ from api.modules.vm.risk_models import RiskHost as VmHost
 from api.modules.vm.risk_models import RiskHostCve as VmHostCve
 from api.modules.vm.risk_models import asset_risk_host_ids
 from api.modules.vm.sbom_models import HostSbomScan
+from api.modules.vm.services.settings import load_settings
 from api.platform.services.access import allows
 
 from . import exposure, ksc_groups, policies, relations
@@ -130,12 +131,15 @@ def vulnerabilities(db, obj, access):
         section.note += " Нет подтверждённой связи с инвентарём VM."
         return section
     condition = VmHost.id.in_(risk_hosts)
-    total, unique, risk = db.execute(
-        select(func.count(), func.count(func.distinct(VmHostCve.cve_id)), func.max(VmHostCve.risk))
+    high_threshold = load_settings(db).weights.levels.high
+    total, unique, risk, high_count = db.execute(
+        select(func.count(), func.count(func.distinct(VmHostCve.cve_id)), func.max(VmHostCve.risk),
+               func.count().filter(VmHostCve.risk >= high_threshold))
         .select_from(VmHost)
         .join(VmHostCve)
         .where(condition)
     ).one()
+    section.high_risk_count = high_count
     section.note = (
         f"Пар хост–CVE: {total}; уникальных CVE: {unique}; максимальный риск: {risk if risk is not None else 'нет данных'}. "
         + section.note

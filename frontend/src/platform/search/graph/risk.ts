@@ -8,6 +8,6 @@ export function riskDescription(risk: GraphRisk) {
 
 export function riskCaption(risk: GraphRisk) {
   if (risk.state === 'clear') return `✓ ${risk.reason}`
-  if (risk.state === 'unknown') return `? ${risk.reason}`
+  if (risk.state === 'unknown' && risk.source === 'VM') return `? ${risk.reason}`
   return risk.reason
 }

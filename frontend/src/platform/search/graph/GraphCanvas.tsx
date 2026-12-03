@@ -168,7 +168,8 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
         const risk = riskOf(node)
         const caption = !node.roles && routeCaption(node)
         const roleCount = node.roles?.length ? `Объектов Радара: ${node.roles.length}` : ''
-        const secondary = caption || (risk ? riskCaption(risk) : roleCount || (node.id === graph.rootId ? 'Объект поиска' : LABELS[node.kind]))
+        const localUser = node.entity?.kind === 'user' && node.entity.facts.some(f => f.label === 'Тип' && f.value === 'Локальная')
+        const secondary = caption || (risk ? riskCaption(risk) : localUser ? 'Локальная учётная запись' : roleCount || (node.id === graph.rootId ? 'Объект поиска' : LABELS[node.kind]))
         const tertiary = caption && risk ? riskCaption(risk) : risk && roleCount ? roleCount : ''
         const riskColor = risk?.state === 'open' && risk.level && risk.level !== 'info' ? `var(--color-risk-${risk.level})` : undefined
         return <g key={node.id} data-node-id={node.id} data-node-kind={node.kind} data-risk-state={risk?.state} data-risk-level={risk?.level ?? undefined} role="button" tabIndex={0} aria-label={`${LABELS[node.kind]}: ${node.title}${node.category ? ` (${node.category.count}${node.category.hasMore ? '+' : ''})` : ''}${caption || roleCount ? ` · ${caption || roleCount}` : ''}${risk ? ` · ${riskDescription(risk)}` : ''}`} aria-pressed={active} aria-haspopup="menu"
