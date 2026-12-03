@@ -31,7 +31,7 @@ FROM ${PYTHON_IMAGE} AS build
 
 # Native extension build tools do not enter the runtime image.
 RUN apk upgrade --no-cache \
-    && apk add --no-cache build-base libffi-dev openssl-dev linux-headers 'expat-dev>=2.10.0'
+    && apk add --no-cache build-base unixodbc-dev libffi-dev openssl-dev linux-headers 'expat-dev>=2.10.0'
 # Replace bundled Expat in both Python XML extensions, using matching verified sources.
 RUN wget -q -O /tmp/python.tar.xz "https://www.python.org/ftp/python/${PYTHON_VERSION}/Python-${PYTHON_VERSION}.tar.xz" \
     && echo "${PYTHON_SHA256}  /tmp/python.tar.xz" | sha256sum -c - \
@@ -52,6 +52,8 @@ RUN python -m venv /opt/venv \
     && /opt/venv/bin/python -m pip uninstall -y pip
 
 FROM ${PYTHON_IMAGE} AS runtime
+COPY docker/install-mssql-odbc.sh /tmp/install-mssql-odbc.sh
+RUN sh /tmp/install-mssql-odbc.sh && rm /tmp/install-mssql-odbc.sh
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY --from=trivy-lookup /bbolt /usr/local/bin/bbolt
 COPY --from=trivy-db /opt/trivy-cache/db/ /opt/trivy-cache/db/

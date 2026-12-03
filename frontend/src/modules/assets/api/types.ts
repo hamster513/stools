@@ -8,17 +8,19 @@ export type { Job, JobStatus, ScheduleIn } from '@/platform/collector/types'
 export const JOB_KIND_LABELS: Record<string, string> = {
   dns: 'Обновление DNS',
   rt: 'Проход RackTables',
+  inventoryfeed: 'Импорт InventoryFeed',
   sync: 'Синхронизация с модулями',
 }
 
-export type AssetSource = 'vm' | 'ksc' | 'ad' | 'dns' | 'rt'
-export const SOURCES: AssetSource[] = ['vm', 'ksc', 'ad', 'dns', 'rt']
+export type AssetSource = 'vm' | 'ksc' | 'ad' | 'dns' | 'rt' | 'inventoryfeed'
+export const SOURCES: AssetSource[] = ['vm', 'ksc', 'ad', 'dns', 'rt', 'inventoryfeed']
 export const SOURCE_LABELS: Record<AssetSource | 'siem', string> = {
   vm: 'VM',
   ksc: 'KSC',
   ad: 'AD',
   dns: 'DNS',
   rt: 'RT',
+  inventoryfeed: 'InventoryFeed',
   siem: 'SIEM',
 }
 

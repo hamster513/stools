@@ -25,7 +25,8 @@ class Target:
 
 def _sources(db: Session, module: str) -> list[Target]:
     if module == "radar":
-        return [Target("nettrace_sync", 0, "Синхронизация NetTrace"),
+        return [Target("external_domains", 0, "External domains · DNS по конфигурациям nginx"),
+                Target("nettrace_sync", 0, "Синхронизация NetTrace"),
                 Target("scanfactory_sync", 0, "Активные хосты ScanFactory")]
     if module == "platform":
         return [Target("storage", 0, "Замер объёма хранилища"), Target("storage_cleanup", 0, "Очистка хранилища"),
@@ -38,10 +39,10 @@ def _sources(db: Session, module: str) -> list[Target]:
         rows = db.execute(select(model.id, model.title, model.host).order_by(model.id))
         return [Target("collect", id_, title or host) for id_, title, host in rows]
     if module == "assets":
-        from api.modules.assets.models import AssetDns, AssetRacktables
+        from api.modules.assets.models import AssetDns, AssetRacktables, AssetInventoryFeed
 
         result = [Target("sync", 0, "Синхронизация активов из VM, KSC и AD")]
-        for kind, label, model in (("dns", "DNS", AssetDns), ("rt", "RackTables", AssetRacktables)):
+        for kind, label, model in (("dns", "DNS", AssetDns), ("rt", "RackTables", AssetRacktables), ("inventoryfeed", "InventoryFeed", AssetInventoryFeed)):
             for id_, title in db.execute(select(model.id, model.title).order_by(model.id)):
                 result.append(Target(kind, id_, f"{label} · {title or f'#{id_}'}"))
         return result
@@ -86,11 +87,11 @@ def _target(db: Session, module: str, kind: str, target_id: int, access: Access)
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                {"key": f"sync_schedule:{module}:{kind}:{target_id}"})
     from api.modules.ad.models import AdConnection
-    from api.modules.assets.models import AssetDns, AssetRacktables
+    from api.modules.assets.models import AssetDns, AssetRacktables, AssetInventoryFeed
     from api.modules.ksc.models import KscConnection
 
     owners = {("ad", "collect"): AdConnection, ("ksc", "collect"): KscConnection,
-              ("assets", "dns"): AssetDns, ("assets", "rt"): AssetRacktables}
+              ("assets", "dns"): AssetDns, ("assets", "rt"): AssetRacktables, ("assets", "inventoryfeed"): AssetInventoryFeed}
     model = owners.get((module, kind))
     if model is not None:
         owner = db.get(model, target_id, with_for_update=True)

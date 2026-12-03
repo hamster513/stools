@@ -254,8 +254,8 @@ def canonical(observations: list[Observed], pinned: dict[str, bool], current: di
     """name, fqdn, domain, ip, os, first_seen, last_seen по спеке §2; закреплённые поля из current.
     Если живых наблюдений нет совсем, карточка держит последнее известное, а не пустеет."""
     live = [o for o in observations if o.gone_at is None] or list(observations)
-    fresh_first = sorted(live, key=_freshness, reverse=True)
-    identity_first = sorted(live, key=lambda o: (o.source == "ad", *_freshness(o)), reverse=True)
+    fresh_first = sorted(live, key=lambda o: (o.source != "inventoryfeed", *_freshness(o)), reverse=True)
+    identity_first = sorted(live, key=lambda o: (o.source == "ad", o.source != "inventoryfeed", *_freshness(o)), reverse=True)
     card: dict[str, Any] = {}
     for name in FIELDS:
         if pinned.get(name):

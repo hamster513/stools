@@ -332,6 +332,22 @@ class AssetGroupGpo(Base):
     seen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
 
 
+class AssetExternalDomain(Base):
+    __tablename__ = 'asset_external_domain'
+    name: Mapped[str] = mapped_column(String(253), primary_key=True)
+    dns: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    sources: Mapped[list[dict[str, Any]]] = mapped_column(JSONType)
+    checked_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    verified_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    partial: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class AssetExternalDomainIp(Base):
+    __tablename__ = 'asset_external_domain_ip'
+    domain: Mapped[str] = mapped_column(ForeignKey('asset_external_domain.name', ondelete='CASCADE'), primary_key=True)
+    address: Mapped[str] = mapped_column(String(45), primary_key=True, index=True)
+
+
 class AssetDns(Base):
     __tablename__ = "asset_dns"
 
@@ -376,6 +392,25 @@ class AssetRacktables(Base):
     )
     last_run_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class AssetInventoryFeed(Base):
+    """SQL InventoryFeed, Windows integrated authentication through Kerberos."""
+
+    __tablename__ = "asset_inventoryfeed"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), default="")
+    host: Mapped[str] = mapped_column(String(253))
+    port: Mapped[int] = mapped_column(Integer, default=10400)
+    database: Mapped[str] = mapped_column(String(128), default="InventoryFeed")
+    realm: Mapped[str] = mapped_column(String(253))
+    username: Mapped[str] = mapped_column(String(255))
+    password: Mapped[str] = mapped_column(Text, default="")
+    kdc: Mapped[str] = mapped_column(String(253), default="")
+    verify_tls: Mapped[bool] = mapped_column(Boolean, default=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_run_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    schedule_id: Mapped[int | None] = mapped_column(ForeignKey("platform_schedule.id", ondelete="SET NULL"), nullable=True)
 
 
 class AssetJob(JobColumns, Base):

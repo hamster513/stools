@@ -6,7 +6,7 @@ import datetime as dt
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.modules.assets.models import AssetDns, AssetRacktables
+from api.modules.assets.models import AssetDns, AssetRacktables, AssetInventoryFeed
 from api.modules.assets.services.sync import sync_status
 from api.platform.data_status import DataItem, register_data_status, stale_after
 
@@ -39,6 +39,8 @@ def provide(db: Session) -> list[DataItem]:
         items.append(_source_row("dns", dns.id, dns.title or f"DNS #{dns.id}", source, dns.last_run_at))
     for rt in db.execute(select(AssetRacktables).order_by(AssetRacktables.id)).scalars():
         items.append(_source_row("racktables", rt.id, rt.title or f"RackTables #{rt.id}", rt.url, rt.last_run_at))
+    for feed in db.scalars(select(AssetInventoryFeed).order_by(AssetInventoryFeed.id)):
+        items.append(_source_row("inventoryfeed", feed.id, feed.title or f"InventoryFeed #{feed.id}", feed.host, feed.last_run_at))
     return items
 
 

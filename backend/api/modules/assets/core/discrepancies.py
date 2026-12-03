@@ -23,9 +23,9 @@ VIRTUAL_CLUSTER_KINDS = ("cluster", "role")
 COMPARED = ("name", "fqdn", "ip")
 FIELD_TITLES = {"name": "имя", "fqdn": "FQDN", "ip": "IP"}
 #: «в VM IP …», «данные VM устарели»
-WHERE = {"vm": "в VM", "ksc": "в KSC", "ad": "в AD", "dns": "в DNS", "rt": "в RackTables"}
-WHOSE = {"vm": "VM", "ksc": "KSC", "ad": "AD", "dns": "DNS", "rt": "RackTables"}
-TITLES = {"vm": "VM", "ksc": "KSC", "ad": "AD", "dns": "DNS", "rt": "RackTables"}
+WHERE = {"vm": "в VM", "ksc": "в KSC", "ad": "в AD", "dns": "в DNS", "rt": "в RackTables", "inventoryfeed": "в InventoryFeed"}
+WHOSE = {"vm": "VM", "ksc": "KSC", "ad": "AD", "dns": "DNS", "rt": "RackTables", "inventoryfeed": "InventoryFeed"}
+TITLES = {"vm": "VM", "ksc": "KSC", "ad": "AD", "dns": "DNS", "rt": "RackTables", "inventoryfeed": "InventoryFeed"}
 
 _EPOCH = dt.datetime.min.replace(tzinfo=dt.UTC)
 

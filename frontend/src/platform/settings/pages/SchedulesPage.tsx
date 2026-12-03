@@ -21,6 +21,7 @@ const CONNECTIONS = [
   { module: 'ksc', kind: 'collect', title: 'Антивирус (KSC)', anchor: 'connections' },
   { module: 'assets', kind: 'dns', title: 'DNS', anchor: 'dns' },
   { module: 'assets', kind: 'rt', title: 'RackTables', anchor: 'racktables' },
+  { module: 'assets', kind: 'inventoryfeed', title: 'InventoryFeed', anchor: 'inventoryfeed' },
 ] as const
 interface Task { module: keyof typeof MODULES; kind: string; target_id: number; title: string; schedule: ScheduleView | null }
 interface Catalog { items: Task[]; tz: string }

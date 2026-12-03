@@ -1,6 +1,7 @@
 import { Redirect, useRouter } from '@/lib/router'
 import { AppShell } from '@/components/layout/AppShell'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { ExternalDomainsPage } from './pages/ExternalDomainsPage'
 import { AssetsSidebar } from './AssetsSidebar'
 import { AssetsPage } from './pages/AssetsPage'
 import { GroupsPage } from './pages/GroupsPage'
@@ -18,6 +19,7 @@ export function AssetsModule() {
   let page: React.ReactNode
   if (path === '/assets') page = <OverviewPage />
   else if (path === '/assets/list') page = <AssetsPage />
+  else if (path === '/assets/external-domains') page = <ExternalDomainsPage />
   else if (path === '/assets/software') page = <SoftwarePage />
   else if (path === '/assets/users') page = <UsersPage />
   else if (path === '/assets/groups') page = <GroupsPage />

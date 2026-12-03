@@ -13,7 +13,7 @@ export const streamListen = (site: StreamServer) => site.listen.map(value => {
 export interface NginxDocument { server_addr_hints?: { ip: string; file: string; line: number }[]; streams?: StreamServer[]; wallarm?: { modules: Directive[]; includes_complete: boolean }; http_contexts?: { file: string; line: number; settings: Directive[] }[]; hostname: string; servers: VirtualServer[]; sources: { path: string; directives: Directive[] }[]; warnings: string[]; exposure: string }
 export interface Snapshot { id: number; server_id: number; hostname: string; filename: string; sha256: string; imported_at: string; virtual_servers: number; routes: number; domains: string[]; listen: string[]; warnings: number; exposure: string; unchanged?: boolean }
 export interface Detail extends Snapshot { document: NginxDocument; asset: { id: number; name: string } | null; asset_ambiguous: boolean }
-export interface Preview { filename: string; sha256: string; error: string | null; document?: NginxDocument }
+export interface Preview { filename: string; sha256: string; error: string | null; document?: NginxDocument; summary?: { hostname: string; vhosts: number; routes: number; streams: number; warnings: number } }
 export const BASE = '/api/radar/nginx'
 export function useServers(q: string, offset: number) {
   return useQuery({ queryKey: ['radar', 'servers', q, offset], queryFn: () => api.get<{ total: number; items: Snapshot[] }>(`${BASE}/servers?q=${encodeURIComponent(q)}&offset=${offset}&limit=50`) })

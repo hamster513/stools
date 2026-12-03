@@ -58,6 +58,7 @@ services:
       STOOLS_IRP_ENRICHMENT_SCOPES: ${STOOLS_IRP_ENRICHMENT_SCOPES:-}
       # Часовой пояс окон расписаний (планировщик платформы); next_run_at хранится в UTC.
       STOOLS_TZ: ${STOOLS_TZ:-UTC}
+      STOOLS_INVENTORYFEED_HOST_PREFIXES: ${STOOLS_INVENTORYFEED_HOST_PREFIXES:-}
       # Браузер видит https (его снимает nginx), поэтому cookie только Secure.
       STOOLS_SESSION_COOKIE_SECURE: "true"
       # Каким УЦ доверять при исходящих HTTPS/LDAPS (провайдер OIDC, KSC,

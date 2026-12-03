@@ -1,8 +1,6 @@
 """Read-only inventory and explicit preview/commit import. No network calls."""
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Sequence
 from typing import Annotated, Any
 
@@ -12,50 +10,19 @@ from sqlalchemy.orm import Session
 
 from api.crypto import encrypt
 from api.db.base import get_db
+from api.db.models import AppUser
+from api.deps import get_current_user
 from api.modules.assets.models import Asset
 from api.modules.radar.models import RadarServer, RadarSnapshot
-from api.modules.radar.parser import MAX_BYTES, PARSER_VERSION, ParseError, parse_dump
+from api.modules.radar.config_upload import is_archive, preview_item, read_configs
+from api.modules.radar.parser import PARSER_VERSION
 from api.modules.radar.snapshot_document import snapshot_document, verified_original
 from api.platform.services.access import Access, allows
+from api.platform.sync_queue import service as queue
 from api.rbac import current_access
 from api.settings import get_settings
 
 router = APIRouter(prefix='/api/radar', tags=['radar'])
-MAX_FILES = 32
-MAX_BATCH = 16 * 1024 * 1024
-
-
-def _read(files: list[UploadFile]) -> list[dict[str, Any]]:
-    if not 1 <= len(files) <= MAX_FILES:
-        raise HTTPException(422, 'Выберите от 1 до 32 файлов .conf')
-    result = []
-    total = 0
-    output_bytes = 0
-    seen: set[str] = set()
-    for f in files:
-        raw = f.file.read(MAX_BYTES + 1)
-        total += len(raw)
-        if total > MAX_BATCH:
-            raise HTTPException(413, 'Пачка больше 16 МиБ')
-        item: dict[str, Any] = {'filename': f.filename or '', 'sha256': hashlib.sha256(raw).hexdigest()}
-        try:
-            if len(raw) > MAX_BYTES:
-                raise ParseError('Файл больше 2 МиБ')
-            source = raw.decode('utf-8-sig')
-            doc = parse_dump(f.filename or '', source)
-            output_bytes += len(json.dumps(doc, ensure_ascii=False).encode('utf-8'))
-            if output_bytes > MAX_BATCH:
-                raise HTTPException(413, 'Слишком большой результат пачки. Загружайте меньше файлов за раз')
-            if doc['hostname'] in seen:
-                raise ParseError('Сервер повторяется в пачке')
-            seen.add(doc['hostname'])
-            if not doc['servers'] and not doc['streams']:
-                raise ParseError('Нет server-блоков в http или stream. Нужна полная выгрузка nginx -T')
-            item.update(document=doc, source=source, error=None)
-        except (ParseError, UnicodeError) as exc:
-            item['error'] = str(exc) if isinstance(exc, ParseError) else 'Нужен текст UTF-8'
-        result.append(item)
-    return result
 
 
 def _summary(snapshot: RadarSnapshot, doc: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -72,25 +39,22 @@ def _summary(snapshot: RadarSnapshot, doc: dict[str, Any] | None = None) -> dict
 
 @router.post('/nginx/preview')
 def preview(files: Annotated[list[UploadFile], File()]) -> dict[str, Any]:
-    return {'items': [{k: v for k, v in item.items() if k != 'source'} for item in _read(files)]}
+    return {'items': [preview_item(item, is_archive(files)) for item in read_configs(files)]}
 
 
 @router.post('/nginx/import')
-def import_configs(request: Request, files: Annotated[list[UploadFile], File()], db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
-    items = _read(files)
-    if any(i['error'] for i in items):
-        # No raw directive/secret is put in the audit summary or exception.
-        raise HTTPException(422, 'Есть ошибки разбора. Исправьте файлы и повторите предварительный просмотр')
+def import_configs(request: Request, files: Annotated[list[UploadFile], File()], db: Annotated[Session, Depends(get_db)],
+                   user: Annotated[AppUser, Depends(get_current_user)], access: Annotated[Access, Depends(current_access)]) -> dict[str, Any]:
     if not get_settings().session_secret:
         raise HTTPException(503, 'Для хранения конфигураций требуется настроенный ключ шифрования STools')
-    for hostname in sorted(i['document']['hostname'] for i in items):
-        locked = db.scalar(text('SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))'), {'key': 'radar:' + hostname})
-        if not locked:
-            db.rollback()
-            raise HTTPException(409, 'Эти серверы уже импортируются. Повторите сохранение')
     saved = []
-    for item in items:
+    for item in read_configs(files):
+        if item['error']:
+            raise HTTPException(422, 'Есть ошибки разбора. Проверьте предварительный просмотр.')
         doc = item['document']
+        locked = db.scalar(text('SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))'), {'key': 'radar:' + doc['hostname']})
+        if not locked:
+            raise HTTPException(409, 'Эти серверы уже импортируются. Повторите сохранение')
         server = db.scalar(select(RadarServer).where(RadarServer.hostname == doc['hostname']))
         if server is None:
             server = RadarServer(hostname=doc['hostname'])
@@ -121,9 +85,13 @@ def import_configs(request: Request, files: Annotated[list[UploadFile], File()],
             labels.extend(t['host'] for t in stream['targets'])
         server.search_text = ' '.join(labels).lower()
         saved.append({**_summary(snapshot), 'unchanged': unchanged})
-    db.commit()
-    request.state.audit_summary = f'Импорт nginx: файлов {len(items)}, новых снимков {sum(not i["unchanged"] for i in saved)}'
-    return {'items': saved}
+    # The queue commits snapshots and the follow-up job together.
+    db.flush()
+    # An active check may already have read the previous set of snapshots.
+    run = queue.enqueue(db, [{'key': 'radar/external_domains/0'}], actor=user.login, user_id=user.id,
+                        access=access, origin='upload', reuse_active=False)
+    request.state.audit_summary = f'Импорт nginx: файлов {len(saved)}, новых снимков {sum(not i["unchanged"] for i in saved)}'
+    return {'items': saved, 'dns_run_id': run.id}
 
 
 @router.get('/nginx/servers')

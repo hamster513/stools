@@ -1,4 +1,4 @@
-import { Boxes, LayoutDashboard, ListChecks, Monitor, Network, Package, Users, UsersRound } from 'lucide-react'
+import { Boxes, Globe, LayoutDashboard, ListChecks, Monitor, Network, Package, Users, UsersRound } from 'lucide-react'
 import { Link, useRouter } from '@/lib/router'
 import { cn } from '@/lib/cn'
 
@@ -12,6 +12,7 @@ const ITEMS = [
   { to: '/assets/container-images', label: 'Образы контейнеров', icon: Boxes, exact: false },
   { to: '/assets/users', label: 'Пользователи', icon: Users, exact: false },
   { to: '/assets/groups', label: 'Группы', icon: UsersRound, exact: false },
+  { to: '/assets/external-domains', label: 'External domains', icon: Globe, exact: false },
   { to: '/assets/networks', label: 'Сети', icon: Network, exact: false },
 ]
 

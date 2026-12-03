@@ -17,6 +17,7 @@ import { useColumnWidths, type ColumnDef } from '@/platform/table/useColumnWidth
 import { useScrollToAnchor } from '@/platform/settings/useScrollToAnchor'
 import { DnsSection } from './settings/DnsSection'
 import { RacktablesSection } from './settings/RacktablesSection'
+import { InventoryFeedSection } from './settings/InventoryFeedSection'
 import { SyncButton } from './SyncButton'
 
 const SYNC_COLUMNS: ColumnDef[] = [
@@ -248,6 +249,7 @@ export function SettingsPage() {
         <SyncSection />
         <DnsSection />
         <RacktablesSection />
+        <InventoryFeedSection />
         <ZonesSection />
       </div>
     </div>

@@ -75,9 +75,9 @@ def start_task(db: Session, task: Task, actor: str, options: dict[str, Any]) -> 
     from api.platform.scheduler import PlatformSchedule, _handlers
 
     job_id: int | None
-    if task.module == "assets" and task.kind in ("dns", "rt"):
-        from api.modules.assets.models import AssetDns, AssetRacktables
-        source = db.get(AssetDns, task.target_id) if task.kind == "dns" else db.get(AssetRacktables, task.target_id)
+    if task.module == "assets" and task.kind in ("dns", "rt", "inventoryfeed"):
+        from api.modules.assets.models import AssetDns, AssetRacktables, AssetInventoryFeed
+        source = db.get({"dns": AssetDns, "rt": AssetRacktables, "inventoryfeed": AssetInventoryFeed}[task.kind], task.target_id)
         if source is None or not source.enabled:
             raise SourceUnavailable("Источник отключён или удалён; проверьте настройки подключения")
 
@@ -86,11 +86,14 @@ def start_task(db: Session, task: Task, actor: str, options: dict[str, Any]) -> 
         from api.modules.radar.nettrace_service import config, evaluate, synchronize
         if task.kind == "scanfactory_sync":
             scanfactory.connection(db)
-        else:
+        elif task.kind != "external_domains":
             config(db)
         radar_job_id = start_job(db, SyncJob, task.kind, actor)
         def radar_work(session: Session, handle: JobHandle) -> None:
-            if task.kind == "scanfactory_sync":
+            if task.kind == "external_domains":
+                from api.modules.assets.services.external_domains import synchronize as sync_domains
+                result = sync_domains(session, handle)
+            elif task.kind == "scanfactory_sync":
                 result = scanfactory.synchronize(session, handle)
             elif task.kind == "nettrace_sync":
                 result = synchronize(session, handle)
@@ -175,6 +178,7 @@ def data_key(task: Task) -> str | None:
     keys = {
         ("ad", "collect"): f"conn:{task.target_id}", ("ksc", "collect"): f"conn:{task.target_id}",
         ("assets", "dns"): f"dns:{task.target_id}", ("assets", "rt"): f"racktables:{task.target_id}",
+        ("assets", "inventoryfeed"): f"inventoryfeed:{task.target_id}",
         ("assets", "sync"): "sync", ("vm", "import_vm"): "import", ("vm", "harbor"): "harbor",
         ("siem", "kb_collect"): "kb-connection",
     }
@@ -226,7 +230,7 @@ def observations(db: Session, tasks: list[Task]) -> dict[str, dt.datetime | None
         if failed_at is not None and stamps.get(key) is not None and stamps[key] <= failed_at:
             stamps[key] = None
     for task in tasks:
-        if task.module == "radar":
+        if task.module == "radar" and task.kind != "external_domains":
             from api.modules.radar.models import NettraceConfig
             row = db.get(NettraceConfig, 1)
             stamps[task.key] = row.synced_at if row and row.enabled and row.latest_snapshot_id and task.kind == "nettrace_sync" else None

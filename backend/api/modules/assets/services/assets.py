@@ -40,7 +40,7 @@ from api.platform.findings.models import FindingState
 from api.timeutil import utcnow
 
 DEFAULT_SETTINGS: dict[str, Any] = {"inactive_days": 30, "stale_days": 30, "sync_after_import": True}
-SOURCES = ("vm", "ksc", "ad", "dns", "rt")
+SOURCES = ("vm", "ksc", "ad", "dns", "rt", "inventoryfeed")
 CRITICALITY = ("Critical", "High", "Medium", "Low")
 #: Фильтр и фасет LAPS: есть ли срок пароля LAPS у компьютера AD.
 LAPS = ("yes", "no")

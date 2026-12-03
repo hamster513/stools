@@ -56,7 +56,7 @@ MODULE_ADMIN_WRITES: tuple[re.Pattern[str], ...] = tuple(re.compile(p) for p in 
     r"POST /api/vm/refs/.+",
     # Забытый псевдоним может достаться другому значению — необратимо.
     rf"DELETE /api/toolbox/aliases/{_ID}",
-    rf"(POST|PUT|DELETE) /api/assets/(dns|networks|racktables)(/{_ID}(/schedule|/check)?)?",
+    rf"(POST|PUT|DELETE) /api/assets/(dns|networks|racktables|inventoryfeed)(/{_ID}(/schedule|/check|/preview)?)?",
     r"(POST|PUT|DELETE) /api/assets/networks/zone-rules.*",
     rf"(POST|DELETE|PATCH) /api/assets/zones(/{_ID})?",
     r"(PUT|DELETE) /api/assets/sync/schedule",
