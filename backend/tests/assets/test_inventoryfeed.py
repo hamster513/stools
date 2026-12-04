@@ -21,7 +21,7 @@ from api.modules.assets.services.assets import apply_observation
 from api.platform.sync_queue.adapters import SourceUnavailable, start_task
 from api.platform.sync_queue.catalog import is_queueable, resolve
 
-CFG = {'title':'Infra', 'host':'sql.example.test', 'realm':'EXAMPLE.TEST', 'username':'svc@example.test', 'password':'test-secret'}
+CFG = {'title':'Infra', 'host':'sql.example.test', 'realm':'EXAMPLE.TEST', 'username':'svc@example.test', 'password':'test-secret', 'host_prefixes':['srv-', 'app-']}
 ROW = {'HostName':'srv-01.example.test', 'Name':'system name', 'CIEbuild':'build A', 'OStype':'Linux', 'Itemtype':'server', 'PrimaryRole':'PROD'}
 
 
@@ -37,23 +37,19 @@ def run(client, feed_id):
     return client.get(f"/api/assets/jobs/{result.json()['job_id']}").json()
 
 
-@pytest.fixture(autouse=True)
-def inventoryfeed_prefixes(monkeypatch):
-    monkeypatch.setenv('STOOLS_INVENTORYFEED_HOST_PREFIXES', 'srv-, app-,srv-')
-
-
-@pytest.mark.parametrize('configured', ['', 'server%', 'ab_cd'])
-def test_invalid_host_filter_stops_before_authentication(monkeypatch, configured):
-    monkeypatch.setenv('STOOLS_INVENTORYFEED_HOST_PREFIXES', configured)
+@pytest.mark.parametrize('mode', ['check', 'preview', 'import'])
+def test_empty_host_filter_stops_before_authentication(monkeypatch, mode):
+    monkeypatch.setenv('STOOLS_INVENTORYFEED_HOST_PREFIXES', 'legacy-')
     monkeypatch.setattr(worker.subprocess, 'run', lambda *args, **kwargs: pytest.fail('unexpected authentication'))
-    result = worker.collect({'config': CFG, 'mode': 'check'})
-    assert 'STOOLS_INVENTORYFEED_HOST_PREFIXES' in result['error']
+    result = worker.collect({'config': {**CFG, 'host_prefixes': []}, 'mode': mode})
+    assert 'Префиксы хостов' in result['error']
 
 
 @pytest.fixture
 def feed_data(monkeypatch):
     rows = [ROW.copy()]
-    def fetch(*args, **kwargs):
+    def fetch(cfg, *args, **kwargs):
+        core.query(1, cfg.host_prefixes)
         return {'rows': list(rows), 'truncated': False, 'authentication': 'Kerberos'}
     monkeypatch.setattr(svc, 'spawn', lambda fn: fn())
     monkeypatch.setattr(svc, 'fetch', fetch)
@@ -70,7 +66,7 @@ def test_rejects_configuration_injection(field, value):
 
 def test_fixed_query_and_no_password_in_connection_string():
     cfg = core.FeedIn(**CFG)
-    sql, params = core.query(51)
+    sql, params = core.query(51, cfg.host_prefixes)
     assert sql.count('?') == len(params) == len(core.ROLES) + 1 + 4
     assert 'TOP (51)' in sql and 'HostName LIKE ?' in sql and 'Name LIKE ?' in sql
     assert params[-4:] == ('srv-%', 'app-%', 'srv-%', 'app-%') and 'PROD' in params
@@ -278,3 +274,110 @@ def test_real_worker_module_does_not_shadow_dns(monkeypatch, tmp_path):
     monkeypatch.setenv('PATH', str(tmp_path) + os.pathsep + os.environ['PATH'])
     with pytest.raises(core.FeedError, match='Kerberos: неверный пароль'):
         core.fetch(core.FeedIn(**CFG), 'check')
+
+
+@pytest.mark.parametrize('prefixes', [['bad%'], ['ab_cd'], ['-abc'], ['a' * 64], ['a;DROP'], ['a b'], ['хост'], [str(i) for i in range(129)]])
+def test_prefix_validation_rejects_wildcards_and_invalid_values(prefixes):
+    with pytest.raises(ValidationError):
+        core.FeedIn(**{**CFG, 'host_prefixes': prefixes})
+    with pytest.raises(core.FeedError):
+        core.query(1, prefixes)
+
+
+def test_prefix_normalization_boundaries_and_no_environment_fallback(monkeypatch):
+    monkeypatch.setenv('STOOLS_INVENTORYFEED_HOST_PREFIXES', 'invalid%')
+    cfg = core.FeedIn(**{**CFG, 'host_prefixes': [' Srv- ', 'Srv-', 'srv-', 'a' * 63]})
+    assert cfg.host_prefixes == ['Srv-', 'srv-', 'a' * 63]
+    sql, params = core.query(1, cfg.host_prefixes)
+    assert 'Srv-' not in sql and params[-6:-3] == ('Srv-%', 'srv-%', 'a' * 63 + '%')
+    assert len(core.FeedIn(**{**CFG, 'host_prefixes': [str(i) for i in range(128)]}).host_prefixes) == 128
+    with pytest.raises(core.FeedError):
+        core.query(1, [])
+
+
+def test_prefix_save_compatibility_and_independent_connections(assets_admin, db_session, feed_data):
+    old_payload = {key: value for key, value in CFG.items() if key != 'host_prefixes'}
+    assert assets_admin.post('/api/assets/inventoryfeed', json=old_payload).status_code == 422
+    assert assets_admin.post('/api/assets/inventoryfeed', json={**CFG, 'host_prefixes': []}).status_code == 422
+    first, second = create(assets_admin), create(assets_admin, host_prefixes=['Other-'])
+    path = f"/api/assets/inventoryfeed/{first['id']}"
+    saved = db_session.get(AssetInventoryFeed, first['id'])
+    encrypted = saved.password
+    result = assets_admin.put(path, json={**CFG, 'password': '', 'host_prefixes': ['  Srv- ', 'Srv-', 'app-']})
+    assert result.status_code == 200 and result.json()['host_prefixes'] == ['Srv-', 'app-']
+    result = assets_admin.put(path, json={**old_payload, 'password': '', 'title': 'Old client'})
+    assert result.status_code == 200 and result.json()['host_prefixes'] == ['Srv-', 'app-']
+    assert assets_admin.put(path, json={**CFG, 'password': '', 'host_prefixes': []}).status_code == 422
+    db_session.expire_all()
+    assert saved.password == encrypted
+    assert db_session.get(AssetInventoryFeed, second['id']).host_prefixes == ['Other-']
+    # A legacy, unconfigured row is readable/editable but cannot query or import.
+    saved.host_prefixes = []
+    db_session.commit()
+    assert assets_admin.get('/api/assets/inventoryfeed').status_code == 200
+    assert assets_admin.put(path, json={**old_payload, 'password': ''}).status_code == 200
+    for mode in ('check', 'preview'):
+        response = assets_admin.post(path + '/' + mode)
+        assert response.status_code == 502 and 'Префиксы хостов' in response.text
+    assert run(assets_admin, first['id'])['status'] == 'failed'
+    assert db_session.scalar(select(func.count()).select_from(Asset)) == 0
+
+
+def test_each_launch_mode_uses_saved_prefixes(assets_admin, db_session, feed_data, monkeypatch):
+    monkeypatch.setenv('STOOLS_INVENTORYFEED_HOST_PREFIXES', 'invalid%')
+    feed = create(assets_admin, host_prefixes=['Specific-'])
+    captured = []
+    def fetch(cfg, mode, *args):
+        captured.append((mode, cfg.host_prefixes))
+        core.query(1, cfg.host_prefixes)
+        return {'rows': list(feed_data), 'truncated': False, 'authentication': 'Kerberos'}
+    monkeypatch.setattr(routes, 'fetch', fetch)
+    monkeypatch.setattr(svc, 'fetch', fetch)
+    path = f"/api/assets/inventoryfeed/{feed['id']}"
+    assert assets_admin.post(path + '/check').status_code == 200
+    assert assets_admin.post(path + '/preview').status_code == 200
+    assert run(assets_admin, feed['id'])['status'] == 'done'
+    task = resolve(db_session, f"assets/inventoryfeed/{feed['id']}")
+    assert start_task(db_session, task, 'test', {}) is not None
+    assert captured == [(mode, ['Specific-']) for mode in ('check', 'preview', 'import', 'import')]
+
+
+def test_filter_change_during_import_discards_results(assets_admin, db_session, monkeypatch):
+    feed = create(assets_admin)
+    monkeypatch.setattr(svc, 'spawn', lambda fn: fn())
+    def fetch(*args):
+        response = assets_admin.put(f"/api/assets/inventoryfeed/{feed['id']}", json={**CFG, 'password': '', 'host_prefixes': ['changed-']})
+        assert response.status_code == 200
+        return {'rows': [ROW], 'truncated': False}
+    monkeypatch.setattr(svc, 'fetch', fetch)
+    job = run(assets_admin, feed['id'])
+    assert job['status'] == 'failed' and 'изменились' in job['error']
+    assert db_session.scalar(select(func.count()).select_from(Asset)) == 0
+    assert db_session.scalar(select(func.count()).select_from(AssetObservation)) == 0
+    assert db_session.get(AssetInventoryFeed, feed['id']).last_run_at is None
+
+
+@pytest.mark.parametrize('legacy,expected', [(None, []), (' Srv-,app-,Srv- ', ['Srv-', 'app-']), ('', []), ('bad%', []), ('ab_cd', []), (','.join(str(i) for i in range(129)), [])])
+def test_prefix_migration_copies_valid_legacy_filter_only(monkeypatch, migrated_database, legacy, expected):
+    import importlib
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = importlib.import_module('api.db.migrations.versions.071dac62b9fe_inventoryfeed_prefixes')
+    if legacy is None:
+        monkeypatch.delenv('STOOLS_INVENTORYFEED_HOST_PREFIXES', raising=False)
+    else:
+        monkeypatch.setenv('STOOLS_INVENTORYFEED_HOST_PREFIXES', legacy)
+    # Isolated table: never downgrade or change the shared test database.
+    with migrated_database.begin() as conn:
+        conn.execute(sa.text('CREATE TEMP TABLE asset_inventoryfeed (id INTEGER PRIMARY KEY, password TEXT) ON COMMIT DROP'))
+        conn.execute(sa.text("INSERT INTO asset_inventoryfeed VALUES (1, 'encrypted-one'), (2, 'encrypted-two')"))
+        monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+        rows = conn.execute(sa.text('SELECT id, password, host_prefixes FROM asset_inventoryfeed ORDER BY id LIMIT 2')).all()
+        assert [(row[0], row[1]) for row in rows] == [(1, 'encrypted-one'), (2, 'encrypted-two')]
+        assert [row[2] for row in rows] == [expected, expected]
+        conn.execute(sa.text("INSERT INTO asset_inventoryfeed (id, password) VALUES (3, 'new')"))
+        assert conn.scalar(sa.text('SELECT host_prefixes FROM asset_inventoryfeed WHERE id=3 LIMIT 1')) == []

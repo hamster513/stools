@@ -4,7 +4,7 @@ import type { ScheduleView } from '@/platform/collector/types'
 
 export interface FeedIn {
   title: string; host: string; port: number; database: string; realm: string; username: string; password: string
-  kdc: string; verify_tls: boolean; enabled: boolean
+  kdc: string; verify_tls: boolean; enabled: boolean; host_prefixes: string[]
 }
 export interface Feed extends Omit<FeedIn, 'password'> {
   id: number; password_set: boolean; last_run_at: string | null; schedule: ScheduleView | null

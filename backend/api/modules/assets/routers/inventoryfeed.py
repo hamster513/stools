@@ -31,12 +31,18 @@ def _view(db: Session, row: AssetInventoryFeed) -> dict:
 
 
 def _fill(row: AssetInventoryFeed, payload: FeedIn):
+    # Old clients may omit the field on PUT. An explicit empty list must never widen the query.
+    if (row.id is None or 'host_prefixes' in payload.model_fields_set) and not payload.host_prefixes:
+        raise HTTPException(422, 'Префиксы хостов: укажите хотя бы один префикс')
     if row.password and not payload.password and any(getattr(row, key) != getattr(payload, key)
             for key in ('host', 'port', 'database', 'realm', 'username', 'kdc', 'verify_tls')):
         raise HTTPException(422, 'При смене сервера, домена, KDC, TLS или учётки введите пароль заново')
     if not row.password and not payload.password:
         raise HTTPException(422, 'Введите пароль доменной учётной записи')
-    for key, value in payload.model_dump(exclude={'password'}).items():
+    exclude = {'password'}
+    if row.id is not None and 'host_prefixes' not in payload.model_fields_set:
+        exclude.add('host_prefixes')
+    for key, value in payload.model_dump(exclude=exclude).items():
         setattr(row, key, value)
     if payload.password:
         row.password = encrypt(payload.password)

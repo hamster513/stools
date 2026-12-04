@@ -398,6 +398,7 @@ class AssetInventoryFeed(Base):
     """SQL InventoryFeed, Windows integrated authentication through Kerberos."""
 
     __tablename__ = "asset_inventoryfeed"
+    host_prefixes: Mapped[list[str]] = mapped_column(JSONType, default=list, server_default="[]")
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(255), default="")
     host: Mapped[str] = mapped_column(String(253))

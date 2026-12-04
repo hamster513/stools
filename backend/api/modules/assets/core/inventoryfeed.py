@@ -27,6 +27,17 @@ class FeedError(Exception):
     """Only safe, local diagnostic messages cross the worker boundary."""
 
 
+PREFIX_ERROR = ('Префиксы хостов: укажите от 1 до 128 значений. Допустимы латинские буквы, '
+                'цифры и дефис, до 63 символов; первый символ — буква или цифра. Без % и _.')
+
+
+def normalize_prefixes(values: list[str]) -> list[str]:
+    prefixes = list(dict.fromkeys(value.strip() for value in values if value.strip()))
+    if len(prefixes) > 128 or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,62}', p) for p in prefixes):
+        raise ValueError(PREFIX_ERROR)
+    return prefixes
+
+
 class FeedIn(BaseModel):
     title: str = Field(default='', max_length=255)
     host: str
@@ -38,6 +49,12 @@ class FeedIn(BaseModel):
     kdc: str = ''
     verify_tls: bool = True
     enabled: bool = True
+    host_prefixes: list[str] = Field(default_factory=list)
+
+    @field_validator('host_prefixes')
+    @classmethod
+    def prefixes(cls, value: list[str]) -> list[str]:
+        return normalize_prefixes(value)
 
     @field_validator('host', 'kdc', 'realm')
     @classmethod
@@ -73,13 +90,15 @@ class FeedIn(BaseModel):
         return value
 
 
-def query(limit: int) -> tuple[str, tuple[str, ...]]:
+def query(limit: int, host_prefixes: list[str]) -> tuple[str, tuple[str, ...]]:
     # TOP is internal; every business filter is a bound parameter, never editable SQL.
     assert 1 <= limit <= MAX_ROWS + 1
-    configured = os.getenv('STOOLS_INVENTORYFEED_HOST_PREFIXES', '')
-    prefixes = tuple(dict.fromkeys(part.strip() for part in configured.split(',') if part.strip()))
-    if not prefixes or len(prefixes) > 128 or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,62}', p) for p in prefixes):
-        raise FeedError('Укажите в STOOLS_INVENTORYFEED_HOST_PREFIXES от 1 до 128 префиксов хостов через запятую. Допустимы латинские буквы, цифры и дефис, до 63 символов на префикс.')
+    try:
+        prefixes = normalize_prefixes(host_prefixes)
+    except ValueError as exc:
+        raise FeedError(PREFIX_ERROR) from exc
+    if not prefixes:
+        raise FeedError(PREFIX_ERROR)
     names = ' OR '.join(f'{field} LIKE ?' for field in ('HostName', 'Name') for _ in prefixes)
     sql = (f"SELECT TOP ({limit}) {', '.join(COLUMNS)} FROM dbo.vi_ServersForITSecFeed "
            f"WHERE PrimaryRole IN ({','.join('?' for _ in ROLES)}) AND CIEbuild <> ? "

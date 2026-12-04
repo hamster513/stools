@@ -14,7 +14,7 @@ import { useJob } from '@/modules/assets/api/queries'
 import { FEED_COLUMNS, useCheckInventoryFeed, useDeleteInventoryFeed, useInventoryFeeds, usePreviewInventoryFeed,
   useRunInventoryFeed, useSaveInventoryFeed, type Feed, type FeedIn, type FeedRow } from '@/modules/assets/api/inventoryfeed'
 
-const EMPTY: FeedIn = { title: 'InventoryFeed', host: '', port: 10400, database: 'InventoryFeed', realm: '', username: '', password: '', kdc: '', verify_tls: true, enabled: true }
+const EMPTY: FeedIn = { title: 'InventoryFeed', host: '', port: 10400, database: 'InventoryFeed', realm: '', username: '', password: '', kdc: '', verify_tls: true, enabled: true, host_prefixes: [] }
 const COLUMNS: ColumnDef[] = [
   { key: 'name', label: 'Подключение', width: 230, flex: true },
   { key: 'seen', label: 'Последний импорт', width: 150 },
@@ -26,12 +26,23 @@ const when = (value: string | null) => value ? new Date(value).toLocaleString('r
 function FeedForm({ feed, onDone }: { feed: Feed | null; onDone: (saved?: boolean) => void }) {
   const [form, setForm] = useState<FeedIn>(feed ? { ...feed, password: '' } : EMPTY)
   const save = useSaveInventoryFeed()
+  const [prefixText, setPrefixText] = useState(feed?.host_prefixes.join(', ') ?? '')
+  const [prefixError, setPrefixError] = useState('')
+  const submit = () => {
+    const host_prefixes = [...new Set(prefixText.split(/[,\r\n]+/).map(value => value.trim()).filter(Boolean))]
+    if (!host_prefixes.length || host_prefixes.length > 128 || host_prefixes.some(value => !/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(value))) {
+      setPrefixError('Укажите от 1 до 128 префиксов: латинские буквы, цифры и дефис, до 63 символов. Первый символ — буква или цифра. Без % и _.')
+      return
+    }
+    setPrefixError('')
+    save.mutate({ id: feed?.id, body: { ...form, host_prefixes } }, { onSuccess: () => onDone(true) })
+  }
   const text = (key: 'title' | 'host' | 'database' | 'realm' | 'username' | 'password' | 'kdc', label: string, hint?: string) => (
     <Field label={label} hint={hint}><input aria-label={label} className={FIELD} value={form[key]} spellCheck={false}
       type={key === 'password' ? 'password' : 'text'} autoComplete={key === 'password' ? 'new-password' : 'off'}
       onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))} /></Field>
   )
-  return <form className="mb-3 rounded border border-grid p-4" onSubmit={e => { e.preventDefault(); save.mutate({ id: feed?.id, body: form }, { onSuccess: () => onDone(true) }) }}>
+  return <form className="mb-3 rounded border border-grid p-4" onSubmit={e => { e.preventDefault(); submit() }}>
     <div className="mb-3 text-sm font-semibold text-text">{feed ? 'Настройки InventoryFeed' : 'Новое подключение InventoryFeed'}</div>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {text('title', 'Название')}{text('host', 'SQL-сервер (FQDN)', 'Полное имя сервера в DNS, например inventoryfeeddb.example.local')}
@@ -40,6 +51,14 @@ function FeedForm({ feed, onDone }: { feed: Feed | null; onDone: (saved?: boolea
       {text('username', 'Доменная учётная запись', 'user@example.local с правом SELECT на представление')}
       {text('password', 'Пароль', feed?.password_set ? 'Сохранён; пусто — оставить. При смене адреса или учётки введите заново.' : 'Хранится зашифрованным')}
       {text('kdc', 'Контроллер домена (KDC)', 'Необязательно: по умолчанию поиск через DNS')}
+      <div className="sm:col-span-2 lg:col-span-3">
+        <Field label="Префиксы хостов" hint="Обязательно: от 1 до 128 префиксов HostName или Name, через запятую или с новой строки. Например srv-, app-. Без % и _. Регистр сохраняется.">
+          <textarea aria-label="Префиксы хостов" aria-required="true" aria-invalid={!!prefixError} aria-describedby={prefixError ? 'inventoryfeed-prefix-error' : undefined}
+            className={FIELD} rows={2} value={prefixText} spellCheck={false}
+            onChange={e => { setPrefixText(e.target.value); setPrefixError(''); save.reset() }} />
+        </Field>
+        {prefixError && <p id="inventoryfeed-prefix-error" role="alert" className="mt-1 text-xs text-danger">{prefixError}</p>}
+      </div>
     </div>
     <div className="my-3 flex flex-wrap gap-4 text-xs text-text">
       <label className="flex items-center gap-2"><input type="checkbox" checked={form.verify_tls} onChange={e => setForm(f => ({ ...f, verify_tls: e.target.checked }))} />Проверять TLS-сертификат SQL-сервера</label>

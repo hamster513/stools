@@ -35,7 +35,7 @@ def collect(payload: dict) -> dict:
     mode = payload['mode']
     limit = {'check': 1, 'preview': 50, 'import': MAX_ROWS}[mode]
     try:
-        sql, params = query(limit+1)
+        sql, params = query(limit+1, cfg.host_prefixes)
     except FeedError as exc:
         return {'error': str(exc)}
     realm = f'\n[realms]\n {cfg.realm} = {{\n  kdc = {cfg.kdc}\n }}\n' if cfg.kdc else ''

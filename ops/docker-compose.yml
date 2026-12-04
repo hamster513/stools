@@ -58,6 +58,7 @@ services:
       STOOLS_IRP_ENRICHMENT_SCOPES: ${STOOLS_IRP_ENRICHMENT_SCOPES:-}
       # Часовой пояс окон расписаний (планировщик платформы); next_run_at хранится в UTC.
       STOOLS_TZ: ${STOOLS_TZ:-UTC}
+      # Совместимость: однократный перенос старого фильтра в настройки подключений.
       STOOLS_INVENTORYFEED_HOST_PREFIXES: ${STOOLS_INVENTORYFEED_HOST_PREFIXES:-}
       # Инструмент хранит инвентарь внутренней инфраструктуры — модель
       # доступа не слабее, чем к анализируемым системам, поэтому по
