@@ -1,3 +1,4 @@
+import { HostVulnerabilityBadge } from './HostVulnerabilities'
 import { HostNatPanel } from './HostNat'
 import { HostLinksPanel } from './HostLinks'
 import { SiemLogons } from './SiemLogons'
@@ -553,7 +554,7 @@ export function AssetDrawer({ assetId, onClose, onOpenAsset, beforeContainers }:
             <div className="flex items-center justify-between border-b border-grid px-4 py-3">
               <div className="flex min-w-0 items-center gap-2">
                 <Monitor size={16} className="shrink-0 text-text-secondary" aria-hidden />
-                <span className="truncate text-sm text-text">{a ? title(a) : `хост #${assetId}`}</span>
+                <div className="min-w-0"><span className="block truncate text-sm text-text">{a ? title(a) : `хост #${assetId}`}</span>{a && a.merged_into === null && <HostVulnerabilityBadge key={a.id} assetId={a.id} />}</div>
               </div>
               <div className="flex shrink-0 items-center gap-3">
                 {a && write && a.merged_into === null && <Button onClick={() => { setTab('overview'); setMergeRequested(true) }}><Merge size={14} aria-hidden /> Объединить</Button>}

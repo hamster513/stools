@@ -16,6 +16,7 @@ from api.modules.ksc.services.host_scope import find_host
 from api.modules.ksc.services.host_software import host_software
 from api.modules.vm.services.software import latest_snapshot_ids
 from api.modules.vm.services.software_views import asset_software
+from api.rbac import current_access
 
 router = APIRouter()
 
@@ -84,3 +85,26 @@ def get_hosts(vendor_key: str = Query("", max_length=512), product_key: str = Qu
               db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user),
               version_filter: dict = Depends(_version_filter)) -> dict:
     return software_catalog.hosts(db, vendor_key, product_key, version, limit, offset, **version_filter)
+
+
+@router.get("/assets/{asset_id}/software/report")
+def get_host_software_report(asset_id: int, q: str = Query("", max_length=255),
+                             source: Literal["ksc", "vm"] | None = None,
+                             limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                             db: Session = Depends(get_db)) -> dict:
+    from api.modules.assets.routers.sbom import host
+    from api.modules.assets.services.host_report import software_report
+    host(asset_id, db)
+    return software_report(db, asset_id, q, source, limit, offset)
+
+
+@router.get("/assets/{asset_id}/vulnerabilities")
+def get_host_vulnerability_report(asset_id: int, q: str = Query("", max_length=255),
+                                  level: Literal["low", "medium", "high", "critical"] | None = None,
+                                  limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                                  db: Session = Depends(get_db), access: dict = Depends(current_access)) -> dict:
+    from api.modules.assets.routers.sbom import host, vm_reader
+    from api.modules.assets.services.host_report import vulnerability_report
+    vm_reader(access)
+    host(asset_id, db)
+    return vulnerability_report(db, asset_id, q, level, limit, offset)
