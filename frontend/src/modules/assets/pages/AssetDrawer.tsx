@@ -1,4 +1,4 @@
-import { InventoryXlsxDetails } from './InventoryXlsxDetails'
+import { InventoryFeedSummary, InventoryXlsxDetails } from './InventoryXlsxDetails'
 import { HostVulnerabilityBadge } from './HostVulnerabilities'
 import { HostNatPanel } from './HostNat'
 import { HostLinksPanel } from './HostLinks'
@@ -210,6 +210,7 @@ function CanonicalCard({ a, write }: { a: AssetDetail; write: boolean }) {
             <dd className="col-span-2 text-text">{CLUSTER_LABELS[a.cluster]}{a.cluster !== 'node' && <span className="text-text-secondary"> — виртуальное имя, не хост: без агента антивируса, входов и своего адреса</span>}</dd>
           </>
         )}
+        <InventoryFeedSummary asset={a} />
         <dt className="text-text-secondary">Виден</dt>
         <dd className="col-span-2 text-text">впервые {day(a.first_seen)}, последний раз {day(a.last_seen)}</dd>
       </dl>
@@ -277,8 +278,8 @@ function SourcesTable({ a, write, onDetach }: { a: AssetDetail; write: boolean; 
         </tbody>
       </table>
       {a.observations.filter(o => o.source === 'inventoryfeed').map(o => o.extra.format === 'xlsx' ? <InventoryXlsxDetails key={o.id} observation={o} /> : <details key={o.id} className="mt-3 rounded border border-grid p-3 text-xs text-text-secondary">
-        <summary className="cursor-pointer text-primary">Данные InventoryFeed · {String(o.extra.title ?? '')}{o.gone_at ? ' · пропало из источника' : ''}</summary>
-        <div className="mt-2 break-words">{String(o.extra.server ?? '')} / {String(o.extra.database ?? '')} · {String(o.extra.view ?? '')}</div>
+        <summary className="cursor-pointer text-primary">InventoryFeed{o.gone_at ? ' · пропало из источника' : ''}</summary>
+        <div className="mt-2 break-words">{String(o.extra.title ?? '')} · {String(o.extra.server ?? '')} / {String(o.extra.database ?? '')} · {String(o.extra.view ?? '')}</div>
         {Array.isArray(o.extra.rows) && o.extra.rows.map((row: Record<string, unknown>, i: number) => <dl key={i} className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-2">
           {['HostName', 'Name', 'CIEbuild', 'OStype', 'Itemtype', 'PrimaryRole'].map(key => <div key={key} className="break-words"><dt className="inline font-semibold">{key}: </dt><dd className="inline">{String(row[key] || '—')}</dd></div>)}
         </dl>)}
