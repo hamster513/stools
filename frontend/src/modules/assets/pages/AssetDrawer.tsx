@@ -1,3 +1,4 @@
+import { InventoryXlsxDetails } from './InventoryXlsxDetails'
 import { HostVulnerabilityBadge } from './HostVulnerabilities'
 import { HostNatPanel } from './HostNat'
 import { HostLinksPanel } from './HostLinks'
@@ -275,7 +276,7 @@ function SourcesTable({ a, write, onDetach }: { a: AssetDetail; write: boolean; 
           ))}
         </tbody>
       </table>
-      {a.observations.filter(o => o.source === 'inventoryfeed').map(o => <details key={o.id} className="mt-3 rounded border border-grid p-3 text-xs text-text-secondary">
+      {a.observations.filter(o => o.source === 'inventoryfeed').map(o => o.extra.format === 'xlsx' ? <InventoryXlsxDetails key={o.id} observation={o} /> : <details key={o.id} className="mt-3 rounded border border-grid p-3 text-xs text-text-secondary">
         <summary className="cursor-pointer text-primary">Данные InventoryFeed · {String(o.extra.title ?? '')}{o.gone_at ? ' · пропало из источника' : ''}</summary>
         <div className="mt-2 break-words">{String(o.extra.server ?? '')} / {String(o.extra.database ?? '')} · {String(o.extra.view ?? '')}</div>
         {Array.isArray(o.extra.rows) && o.extra.rows.map((row: Record<string, unknown>, i: number) => <dl key={i} className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-2">

@@ -9,6 +9,7 @@ export const JOB_KIND_LABELS: Record<string, string> = {
   dns: 'Обновление DNS',
   rt: 'Проход RackTables',
   inventoryfeed: 'Импорт InventoryFeed',
+  inventory_xlsx: 'Импорт инвентаря XLSX',
   sync: 'Синхронизация с модулями',
 }
 

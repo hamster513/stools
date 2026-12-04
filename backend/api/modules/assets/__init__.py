@@ -17,14 +17,15 @@ from api.modules.assets.models import AssetJob
 from api.modules.assets.routers import (
     assets,
     container_images,
-    external_domains,
     dns,
+    external_domains,
     groups,
+    inventory_xlsx,
+    inventoryfeed,
     logons,
     networks,
     overview,
     racktables,
-    inventoryfeed,
     sbom,
     settings,
     software,
@@ -33,8 +34,8 @@ from api.modules.assets.routers import (
     zones,
 )
 from api.modules.assets.services.dns import schedule_handler as dns_schedule_handler
-from api.modules.assets.services.racktables import schedule_handler as rt_schedule_handler
 from api.modules.assets.services.inventoryfeed import schedule_handler as feed_schedule_handler
+from api.modules.assets.services.racktables import schedule_handler as rt_schedule_handler
 from api.modules.assets.services.sync import schedule_handler as sync_schedule_handler
 
 # platform_schedule — цель внешних ключей DNS и RackTables, её модель должна быть в metadata.
@@ -50,6 +51,7 @@ for sub in (
     container_images.router,
     external_domains.router,
     inventoryfeed.router,
+    inventory_xlsx.router,
     assets.router, dns.router, groups.router, zone_rules.router, networks.router, overview.router, racktables.router, settings.router, users.router, zones.router,
     make_jobs_router(AssetJob, "assets"),
 ):

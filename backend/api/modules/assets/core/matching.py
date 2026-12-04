@@ -191,6 +191,7 @@ def _rule(obs: _Keys, cand: _Keys, rule: int, resolve: Callable[[str], str]) -> 
 
 def match(
     obs: Observed, candidates: Iterable[Candidate], domain_map: Mapping[str, str] | None = None,
+    *, distinguish_ambiguous: bool = False,
 ) -> tuple[int | None, int]:
     """(asset_id, номер сработавшего правила 1–5) или (None, 0). Правила проверяются по порядку
     по всем кандидатам: совпадение по FQDN у одного важнее совпадения по адресу у другого.
@@ -209,10 +210,12 @@ def match(
         hits = [c for c, theirs in keyed if _rule(mine, theirs, rule, resolve)]
         if rule == 5 and len(hits) > 1:
             hits = [c for c in hits if normalize_ip(c.ip) in mine.ips]
+            if distinguish_ambiguous and not hits:
+                return None, -1
         if len(hits) == 1:
             return hits[0].asset_id, rule
         if hits:
-            return None, 0
+            return None, -1 if distinguish_ambiguous else 0
     return None, 0
 
 

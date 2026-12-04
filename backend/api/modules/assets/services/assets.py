@@ -366,7 +366,10 @@ def merge_assets(db: Session, into_id: int, other_id: int, actor: str, preserve_
     into.tags = list(dict.fromkeys([*(into.tags or []), *(other.tags or [])]))
     if other.note:
         into.note = f"{into.note}\n{other.note}" if into.note else other.note
-    into.criticality = into.criticality or other.criticality
+    into_manual = into.criticality_source == "manual" or (bool(into.criticality) and not into.criticality_source)
+    other_manual = other.criticality_source == "manual" or (bool(other.criticality) and not other.criticality_source)
+    if not into_manual and (other_manual or not into.criticality):
+        into.criticality, into.criticality_source = other.criticality, other.criticality_source
     if other.network_manual and not into.network_manual:
         into.network_id, into.network_manual = other.network_id, True
     pins = dict(into.pinned or {})
@@ -438,6 +441,7 @@ def update_manual(db: Session, asset_id: int, values: dict[str, Any]) -> Asset:
     asset = _asset_or_404(db, asset_id)
     if "criticality" in values:
         asset.criticality = values["criticality"] or ""
+        asset.criticality_source = "manual"
     if "tags" in values:
         asset.tags = list(dict.fromkeys(t.strip() for t in values["tags"] or [] if t.strip()))
     if "note" in values:
@@ -489,6 +493,7 @@ def bulk_update(
         for asset in db.execute(select(Asset).where(Asset.id.in_(chunk), Asset.merged_into.is_(None))).scalars():
             if criticality is not None:
                 asset.criticality = criticality
+                asset.criticality_source = "manual"
             if add or remove:
                 asset.tags = [t for t in dict.fromkeys([*(asset.tags or []), *add]) if t not in remove]
             updated += 1
@@ -979,6 +984,7 @@ def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None) -> 
     today = finding_svc.today()
     docker = docker_networks(db, asset, rows)
     groups = groups_for_asset(db, asset.id)
+    from api.modules.assets.services.inventory_xlsx import view_extra
     cluster = next((str(r.extra["cluster"]) for r in rows if r.source == "ad" and r.gone_at is None and (r.extra or {}).get("cluster")), None)
     return {
         **_item(asset, rows, tracked, network, now, int(settings["stale_days"]), counted, cluster,
@@ -992,7 +998,7 @@ def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None) -> 
             {
                 "id": r.id, "source": r.source, "source_key": r.source_key, "name": r.name, "fqdn": r.fqdn, "domain": r.domain,
                 "ip": r.ip, "ips": list(r.ips or []), "os": r.os, "seen_at": _iso(r.seen_at), "gone_at": _iso(r.gone_at),
-                "extra": dict(r.extra or {}), "marks": _marks(r, found),
+                "extra": view_extra(db, r, asset), "marks": _marks(r, found),
             }
             for r in rows
         ],

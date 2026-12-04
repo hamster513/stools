@@ -1,3 +1,4 @@
+import { InventoryXlsxUpload } from './InventoryXlsxUpload'
 import { Fragment, useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
@@ -101,7 +102,7 @@ export function InventoryFeedSection() {
   const [revision, setRevision] = useState(0)
   const [previewed, setPreviewed] = useState<{ id: number; rows: FeedRow[]; truncated: boolean } | null>(null)
   const cols = useColumnWidths('assets-inventoryfeed-columns', write ? COLUMNS : COLUMNS.slice(0, -1))
-  return <Section id="inventoryfeed" title="InventoryFeed (MSSQL)" about="Доменная авторизация Kerberos. Читаем dbo.vi_ServersForITSecFeed: роли PROD, DR, DEV, Test, UAT, CIEbuild кроме N/A и согласованные префиксы HostName/Name. Сопоставляем хосты по HostName; остальные поля сохраняем в карточке источника.">
+  return <Section id="inventoryfeed" title="InventoryFeed (MSSQL и XLSX)" about="Доменная авторизация Kerberos. Читаем dbo.vi_ServersForITSecFeed: роли PROD, DR, DEV, Test, UAT, CIEbuild кроме N/A и согласованные префиксы HostName/Name. Сопоставляем хосты по HostName; остальные поля сохраняем в карточке источника.">
     <p className="mb-3 text-xs text-text-secondary">Для подключения нужны DNS и доступ к контроллеру домена, точное время, SPN MSSQLSvc/полное-имя-сервера:порт и право SELECT. Учётные данные вводятся здесь; проверка и предпросмотр активы не изменяют.</p>
     {feeds.isLoading && <Spinner />}{feeds.isError && <ErrorState message={feeds.error.message} onRetry={() => feeds.refetch()} />}
     {admin && editing !== undefined && <FeedForm key={editing?.id ?? 'new'} feed={editing} onDone={saved => { setEditing(undefined); if (saved) { setRevision(n => n + 1); setPreviewed(null) } }} />}
@@ -123,5 +124,6 @@ export function InventoryFeedSection() {
       </Fragment>)}</tbody></table></div>}
     {feeds.data?.length === 0 && <p className="mb-3 text-xs text-text-secondary">Подключения ещё не настроены.</p>}
     {admin && <Button variant="ghost" onClick={() => setEditing(null)}><Plus className="size-3.5" />Добавить подключение</Button>}
+    {write && <InventoryXlsxUpload />}
   </Section>
 }

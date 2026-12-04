@@ -124,6 +124,7 @@ class Asset(Base):
     last_seen: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     #: Critical | High | Medium | Low | пусто
     criticality: Mapped[str] = mapped_column(String(16), default="")
+    criticality_source: Mapped[str] = mapped_column(String(32), default="", server_default="")
     tags: Mapped[list[str]] = mapped_column(JSONType, default=list)
     note: Mapped[str] = mapped_column(Text, default="")
     #: {"name": true, "ip": true} — закреплённые поля пересчёт не трогает.
