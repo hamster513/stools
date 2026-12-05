@@ -170,6 +170,14 @@ BUCKET: dict[tuple[str, str], str] = {
     ("POST", "/api/assets/dns/{dns_id}/run"): "write",
     ("DELETE", "/api/assets/dns/{dns_id}/schedule"): "admin",
     ("PUT", "/api/assets/dns/{dns_id}/schedule"): "admin",
+    ("POST", "/api/assets/inventoryfeed"): "admin",
+    ("PUT", "/api/assets/inventoryfeed/{feed_id}"): "admin",
+    ("DELETE", "/api/assets/inventoryfeed/{feed_id}"): "admin",
+    ("POST", "/api/assets/inventoryfeed/{feed_id}/check"): "admin",
+    ("POST", "/api/assets/inventoryfeed/{feed_id}/preview"): "admin",
+    ("POST", "/api/assets/inventoryfeed/{feed_id}/run"): "write",
+    ("POST", "/api/assets/inventory-xlsx/preview"): "write",
+    ("POST", "/api/assets/inventory-xlsx/import"): "write",
     ("POST", "/api/assets/jobs/{job_id}/cancel"): "write",
     ("POST", "/api/assets/networks"): "admin",
     ("POST", "/api/assets/networks/zone-rules"): "admin",
@@ -380,9 +388,10 @@ def test_module_level_matrix(monkeypatch: pytest.MonkeyPatch, client_as: Any, ar
             "/api/assets/assets/{asset_id}/sbom/scan",
             "/api/assets/assets/{asset_id}/sbom/comparison",
             "/api/assets/assets/{asset_id}/sbom/components/{ref}/nvd",
+            "/api/assets/assets/{asset_id}/vulnerabilities",
             "/api/assets/assets/{asset_id}/nat",
         ):
-            expect_403 = True  # Роль только в Assets. Для SBOM нужен VM read, для NAT — Radar read.
+            expect_403 = True  # Для SBOM и уязвимостей нужен VM read, для NAT — Radar read.
         got = client.request(method, _sample(route, route_path)).status_code
         if (got == 403) != expect_403:
             mismatches.append((method, route_path, "403" if expect_403 else "не 403", got))

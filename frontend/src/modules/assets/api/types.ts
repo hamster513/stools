@@ -112,7 +112,20 @@ export interface AssetItem {
   codes: DiscrepancyCode[]
 }
 
+export const INVENTORY_FILTERS = {
+  inventory_cie_build: 'CIE build',
+  inventory_infrastructure_group: 'Infrastructure group',
+  inventory_status: 'Status',
+  inventory_primary_role: 'Primary role',
+  inventory_primary_owner: 'Primary owner',
+  inventory_secondary_owner: 'Secondary owner',
+  inventory_zone: 'Zone',
+} as const
+export type InventoryFilterKey = keyof typeof INVENTORY_FILTERS
+export type InventoryFilters = Partial<Record<InventoryFilterKey, string[]>>
+
 export interface AssetsFacets {
+  inventory: Record<InventoryFilterKey, Record<string, number>>
   source: Record<AssetSource, number>
   /** Активы с расхождением кода под статусами фильтра (без фильтра — учитываемые в подсчётах). */
   code: Record<CodeFilter, number>
@@ -156,7 +169,7 @@ export interface AdCellCheck {
   summary_n: number | null
 }
 
-export interface AssetsQuery {
+export interface AssetsQuery extends InventoryFilters {
   q?: string
   /** Многозначные фасеты уходят повторением ключа (buildQuery): внутри фасета «ИЛИ». */
   source_has?: AssetSource[]

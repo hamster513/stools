@@ -14,18 +14,20 @@ from api.modules.assets.models import Asset, AssetObservation, Network
 from api.modules.assets.models import AssetReadEntry as Entry
 from api.modules.assets.models import AssetReadFinding as Finding
 from api.modules.assets.services import assets as svc
+from api.modules.assets.services import inventory_filters
 from api.modules.assets.services.networks import PLACEMENTS
 from api.platform.findings import service as findings
 from api.platform.findings.core import OPEN, STATUSES
 from api.platform.findings.models import FindingState
 
 
-def _data(generation: str, *, q: str | None = None, source_has: frozenset[str] | None = None,
+def _data(generation: str, *, inventory_values: Any, inventory: dict[str, frozenset[str]] | None = None, q: str | None = None, source_has: frozenset[str] | None = None,
           source_missing: frozenset[str] | None = None, network_id: frozenset[int] | None = None,
           zone: frozenset[str] | None = None, placement: frozenset[str] | None = None, tag: str | None = None,
           criticality: frozenset[str] | None = None, laps: frozenset[str] | None = None,
           cluster: frozenset[str] | None = None, ad_keys: frozenset[str] | None = None) -> Any:
     stmt = select(Entry).where(Entry.generation == generation)
+    stmt = stmt.where(*inventory_filters.predicates(inventory_values, Entry.asset_id, inventory))
     if source_has:
         stmt = stmt.where(Entry.sources.overlap(sorted(source_has)))
     if source_missing:
@@ -61,7 +63,8 @@ class Query:
         self.counted = findings.counted_statuses(db)
         self.f = svc.disc_filter(self.counted, code=code, disc_status=disc_status, assignee=assignee, overdue=overdue, login=login)
         self.today = findings.today()
-        self.data = data = _data(generation, **filters)
+        self.inventory = inventory_filters.current()
+        self.data = data = _data(generation, inventory_values=self.inventory, **filters)
         self.findings = found = select(Finding.asset_id, Finding.code,
             func.coalesce(FindingState.status, "new").label("status"),
             func.coalesce(func.nullif(FindingState.assignee, ""), "none").label("assignee"),
@@ -118,12 +121,18 @@ class Query:
             "criticality": dict.fromkeys((*svc.CRITICALITY, "none"), 0), "placement": dict.fromkeys(PLACEMENTS, 0),
             "disc_status": dict.fromkeys(STATUSES, 0), "disc_overdue": 0,
             "laps": dict.fromkeys(svc.LAPS, 0), "cluster": dict.fromkeys(svc.CLUSTER_KINDS, 0)}
+        inv = self.inventory
+        counts.append(select(inv.c.key, inv.c.value, func.count()).select_from(
+            inv.join(p, p.c.asset_id == inv.c.asset_id)).group_by(inv.c.key, inv.c.value))
+        facets["inventory"] = {key: {} for key in inventory_filters.FIELDS}
         total = 0
         for kind, value, count in self.db.execute(union_all(*counts)):
             if kind == "total":
                 total = count
             elif kind == "disc_overdue":
                 facets[kind] = count
+            elif kind in inventory_filters.FIELDS:
+                facets["inventory"][kind][value] = count
             else:
                 facets[kind][value] = count
         return total, facets

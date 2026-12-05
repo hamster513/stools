@@ -52,6 +52,7 @@ import { findingFacetChips, fromWire, listFrom, statusForFlag, STATUS_OPTIONS, t
 import { useFindingSettings } from '@/platform/findings/queries'
 import { MANUAL_STATUSES, NEEDS_REASON, STATUSES, STATUS_TITLES, type FindingChange, type FindingStatus } from '@/platform/findings/types'
 import { AdCellNote } from '../components/AdCellNote'
+import { INVENTORY_FILTERS, type InventoryFilterKey } from '../api/types'
 import { AssetDrawer } from './AssetDrawer'
 import { HostLinksDialog } from './HostLinks'
 import { MergeHostsDialog, MergeSuggestionsPanel } from './MergeHosts'
@@ -108,7 +109,7 @@ function snapshotFrom(params: URLSearchParams): number | undefined {
   return Number.isInteger(id) && id > 0 ? id : undefined
 }
 
-type MultiKey = 'code' | 'source_has' | 'source_missing' | 'criticality' | 'laps' | 'cluster' | 'zone' | 'placement' | 'network_id'
+type MultiKey = InventoryFilterKey | 'code' | 'source_has' | 'source_missing' | 'criticality' | 'laps' | 'cluster' | 'zone' | 'placement' | 'network_id'
 
 const has = <T extends string | number>(list: readonly T[] | undefined, value: T) => list?.includes(value) ?? false
 
@@ -178,10 +179,27 @@ function NetworkFacetSearch({ chosen, onPick }: { chosen: number[] | undefined; 
 const INPUT_BASE = 'rounded border border-border bg-app-bg px-2 py-1 text-xs text-text placeholder:text-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring'
 const INPUT = `w-full ${INPUT_BASE}`
 
-function FacetPanel({ facets, zones, networkCards, filters, onToggle, disc, onDisc, total, tag, onTag, adLabel, onClearAd }: {
+function InventoryFacet({ title, values, chosen, onPick }: {
+  title: string; values: FacetValue[]; chosen?: string[]; onPick: (value: string) => void
+}) {
+  const [search, setSearch] = useState('')
+  const all = new Map(values.map(v => [v.value, v]))
+  for (const value of chosen ?? []) if (!all.has(value)) all.set(value, { value, count: 0 })
+  const matches = [...all.values()].filter(v => v.value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+    .sort((a, b) => Number(chosen?.includes(b.value) ?? false) - Number(chosen?.includes(a.value) ?? false) || b.count - a.count || a.value.localeCompare(b.value))
+  return <FacetSection title={`InventoryFeed · ${title}`}>
+    <div className="px-2"><input className={INPUT} aria-label={`Поиск InventoryFeed · ${title}`} placeholder="Поиск значения" value={search} onChange={e => setSearch(e.target.value)} /></div>
+    {matches.slice(0, 40).map(({ value, count }) => <FacetRow key={value} active={chosen?.includes(value) ?? false} count={count} onClick={() => onPick(value)}><span title={value}>{value}</span></FacetRow>)}
+    {!matches.length && <p className="px-2 text-xs text-text-secondary">Нет значений</p>}
+    {matches.length > 40 && <p className="px-2 text-xs text-text-secondary">Первые 40 из {matches.length}. Уточните поиск.</p>}
+  </FacetSection>
+}
+
+function FacetPanel({ facets, zones, inventory, networkCards, filters, onToggle, disc, onDisc, total, tag, onTag, adLabel, onClearAd }: {
   facets: AssetsFacets | null
   /** Зоны, которые панель уже показывала (ушедшие в ноль — с 0); считает страница, чтобы память жила, пока панель закрыта. */
   zones: FacetValue[]
+  inventory: Partial<Record<InventoryFilterKey, FacetValue[]>>
   /** Карточки выбранных в фильтре сетей — для подписей. */
   networkCards: Map<number, Network>
   filters: Filters
@@ -252,6 +270,9 @@ function FacetPanel({ facets, zones, networkCards, filters, onToggle, disc, onDi
           ))}
         </FacetSection>
       )}
+      {(Object.entries(INVENTORY_FILTERS) as [InventoryFilterKey, string][]).map(([key, title]) => (
+        <InventoryFacet key={key} title={title} values={inventory[key] ?? []} chosen={filters[key]} onPick={value => pick(key, value)} />
+      ))}
       <FacetSection title="Сеть и тег">
         {/* Сетей тысячи — выбранные показаны строками-переключателями, новая добавляется поиском. */}
         {(filters.network_id ?? []).map((id) => (
@@ -473,6 +494,7 @@ export function AssetsPage() {
   const client = useQueryClient()
   const [returnSelection] = useState(() => readViewState<ReturnSelection>(client, window.history.state?.assetContainersReturn))
   const [filters, setFilters] = useListState<Filters>('assets-list:filters', () => ({
+    ...Object.fromEntries(Object.keys(INVENTORY_FILTERS).map(key => [key, params.getAll(key).length ? params.getAll(key) : undefined])),
     source_has: listFrom<AssetSource>(params, 'source_has', SOURCES),
     source_missing: listFrom<AssetSource>(params, 'source_missing', SOURCES),
     code: listFrom<CodeFilter>(params, 'code', ['any', ...CODES]),
@@ -517,6 +539,9 @@ export function AssetsPage() {
   // Зоны считаются по отфильтрованному набору: ушедшие в ноль страница помнит (не панель — та по умолчанию закрыта
   // и при закрытии забывала бы), иначе вторую зону не выбрать.
   const zones = useRememberedFacets(first?.facets ? { zone: facetValues(first.facets.zone) } : undefined).zone ?? []
+  const inventory = useRememberedFacets(first?.facets ? Object.fromEntries(
+    Object.keys(INVENTORY_FILTERS).map(key => [key, facetValues(first.facets?.inventory?.[key as InventoryFilterKey])]),
+  ) : undefined)
   // Новый фильтр — другой список: курсор в начало, отметки сняты.
   const previousQuery = useRef(queryArgs)
   const initialQuery = useRef(queryArgs)
@@ -574,6 +599,8 @@ export function AssetsPage() {
     ...valueChips('LAPS', filters.laps, (v) => LAPS_LABELS[v], (v) => toggle('laps', v)),
     ...valueChips('Кластер', filters.cluster, (v) => CLUSTER_LABELS[v], (v) => toggle('cluster', v)),
     ...valueChips('Расположение', filters.placement, (p) => PLACEMENT_LABELS[p as Placement] ?? p, (v) => toggle('placement', v)),
+    ...(Object.entries(INVENTORY_FILTERS) as [InventoryFilterKey, string][]).flatMap(([key, title]) =>
+      valueChips(`InventoryFeed · ${title}`, filters[key], value => value, values => toggle(key, values))),
     ...valueChips('Группа сети', filters.zone, (z) => z || 'без группы', (v) => toggle('zone', v)),
     ...valueChips('Сеть', filters.network_id, (id) => networkLabel(id, networkCards), (v) => toggle('network_id', v)),
   ]
@@ -624,7 +651,7 @@ export function AssetsPage() {
         {adCheck && filters.ad_snapshot !== undefined && filters.ad_cell !== undefined && <AdCellNote check={adCheck} snapshot={filters.ad_snapshot} cell={filters.ad_cell} page="assets" />}
       </header>
       <div className="flex min-h-0 flex-1">
-        {filtersPanel.open && <FacetPanel facets={first?.facets ?? null} zones={zones} networkCards={networkCards} filters={filters} onToggle={toggle} disc={disc} onDisc={setDisc} total={total} tag={tagInput} onTag={setTagInput} adLabel={adLabel} onClearAd={clearAd} />}
+        {filtersPanel.open && <FacetPanel inventory={inventory} facets={first?.facets ?? null} zones={zones} networkCards={networkCards} filters={filters} onToggle={toggle} disc={disc} onDisc={setDisc} total={total} tag={tagInput} onTag={setTagInput} adLabel={adLabel} onClearAd={clearAd} />}
         <div className="flex min-w-0 flex-1 flex-col bg-app-bg">
           {write && checked.size > 0 && (
             <BulkBar onLink={() => setLinkIds([...checked])} ids={[...checked]} total={total} selectingAll={allIds.isPending} onClear={() => checkAll(false)} onMerge={() => { if (checked.size === 2) { setPreferredMergeId(undefined); setMergePair([...checked] as [number, number]) } }} facets={first?.facets ?? null} code={filters.code?.length === 1 ? filters.code[0] : undefined}

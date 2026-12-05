@@ -175,6 +175,13 @@ def _filters(
     criticality: QueryList = None,
     laps: QueryList = None,
     cluster: QueryList = None,
+    inventory_cie_build: QueryList = None,
+    inventory_infrastructure_group: QueryList = None,
+    inventory_status: QueryList = None,
+    inventory_primary_role: QueryList = None,
+    inventory_primary_owner: QueryList = None,
+    inventory_secondary_owner: QueryList = None,
+    inventory_zone: QueryList = None,
     disc_status: QueryList = None,
     assignee: QueryList = None,
     overdue: bool | None = None,
@@ -197,8 +204,20 @@ def _filters(
     _check(picked["laps"], LAPS)
     _check(picked["cluster"], CLUSTER_KINDS)
     _check(multi(disc_status, commas=True), STATUSES)
+    inventory = {key: frozenset(values) for key, values in {
+            "inventory_cie_build": inventory_cie_build,
+            "inventory_infrastructure_group": inventory_infrastructure_group,
+            "inventory_status": inventory_status,
+            "inventory_primary_role": inventory_primary_role,
+            "inventory_primary_owner": inventory_primary_owner,
+            "inventory_secondary_owner": inventory_secondary_owner,
+            "inventory_zone": inventory_zone,
+        }.items() if values}
+    if any(len(values) > 100 or any(len(value) > 512 or "\x00" in value for value in values)
+           for values in inventory.values()):
+        raise HTTPException(422, "InventoryFeed: до 100 значений на поле, до 512 символов, без NUL")
     return {
-        "q": q, **picked, "network_id": multi_int(network_id), "tag": tag,
+        "inventory": inventory, "q": q, **picked, "network_id": multi_int(network_id), "tag": tag,
         "disc_status": disc_status, "assignee": assignee, "overdue": overdue,
         "ad_keys": ad.computers if ad is not None else None,
     }

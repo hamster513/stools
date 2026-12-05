@@ -704,6 +704,7 @@ def _pick(
     laps: frozenset[str] | None = None,
     cluster: frozenset[str] | None = None,
     ad_keys: frozenset[str] | None = None,
+    inventory: dict[str, frozenset[str]] | None = None,
 ) -> Picked:
     """Активы под фильтрами списка по данным: (актив, наблюдения, расхождения). Многозначные фильтры —
     «любое из»: `source_has` — есть хоть один из источников, `source_missing` — нет хоть одного,
@@ -714,7 +715,11 @@ def _pick(
     (выбор id для массового изменения без фильтра по расхождениям)."""
     # Наблюдения с extra нужны расхождениям; без них extra не читается вовсе.
     need_observed = with_found
-    assets = list(db.execute(select(Asset).where(Asset.merged_into.is_(None))).scalars())
+    from api.modules.assets.services import inventory_filters
+    stmt = select(Asset).where(Asset.merged_into.is_(None))
+    if inventory:
+        stmt = stmt.where(*inventory_filters.predicates(inventory_filters.current(), Asset.id, inventory))
+    assets = list(db.scalars(stmt))
     per_asset: dict[int, list[AssetObservation]] = defaultdict(list)
     for row in db.execute(select(AssetObservation).options(defer(AssetObservation.extra)).order_by(AssetObservation.id)).scalars():
         per_asset[row.asset_id].append(row)
@@ -891,6 +896,8 @@ def _legacy_list_assets(
         if asset.id in clusters:
             facets["cluster"][clusters[asset.id]] += 1
 
+    from api.modules.assets.services import inventory_filters
+    facets["inventory"] = inventory_filters.facets(db, [asset.id for asset, _, _ in picked])
     picked.sort(key=lambda t: (t[0].name_key or normalize_fqdn(t[0].fqdn) or "~", t[0].ip, t[0].id))
     stale_days = int(settings["stale_days"])
     page = []
