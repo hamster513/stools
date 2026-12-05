@@ -20,6 +20,8 @@ from stools_db_masking import SECRET, MaskError, dumps, loads
 SOURCE = "stools_source"
 TARGET = "stools_anonymized"
 
+# The search schema is rebuilt locally from the masked module data. Its postings,
+# snippets and identifier lists can contain source values copied from several modules.
 CATALOG = """SELECT coalesce(json_agg(x ORDER BY x.schema,x.name),'[]') FROM (
 SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind,
  (SELECT coalesce(json_agg(json_build_object('name',a.attname,
@@ -30,7 +32,7 @@ SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind,
  LEFT JOIN pg_type et ON et.oid=bt.typelem
  WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped) AS columns
 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname NOT IN ('information_schema','stools_search')
  AND c.relkind IN ('r','p','f','m')) x"""
 
 

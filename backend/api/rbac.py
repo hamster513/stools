@@ -69,7 +69,7 @@ def needed(method: str, path: str) -> tuple[str, str] | None:
     """Область и уровень, которые нужны запросу; None — любой вошедший."""
     # Расчёт по снапшоту не меняет конфигурацию и доступен аудитору.
     read = method in READ_METHODS or (method == "POST" and path in {"/api/toolbox/lookup", "/api/toolbox/certificates/inspect"}) or (method == "POST" and re.fullmatch(r"/api/ksc/snapshots/[0-9]+/firewall/check(?:/batch)?", path) is not None)
-    if method == "POST" and path == "/api/search":
+    if method == "POST" and path in {"/api/search", "/api/search/index"}:
         return None  # каждый источник досье проверяет свои права
     if path.startswith("/api/auth/"):
         return None

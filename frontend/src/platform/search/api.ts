@@ -1,4 +1,4 @@
-import { useMutation } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { api, type ApiRequestError } from '@/api/client'
 interface LookupEvidence {
   id: string; title: string; reason: string; source: string; href: string
@@ -32,6 +32,55 @@ export interface ExposureGraph {
 export interface Dossier { entity: Entity; sections: Section[]; notes: string[]; external_access?: ExposureGraph | null }
 export interface SearchInput { query: string; kind: Kind; entity_id?: string; radar_address?: boolean }
 export interface SearchResult { query: string; matches: Entity[]; dossier: Dossier | null; groups: LookupGroup[]; has_more: boolean; notes: string[] }
-export function useSearch() {
-  return useMutation<SearchResult, ApiRequestError, SearchInput>({ mutationFn: body => api.post('/api/search', body), gcTime: 0 })
+const searchOptions = { gcTime: 0, retry: false, refetchOnWindowFocus: false } as const
+
+export function useSearch(input: SearchInput | null) {
+  return useQuery<SearchResult, ApiRequestError>({
+    ...searchOptions,
+    queryKey: ['search-dossier', input],
+    queryFn: () => api.post('/api/search', input),
+    enabled: input !== null,
+  })
+}
+
+export interface IndexFilters {
+  source?: string
+  history?: 'all' | 'current' | 'archive'
+  since?: string
+  until?: string
+}
+export interface IndexItem {
+  source: string
+  area: string
+  label: string
+  key: string
+  title: string
+  reason: 'exact' | 'name' | 'text' | 'related'
+  snippet: string
+  href: string | null
+  entity_id: string | null
+  observed_at: string | null
+  historical: boolean
+}
+export interface IndexSource {
+  source: string
+  area: string
+  label: string
+  status: 'ready' | 'pending' | 'indexing' | 'error' | 'partial'
+  indexed_at: string | null
+  count: number | null
+  missing?: number
+}
+interface IndexResults {
+  items: IndexItem[]
+  has_more: boolean
+  sources: IndexSource[]
+  total: number | null
+}
+export function useIndexSearch(input: IndexFilters & { query: string; offset?: number; limit?: number; summary: boolean }) {
+  return useQuery<IndexResults, ApiRequestError>({
+    ...searchOptions,
+    queryKey: ['search-index', input],
+    queryFn: () => api.post('/api/search/index', input),
+  })
 }

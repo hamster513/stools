@@ -67,7 +67,10 @@ export function RulesPage({ snapshotId }: { snapshotId: number }) {
   )
   const [searchInput, setSearchInput] = useState(searchParams.get('q') ?? '')
   const q = useDebouncedValue(searchInput, 200)
-  const [openUuid, setOpenUuid] = useState<string | null>(null)
+  const [openUuid, setOpenUuid] = useState<string | null>(() => {
+    const uuid = searchParams.get('uuid') ?? ''
+    return /^[a-z\d][a-z\d_.:-]{0,63}$/i.test(uuid) ? uuid : null
+  })
   const parentRef = useRef<HTMLDivElement>(null)
   const filtersPanel = useFiltersPanel('siem-rules')
   const cols = useColumnWidths('siem-rules-columns', COLUMNS)

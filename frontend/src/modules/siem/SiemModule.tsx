@@ -30,7 +30,7 @@ function latestOf(snapshots: SnapshotListItem[]): SnapshotListItem | null {
 
 /** Маршруты модуля SIEM — всё под /siem. Сессию платформа уже проверила. */
 export function SiemModule() {
-  const { path, navigate } = useRouter()
+  const { path, search, navigate } = useRouter()
 
   // Threat Hunting не привязан к снапшоту правил.
   if (path === '/siem/hunting' || path.startsWith('/siem/hunting/')) {
@@ -58,7 +58,7 @@ export function SiemModule() {
         >
           {section === 'hygiene' && <HygienePage snapshotId={snapshotId} />}
           {section === 'overview' && <OverviewPage snapshotId={snapshotId} />}
-          {section === 'rules' && <RulesPage snapshotId={snapshotId} />}
+          {section === 'rules' && <RulesPage key={path + search} snapshotId={snapshotId} />}
           {section === 'clones' && <ClonesPage snapshotId={snapshotId} />}
           {section === 'attack' && <AttackPage snapshotId={snapshotId} />}
           {section === 'profile' && <ProfilePage snapshotId={snapshotId} />}
@@ -93,8 +93,9 @@ function HuntingRoute() {
     section = `finding-${finding.id}`
     page = <FindingPage id={Number(finding.id)} />
   } else if (path === '/siem/hunting/materials') {
+    const id = new URLSearchParams(search).get('id') ?? ''
     section = path
-    page = <div className="h-full overflow-y-auto p-6"><div className="max-w-4xl"><IntelSection /></div></div>
+    page = <div className="h-full overflow-y-auto p-6"><div className="max-w-4xl"><IntelSection key={id} initialId={/^[a-f\d]{64}$/.test(id) ? id : null} /></div></div>
   } else if (path === '/siem/hunting/library') {
     section = path
     page = <LibraryPage />

@@ -85,9 +85,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     spawn(resume_pending)
     from api.modules.vm.services import host_sbom_worker
     stop_host_sbom = host_sbom_worker.start(get_sessionmaker(), get_settings().data_dir)
+    from api.platform.search.index_worker import start as start_search_index
+    stop_search = start_search_index(get_sessionmaker(), get_settings().data_dir)
     try:
         yield
     finally:
+        stop_search()
         stop_host_sbom()
         scheduler.stop()
 

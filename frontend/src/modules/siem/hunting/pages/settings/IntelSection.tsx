@@ -36,9 +36,9 @@ function Material({ item, close }: { item: IntelDetail; close: () => void }) {
   </article>
 }
 
-export function IntelSection() {
+export function IntelSection({ initialId = null }: { initialId?: string | null } = {}) {
   const [query, setQuery] = useState(''), [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0), [selected, setSelected] = useState<string | null>(null)
+  const [offset, setOffset] = useState(0), [selected, setSelected] = useState<string | null>(initialId)
   const list = useIntel(search, 'rule', offset), detail = useIntelDetail(selected)
   return <section id="materials" className="scroll-mt-6 space-y-4 rounded border border-grid bg-surface p-4">
     <div>
@@ -50,6 +50,9 @@ export function IntelSection() {
       <div className="min-w-40 flex-1"><Field label="Поиск материалов"><input className={FIELD} maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Название, техника ATT&CK, CVE или текст" /></Field></div>
       <Button type="submit">Найти</Button>
     </form>
+    {selected && detail.isPending && <Spinner />}
+    {selected && detail.isError && <ErrorState message={detail.error.message} onRetry={() => detail.refetch()} />}
+    {selected && detail.data && <Material item={detail.data} close={() => setSelected(null)} />}
     {list.isPending && <Spinner />}
     {list.isError && <ErrorState message={list.error.message} onRetry={() => list.refetch()} />}
     {list.data && <>
@@ -61,8 +64,5 @@ export function IntelSection() {
       </li>)}</ul>
       {list.data.total > 20 && <div className="flex items-center gap-2"><Button disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 20))}>Назад</Button><span className="text-xs">{offset + 1}–{Math.min(offset + 20, list.data.total)}</span><Button disabled={offset + 20 >= list.data.total} onClick={() => setOffset(offset + 20)}>Далее</Button></div>}
     </>}
-    {selected && detail.isPending && <Spinner />}
-    {selected && detail.isError && <ErrorState message={detail.error.message} onRetry={() => detail.refetch()} />}
-    {selected && detail.data && <Material item={detail.data} close={() => setSelected(null)} />}
   </section>
 }

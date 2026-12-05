@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { readViewState, viewOwner, writeViewState } from '@/api/listCache'
 import { ArrowLeft, Search, Network, FileText } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { FIELD, Field } from '@/components/ui/Field'
@@ -8,64 +10,83 @@ import { readGraphLookup } from './graph/dossierLink'
 import { EvidenceTable } from './EvidenceTable'
 import { DossierSections } from './DossierSections'
 import { ObjectIcon } from './ObjectIcon'
+import { IndexResults, type IndexPage } from './IndexResults'
 import { GraphWorkspace } from './graph/GraphWorkspace'
 import { useSearch, type Kind, type Entity, type SearchInput } from './api'
 const KINDS: Record<Kind, string> = { auto: 'Любой объект', host: 'Хост', user: 'Пользователь', group: 'Группа', ip: 'IP-адрес', domain: 'Домен', cve: 'CVE' }
 const TYPES = { host: 'Хост', user: 'Пользователь', group: 'Группа' }
+type Mode = 'dossier' | 'graph'
+interface View {
+  lookup: SearchInput
+  page?: IndexPage
+  nested?: boolean
+  mode?: Mode
+}
+
+function SearchForm({ lookup, onSearch }: { lookup?: SearchInput; onSearch: (input: SearchInput) => void }) {
+  const [input, setInput] = useState(lookup?.query ?? '')
+  const [kind, setKind] = useState<Kind>(lookup?.kind ?? 'auto')
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (input.trim()) onSearch({ query: input.trim(), kind })
+  }
+  return <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
+    <div className="w-full min-w-0 sm:min-w-64 sm:flex-1"><Field label="Поисковый запрос"><input className={FIELD} value={input} onChange={e => setInput(e.target.value)} maxLength={255} required autoComplete="off" placeholder="Имя, IP, CVE, название или фрагмент текста" /></Field></div>
+    <div className="w-52"><Field label="Тип объекта для досье"><select className={FIELD} value={kind} onChange={e => setKind(e.target.value as Kind)}>{Object.entries(KINDS).map(([id,title]) => <option key={id} value={id}>{title}</option>)}</select></Field></div>
+    <Button type="submit" variant="primary" disabled={!input.trim()}>Найти</Button>
+  </form>
+}
+
 export function SearchPage() {
   const params = useSearchParams()
-  const { navigate } = useRouter()
-  const entry = useMemo(() => readGraphLookup(params), [params])
-  const opened = useRef<SearchInput | null>(null)
-  const [choice, setChoice] = useState<{ search: number; mode: 'dossier' | 'graph' } | null>(null)
-  const [input, setInput] = useState('')
-  const [kind, setKind] = useState<Kind>('auto')
-  const [history, setHistory] = useState<SearchInput[]>([])
-  const search = useSearch()
-  const { mutate } = search
-  useEffect(() => {
-    if (opened.current === entry) return
-    opened.current = entry
-    if (!entry) return
-    setInput(entry.query)
-    setKind(entry.kind)
-    setHistory([])
-    setChoice(null)
-    mutate(entry)
-  }, [entry, mutate])
+  const { navigate, path, search: locationSearch } = useRouter()
+  const client = useQueryClient()
+  const owner = viewOwner(client)
+  // Only a random handle goes into browser history. Queries and filters live in authenticated session memory.
+  const key: unknown = window.history.state?.stoolsSearchView
+  const view = useMemo<View | null>(() => {
+    const saved = owner && typeof key === 'string' ? readViewState<View>(client, key) : undefined
+    if (saved) return saved
+    const entry = readGraphLookup(params)
+    return entry ? { lookup: entry, mode: 'graph' } : null
+  }, [client, key, owner, params])
+  const lookup = view?.lookup ?? null
+  const search = useSearch(lookup)
   const data = search.data
   const dossier = data?.dossier
-  const mode = choice?.search === search.submittedAt ? choice.mode : entry || dossier?.external_access ? 'graph' : 'dossier'
-  function setMode(mode: 'dossier' | 'graph') { setChoice({ search: search.submittedAt, mode }) }
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    if (entry) navigate('/search', { replace: true })
-    setHistory([])
-    search.mutate({ query: input.trim(), kind })
+  const mode = view?.mode ?? (dossier?.external_access ? 'graph' : 'dossier')
+  function go(next: View, replace = false) {
+    const handle = 'platform-search:' + crypto.getRandomValues(new Uint32Array(2)).join('-')
+    writeViewState(client, handle, owner, next)
+    navigate(replace ? path + locationSearch : '/search', { replace })
+    window.history.replaceState({ ...window.history.state, stoolsSearchView: handle }, '')
   }
-  function open(entity: Entity) {
-    if (search.variables) setHistory(h => [...h, search.variables!])
-    setInput(entity.title); setKind(entity.kind)
-    search.mutate({ query: entity.title, kind: entity.kind, entity_id: entity.id })
+  function submit(input: SearchInput) {
+    if (view?.page && !view.page.offset && Object.values(view.page.filters).every(value => !value) &&
+        lookup?.query === input.query && lookup.kind === input.kind) {
+      void search.refetch()
+      void client.invalidateQueries({ queryKey: ['search-index', { query: input.query }] })
+      return
+    }
+    go({ lookup: input, page: { filters: {}, offset: 0 } })
   }
-  function back() {
-    const previous = history.at(-1)
-    if (!previous) return
-    setHistory(h => h.slice(0, -1)); setInput(previous.query); setKind(previous.kind); search.mutate(previous)
-  }
+  function openLookup(input: SearchInput) { go({ lookup: input, nested: true }) }
+  function open(entity: Entity) { openLookup({ query: entity.title, kind: entity.kind, entity_id: entity.id }) }
+  function setMode(mode: Mode) { if (view) go({ ...view, mode }, true) }
   const groups = data?.groups.filter(g => g.items.length) ?? []
-  return <div className="h-full overflow-y-auto p-4 sm:p-6"><div className={`mx-auto w-full min-w-0 space-y-6 ${dossier && mode === 'graph' ? '' : 'max-w-7xl'}`}>
+  return <div className="h-full overflow-y-auto p-4 sm:p-6"><div className={`mx-auto w-full min-w-0 space-y-6 ${dossier && !view?.page && mode === 'graph' ? '' : 'max-w-7xl'}`}>
     <header><h1 className="flex items-center gap-2 text-xl font-semibold"><Search size={22} aria-hidden />Поиск</h1>
-      <p className="mt-2 text-sm text-text-secondary">Всё известное о хосте, пользователе, группе или угрозе — по собранным данным STools.</p></header>
-    <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
-      <div className="min-w-64 flex-1"><Field label="Имя, IP, логин, UPN, SID или CVE"><input className={FIELD} value={input} onChange={e => setInput(e.target.value)} maxLength={255} required autoComplete="off" placeholder="srv01 · DOMAIN\user · user@company.ru · Domain Admins" /></Field></div>
-      <div className="w-52"><Field label="Тип объекта"><select className={FIELD} value={kind} onChange={e => setKind(e.target.value as Kind)}>{Object.entries(KINDS).map(([id,title]) => <option key={id} value={id}>{title}</option>)}</select></Field></div>
-      <Button type="submit" loading={search.isPending} disabled={!input.trim() || search.isPending}>Найти</Button>
-    </form>
-    {search.isError && <ErrorState message={search.error.message} onRetry={() => search.variables && search.mutate(search.variables)} />}
-    {search.isPending && <p role="status" className="text-sm text-text-secondary">Собираем досье из доступных источников…</p>}
-    {!search.isPending && !search.isError && data && <>
-      {history.length > 0 && <button onClick={back} className="inline-flex items-center gap-1 text-sm text-primary"><ArrowLeft size={14} />Назад к результату</button>}
+      <p className="mt-2 text-sm text-text-secondary">Ищите по идентификатору, названию и тексту в доступных источниках STools.</p></header>
+    <SearchForm key={JSON.stringify(lookup)} lookup={lookup ?? undefined} onSearch={submit} />
+    {view?.nested && <button onClick={() => window.history.back()} className="inline-flex items-center gap-1 text-sm text-primary hover:underline"><ArrowLeft size={14} aria-hidden />Назад к результату</button>}
+    {view?.page && dossier && <section className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-grid py-3">
+      <ObjectIcon kind={dossier.entity.kind} /><span className="text-sm">{TYPES[dossier.entity.kind]} · <strong>{dossier.entity.title}</strong></span>
+      <Button onClick={() => openLookup(view.lookup)}>Открыть досье и граф</Button>
+    </section>}
+    {view?.page && <IndexResults query={view.lookup.query} page={view.page} onPage={page => go({ ...view, page })} onOpen={openLookup} />}
+    {view && search.isError && <section><h2 className="mb-2 font-medium">Поиск объекта для досье</h2><ErrorState message={search.error.message} onRetry={() => { void search.refetch() }} /></section>}
+    {view && search.isPending && <p role="status" className="text-sm text-text-secondary">Собираем досье из доступных источников…</p>}
+    {view && data && <>
       {data.notes.map(note => <p key={note} className="text-sm text-text-secondary">{note}</p>)}
       {data.matches.length > 1 && dossier && <details className="text-sm"><summary className="cursor-pointer">Активы с этим адресом ({data.matches.length}{data.has_more ? '+' : ''})</summary>
         <ul className="mt-2 space-y-1">{data.matches.map(entity => <li key={entity.id}><button className="text-primary hover:underline" onClick={() => open(entity)}>{entity.title}</button></li>)}</ul>
@@ -74,7 +95,7 @@ export function SearchPage() {
         <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="text-xs text-text-secondary"><tr><th className="py-2">Объект</th><th>Тип</th><th>Домен / идентификаторы</th></tr></thead><tbody>{data.matches.map(e => <tr key={e.id} className="border-t border-grid"><td className="py-3 pr-4"><button className="text-primary hover:underline" onClick={() => open(e)}>{e.title}</button></td><td className="pr-4">{TYPES[e.kind]}</td><td>{[e.domain,...e.facts.filter(f => ['IP','Логин','SID','UPN'].includes(f.label)).map(f => f.value)].filter(Boolean).join(' · ')}</td></tr>)}</tbody></table></div>
         {data.has_more && <p className="text-xs text-text-secondary">Показаны первые 20 объектов. Уточните домен, UPN или SID.</p>}
       </section>}
-      {dossier && <>
+      {dossier && !view.page && <>
         <section className="border-y border-grid py-4"><div className="flex flex-wrap items-baseline gap-3"><ObjectIcon kind={dossier.entity.kind} /><span className="text-xs text-text-secondary">{TYPES[dossier.entity.kind]}</span><h2 className="break-all text-lg font-semibold">{dossier.entity.title}</h2><Link to={dossier.entity.href} className="text-xs text-primary hover:underline">Открыть источник ↗</Link></div>
           <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-sm">{[...(dossier.entity.domain ? [{label:'Домен',value:dossier.entity.domain}] : []),...dossier.entity.facts].map(f => <div key={f.label}><dt className="inline text-text-secondary">{f.label}: </dt><dd className="inline break-all">{f.value}</dd></div>)}</dl>
         </section>
@@ -82,13 +103,13 @@ export function SearchPage() {
           <Button aria-pressed={mode === 'dossier'} variant={mode === 'dossier' ? 'primary' : 'secondary'} onClick={() => setMode('dossier')}><FileText size={15} />Досье</Button>
           <Button aria-pressed={mode === 'graph'} variant={mode === 'graph' ? 'primary' : 'secondary'} onClick={() => setMode('graph')}><Network size={15} />Граф</Button>
         </div>
-        <div hidden={mode !== 'graph'}><GraphWorkspace key={`${dossier.entity.id}:${search.submittedAt}`} dossier={dossier} /></div>
+        <div hidden={mode !== 'graph'}><GraphWorkspace key={`${dossier.entity.id}:${search.dataUpdatedAt}`} dossier={dossier} /></div>
         <div hidden={mode !== 'dossier'} className="space-y-6">
-        <DossierSections key={`${dossier.entity.id}:${search.submittedAt}`} dossier={dossier} onOpen={open} />
+        <DossierSections key={`${dossier.entity.id}:${search.dataUpdatedAt}`} dossier={dossier} onOpen={open} />
         </div>
       </>}
       {!data.matches.length && groups.map(g => <section key={g.id}><h2 className="font-semibold">{g.title}</h2><p className="my-2 text-xs text-text-secondary">{g.note}</p><EvidenceTable rows={g.items} onOpen={open} />{g.has_more && <p className="text-xs text-text-secondary">Первые 20 совпадений. Уточните запрос или откройте источник.</p>}</section>)}
-      {!dossier && !data.matches.length && !groups.length && <p className="text-sm text-text-secondary">Совпадений в доступных данных нет. Попробуйте другой идентификатор или тип объекта.</p>}
+      {!view.page && !dossier && !data.matches.length && !groups.length && <p className="text-sm text-text-secondary">Совпадений в доступных данных нет. Попробуйте другой идентификатор или тип объекта.</p>}
       {!data.matches.length && data.groups.some(g => g.status === 'denied') && <p className="text-xs text-text-secondary">Часть источников недоступна по вашим правам: {data.groups.filter(g => g.status === 'denied').map(g => g.title).join(', ')}.</p>}
     </>}
   </div></div>

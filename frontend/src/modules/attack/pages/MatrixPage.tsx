@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, FileChartColumn, Swords } from 'lucide-react'
 import { ApiRequestError } from '@/api/client'
 import { useAttackMatrix } from '@/modules/attack/api/queries'
@@ -18,6 +18,7 @@ import { plural } from '@/modules/attack/lib/plural'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { FullPageSpinner } from '@/components/ui/Spinner'
 import { cn } from '@/lib/cn'
+import { useSearchParams } from '@/lib/router'
 import { tint } from '@/lib/tint'
 import { TechniqueDrawer } from '../components/TechniqueDrawer'
 
@@ -66,6 +67,7 @@ const COVERAGE_OFF = 'Слой покрытия выключен: закрыто
 
 export function MatrixPage() {
   const matrix = useAttackMatrix()
+  const params = useSearchParams()
   if (matrix.isLoading) return <FullPageSpinner />
   if (matrix.isError || !matrix.data) {
     const message =
@@ -77,10 +79,13 @@ export function MatrixPage() {
     )
   }
 
-  return <LoadedMatrix data={matrix.data} />
+  const raw = params.get('technique')?.toUpperCase() ?? ''
+  const technique = /^T\d{4}(?:\.\d{3})?$/.test(raw) ? raw : null
+  const tactic = params.get('tactic')
+  return <LoadedMatrix key={JSON.stringify([technique, tactic])} data={matrix.data} technique={technique} tactic={tactic} />
 }
 
-function LoadedMatrix({ data }: { data: AttackMatrix }) {
+function LoadedMatrix({ data, technique, tactic: targetTactic }: { data: AttackMatrix; technique: string | null; tactic: string | null }) {
   //: Слои: пусто — значит «как пришло», доступные включены.
   const [enabled, setEnabled] = useState<Record<string, boolean>>({})
   const [coverageFilter, setCoverageFilter] = useState<Coverage | null>(null)
@@ -90,7 +95,13 @@ function LoadedMatrix({ data }: { data: AttackMatrix }) {
   const [onlyRu, setOnlyRu] = useState(false)
   const [onlyWw, setOnlyWw] = useState(false)
   const [overlay, setOverlay] = useState(false)
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(technique)
+  const tacticHeading = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!targetTactic || technique) return
+    tacticHeading.current?.scrollIntoView({ block: 'nearest', inline: 'center' })
+    tacticHeading.current?.focus({ preventScroll: true })
+  }, [targetTactic, technique])
 
   const view = useMemo(() => matrixView(data, {
     enabled, coverage: coverageFilter, exposed: onlyExposed, gaps: onlyGaps, ru: onlyRu, world: onlyWw, overlay,
@@ -373,7 +384,8 @@ function LoadedMatrix({ data }: { data: AttackMatrix }) {
             const blind = overlay && tactic.observable && state === 'Без покрытия'
             return (
               <div key={tactic.shortname} className="flex w-40 shrink-0 flex-col gap-px">
-                <div className={cn('sticky top-0 z-10 px-2 py-2', blind ? 'bg-actor/20' : 'bg-surface')}>
+                <div ref={tactic.shortname === targetTactic ? tacticHeading : undefined} tabIndex={tactic.shortname === targetTactic ? -1 : undefined}
+                  className={cn('sticky top-0 z-10 px-2 py-2', blind ? 'bg-actor/20' : 'bg-surface', tactic.shortname === targetTactic && 'ring-2 ring-inset ring-focus-ring')}>
                   <div className="text-[11px] font-semibold text-text">
                     {tacticLabel(tactic.shortname)}
                   </div>
