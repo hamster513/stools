@@ -104,6 +104,15 @@ class DestinationIndex:
         unresolved = (bool(entries) and not matches) or port in self.hints.get((address, proto), ())
         return matches, unresolved
 
+    def target_hop(self, target, owner, proto, scheme, stream):
+        address = _address(target) if not target.get('dynamic') else None
+        matches, unresolved = set(), False
+        if address and (target.get('port') or address.startswith('unix:')):
+            http = scheme in ('http', 'https', 'grpc', 'grpcs')
+            tls = scheme in ('https', 'grpcs') if http else None
+            matches, unresolved = self._next(address, target.get('port'), owner, proto, tls, http or stream)
+        return address, matches, unresolved
+
     def branches_for(self, node):
         if node in self.branches:
             return self.branches[node]
@@ -125,7 +134,6 @@ class DestinationIndex:
                 continue
             destination = route.get('destination', '')
             scheme = destination.partition('://')[0].lower()
-            http = scheme in ('http', 'https', 'grpc', 'grpcs')
             transport = scheme if '://' in destination else proto
             targets = route.get('targets', [])
             if not targets:
@@ -133,14 +141,10 @@ class DestinationIndex:
             for target in targets:
                 if 'down' in target.get('parameters', '').split():
                     continue
-                address = _address(target) if not target.get('dynamic') else None
+                address, matches, unresolved = self.target_hop(target, owner, proto, scheme, stream)
                 if not address:
                     partial = True
                     continue
-                matches, unresolved = set(), False
-                if target.get('port') or address.startswith('unix:'):
-                    tls = scheme in ('https', 'grpcs') if http else None
-                    matches, unresolved = self._next(address, target.get('port'), owner, proto, tls, http or stream)
                 partial |= unresolved
                 if matches:
                     edges.update((n, address) for n in matches)

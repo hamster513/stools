@@ -151,6 +151,31 @@ def destination_hosts(db: Session, endpoints: set[tuple[str, str]], catalog: lis
     return matches
 
 
+def exact_destination_assets(db: Session, endpoints: set[tuple[str, str]]) -> dict:
+    """Count all exact asset candidates, including unnamed ones, before attaching VM risk."""
+    ips, names = set(), set()
+    for address, owner in endpoints:
+        value = owner or address
+        try:
+            ips.add(str(ip_address(value)))
+        except ValueError:
+            names.add(value.lower().rstrip('.'))
+    if not (ips or names):
+        return {}
+    sql = """WITH wanted(ip) AS (SELECT unnest(CAST(:ips AS text[]))), """ + _ASSETS + """
+        candidates AS (
+            SELECT ip AS key,id,coalesce(name,ip) AS label FROM named_assets
+            UNION
+            SELECT n.key,a.id,coalesce(nullif(a.fqdn,''),nullif(a.name,''),a.ip) AS label
+            FROM unnest(CAST(:names AS text[])) n(key) JOIN asset a ON
+              (lower(rtrim(a.name,'.'))=n.key OR lower(rtrim(a.fqdn,'.'))=n.key)
+            WHERE a.merged_into IS NULL
+        )
+        SELECT key,count(DISTINCT id),min(id),min(label) FROM candidates GROUP BY key"""
+    return {key: (count > 1, {'source': 'asset', 'id': asset_id, 'name': label} if count == 1 else None)
+            for key, count, asset_id, label in db.execute(text(sql), {'ips': sorted(ips), 'names': sorted(names)})}
+
+
 def group_destination_hosts(endpoints, matches):
     grouped = {}
     for address, owner in endpoints:

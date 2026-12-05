@@ -392,6 +392,8 @@ def test_module_level_matrix(monkeypatch: pytest.MonkeyPatch, client_as: Any, ar
             "/api/assets/assets/{asset_id}/nat",
         ):
             expect_403 = True  # Для SBOM и уязвимостей нужен VM read, для NAT — Radar read.
+        if route_path == "/api/radar/domains/{name}/applications":
+            expect_403 = True  # Домен и связанные активы требуют также Assets read.
         got = client.request(method, _sample(route, route_path)).status_code
         if (got == 403) != expect_403:
             mismatches.append((method, route_path, "403" if expect_403 else "не 403", got))

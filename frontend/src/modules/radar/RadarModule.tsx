@@ -7,6 +7,7 @@ import { FIELD } from '@/components/ui/Field'
 import { Link, Redirect, useRouter } from '@/lib/router'
 import { useCan } from '@/lib/can'
 import { dateText, useServers } from './api'
+import { DomainsPage } from './DomainsPage'
 import { PathsPage } from './PathsPage'
 import { InternetPublication } from './InternetPublication'
 import { ScanFactoryPage } from './ScanFactory'
@@ -35,6 +36,7 @@ function ServersPage() {
 const sections: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/radar', label: 'Обзор', icon: List },
   { to: '/radar/access', label: 'Доступ из интернета', icon: Globe },
+  { to: '/radar/domains', label: 'Домены/Приложения', icon: Globe },
   { to: '/radar/paths', label: 'Пути к приложениям', icon: Network },
   { to: '/radar/nginx', label: 'Конфиги reverse proxy (nginx)', icon: Server },
   { to: '/radar/nettrace', label: 'NetTrace', icon: Cable },
@@ -63,6 +65,7 @@ export function RadarModule() {
       {!nginx && <h1 className="text-xl font-semibold">{scanHosts ? 'Хосты ScanFactory' : section.label}</h1>}
       {scanHosts ? <ScanFactoryPage /> : nginx ? <SnapshotPage key={nginx[1]} id={Number(nginx[1])} />
         : check ? <InternetPublication key={path} device={Number(check[1])} index={Number(check[2])} />
+        : section.to === '/radar/domains' ? <DomainsPage />
         : section.to === '/radar/nginx' ? <ServersPage /> : section.to === '/radar/nettrace' ? <NettracePage />
         : <PathsPage key={section.to} section={section.to} />}
     </div></div>
