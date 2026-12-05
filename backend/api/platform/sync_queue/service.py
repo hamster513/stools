@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from api.platform.services.access import Access, allows
@@ -148,8 +149,13 @@ def enqueue(db: Session, roots: list[dict[str, Any]], *, actor: str, user_id: in
         {"roots": requests, "user_id": user_id, "origin": origin}, sort_keys=True
     ).encode()).hexdigest()
     if reuse_active:
-        previous = db.scalar(select(SyncRun).where(SyncRun.fingerprint == fingerprint, SyncRun.status.in_(ACTIVE))
-                             .order_by(SyncRun.id).limit(1))
+        # Several active runs can share the roots after a dependency change.
+        # Match the complete authorized plan against the frozen steps of each run.
+        dependencies = {key: graph.get(key, []) for key in plan}
+        stored = func.jsonb_object_agg(SyncStep.key, SyncStep.dependencies, type_=JSONB)
+        previous = db.scalar(select(SyncRun).join(SyncStep, SyncStep.run_id == SyncRun.id)
+                             .where(SyncRun.fingerprint == fingerprint, SyncRun.status.in_(ACTIVE))
+                             .group_by(SyncRun.id).having(stored == dependencies).order_by(SyncRun.id).limit(1))
         if previous is not None:
             if commit:
                 db.commit()

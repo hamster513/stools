@@ -4,7 +4,7 @@ import datetime as dt
 import pytest
 from sqlalchemy import select
 
-from api.platform.sync_queue import worker
+from api.platform.sync_queue import service, worker
 from api.platform.sync_queue.adapters import JobRef
 from api.platform.sync_queue.models import SyncJob, SyncRun, SyncStep
 
@@ -60,6 +60,43 @@ def test_permissions_include_dependencies_and_history(client_as, auth_client):
     run = enqueue(auth_client, A)
     assert analyst.get(f"{URL}/{run['id']}").status_code == 404
     assert client_as({"vm": "read"}).post(URL, json={"tasks": [A]}).status_code == 403
+
+
+def test_mixed_run_visibility_and_actions(client_as, auth_client, db_session, monkeypatch):
+    fake_jobs(monkeypatch, db_session)
+    editor = client_as({"assets": "write"})
+    reader = client_as({"assets": "read"})
+    admin = client_as({"assets": "admin"})
+    assert dependencies(admin, C).status_code == 200
+    own = enqueue(editor, C)
+    mixed = enqueue(auth_client, C, A)
+    for client in (reader, editor, admin):
+        visible = client.get(URL).json()["items"]
+        assert [run["id"] for run in visible] == [own["id"]]
+        for suffix in ("", "/cancel", "/retry"):
+            method = "POST" if suffix else "GET"
+            assert client.request(method, f"{URL}/{mixed['id']}{suffix}").status_code == 404
+    assert reader.post(URL, json={"tasks": [C]}).status_code == 403
+    assert reader.post(f"{URL}/{own['id']}/cancel").status_code == 403
+    assert editor.post(f"{URL}/{own['id']}/cancel").status_code == 200
+    worker.dispatch(db_session)
+    assert reader.post(f"{URL}/{own['id']}/retry").status_code == 403
+    assert editor.post(f"{URL}/{own['id']}/retry").status_code == 202
+
+
+def test_reused_run_respects_current_visibility(db_session, auth_client):
+    roots = [{"key": key(C)}]
+    assert dependencies(auth_client, C, (A, 60)).status_code == 200
+    old = service.enqueue(db_session, roots, actor="tester", access={"assets": "write", "vm": "admin"})
+    assert dependencies(auth_client, C).status_code == 200
+    access = {"assets": "write"}
+    current = service.enqueue(db_session, roots, actor="tester", access=access)
+    assert current.id != old.id
+    assert service.visible(db_session, current, access)
+    assert [step.key for step in service.steps(db_session, current)] == [key(C)]
+    assert service.enqueue(db_session, roots, actor="tester", access=access).id == current.id
+    assert dependencies(auth_client, C, (A, 60)).status_code == 200
+    assert service.enqueue(db_session, roots, actor="tester", access={"assets": "write", "vm": "admin"}).id == old.id
 
 
 def fake_jobs(monkeypatch, db_session):

@@ -424,14 +424,44 @@ SETTINGS_ROUTES = [(r, p, m) for r, p, m in ROUTES if p.startswith("/api/setting
 
 
 @pytest.mark.parametrize("level", ["deny", "read", "admin"])
-def test_platform_level_sweep(monkeypatch: pytest.MonkeyPatch, client_as: Any, level: str) -> None:
+def test_platform_level_sweep(monkeypatch: pytest.MonkeyPatch, client_as: Any, auth_client: Any, level: str) -> None:
     """Роль «только platform=level»: все ручки /api/settings/ по §1.2."""
     _no_background(monkeypatch)
     assert len(SETTINGS_ROUTES) >= 20
     client = client_as({"platform": level})
     access = {"platform": level}
+    # The queue authorizes the modules of the actual tasks, including dependencies.
+    task = {"module": "assets", "kind": "sync", "target_id": 0}
+    runs = "/api/settings/sync-runs"
+    created = auth_client.post(runs, json={"tasks": [task]})
+    assert created.status_code == 202
+    run_id = created.json()["id"]
+    detail = f"{runs}/{{run_id}}"
+    queue_cases = {
+        ("GET", "/api/settings/sync-tasks"): (200, None),
+        ("GET", "/api/settings/sync-activity"): (200, None),
+        ("GET", runs): (200, None),
+        ("POST", runs): (403, {"tasks": [task]}),
+        ("GET", detail): (404, None),
+        ("POST", f"{detail}/cancel"): (404, None),
+        ("POST", f"{detail}/retry"): (404, None),
+        ("PUT", "/api/settings/schedules/{module}/{kind}/{target_id}/dependencies"): (403, {"dependencies": []}),
+    }
     mismatches = []
     for route, route_path, method in SETTINGS_ROUTES:
+        case = queue_cases.pop((method, route_path), None)
+        if case is not None:
+            expected, body = case
+            response = client.request(method, route_path.format(run_id=run_id, **task), json=body)
+            assert response.status_code == expected, (method, route_path, level)
+            if method == "GET" and route_path == runs:
+                assert run_id not in {row["id"] for row in response.json()["items"]}
+            elif route_path.endswith("/sync-tasks"):
+                modules = {row["module"] for row in response.json()["items"]}
+                assert modules == (set() if level == "deny" else {"platform"})
+            elif route_path.endswith("/sync-activity"):
+                assert all(row["run_id"] != run_id for row in response.json()["actual"])
+            continue
         need = _platform_need(method, _sample(route, route_path))
         expect_403 = need is not None and not allows(access, *need)
         if route_path.startswith("/api/settings/diagnostics/"):
@@ -439,6 +469,7 @@ def test_platform_level_sweep(monkeypatch: pytest.MonkeyPatch, client_as: Any, l
         got = client.request(method, _sample(route, route_path)).status_code
         if (got == 403) != expect_403:
             mismatches.append((method, route_path, "403" if expect_403 else "не 403", got))
+    assert not queue_cases, "A queue route disappeared from the settings sweep"
     assert mismatches == [], "\n".join(map(str, mismatches))
 
 
