@@ -8,6 +8,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { FullPageSpinner } from '@/components/ui/Spinner'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoginPage } from '@/pages/LoginPage'
+import { ChangeAnalysisPage } from '@/platform/changes/ChangeHistory'
 import { SearchPage } from '@/platform/search/SearchPage'
 import { atLeast, type Area } from '@/platform/access/types'
 import { HelpPage } from '@/help/pages/HelpPage'
@@ -103,6 +104,7 @@ function AuthorizedRoutes({ me }: { me: MeResponse }) {
   const legacy = legacyPath(path, search + window.location.hash)
   if (legacy) return <Redirect to={legacy} />
 
+  if (path === '/changes') return <AppShell><ChangeAnalysisPage /></AppShell>
   if (path === '/search' || path === '/search/') return <AppShell><SearchPage /></AppShell>
 
   // Общие настройки — не модуль: они над модулями и живут в своей оболочке.

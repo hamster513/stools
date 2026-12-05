@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { FIELD, Field } from '@/components/ui/Field'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { Link, useRouter, useSearchParams } from '@/lib/router'
+import { ChangeHistory } from '@/platform/changes/ChangeHistory'
 import { readGraphLookup } from './graph/dossierLink'
 import { EvidenceTable } from './EvidenceTable'
 import { DossierSections } from './DossierSections'
@@ -15,7 +16,7 @@ import { GraphWorkspace } from './graph/GraphWorkspace'
 import { useSearch, type Kind, type Entity, type SearchInput } from './api'
 const KINDS: Record<Kind, string> = { auto: 'Любой объект', host: 'Хост', user: 'Пользователь', group: 'Группа', ip: 'IP-адрес', domain: 'Домен', cve: 'CVE' }
 const TYPES = { host: 'Хост', user: 'Пользователь', group: 'Группа' }
-type Mode = 'dossier' | 'graph'
+type Mode = 'dossier' | 'graph' | 'changes'
 interface View {
   lookup: SearchInput
   page?: IndexPage
@@ -47,8 +48,11 @@ export function SearchPage() {
   const view = useMemo<View | null>(() => {
     const saved = owner && typeof key === 'string' ? readViewState<View>(client, key) : undefined
     if (saved) return saved
-    const entry = readGraphLookup(params)
-    return entry ? { lookup: entry, mode: 'graph' } : null
+    const changes = params.get('view') === 'changes'
+    const lookupParams = new URLSearchParams(params)
+    if (changes) lookupParams.set('view', 'graph')
+    const entry = readGraphLookup(lookupParams)
+    return entry ? { lookup: entry, mode: changes ? 'changes' : 'graph' } : null
   }, [client, key, owner, params])
   const lookup = view?.lookup ?? null
   const search = useSearch(lookup)
@@ -99,10 +103,12 @@ export function SearchPage() {
         <section className="border-y border-grid py-4"><div className="flex flex-wrap items-baseline gap-3"><ObjectIcon kind={dossier.entity.kind} /><span className="text-xs text-text-secondary">{TYPES[dossier.entity.kind]}</span><h2 className="break-all text-lg font-semibold">{dossier.entity.title}</h2><Link to={dossier.entity.href} className="text-xs text-primary hover:underline">Открыть источник ↗</Link></div>
           <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-sm">{[...(dossier.entity.domain ? [{label:'Домен',value:dossier.entity.domain}] : []),...dossier.entity.facts].map(f => <div key={f.label}><dt className="inline text-text-secondary">{f.label}: </dt><dd className="inline break-all">{f.value}</dd></div>)}</dl>
         </section>
-        <div role="group" aria-label="Режим просмотра" className="flex gap-2">
+        <div role="group" aria-label="Режим просмотра" className="flex flex-wrap gap-2">
           <Button aria-pressed={mode === 'dossier'} variant={mode === 'dossier' ? 'primary' : 'secondary'} onClick={() => setMode('dossier')}><FileText size={15} />Досье</Button>
+          {dossier.entity.kind === 'host' && <Button aria-pressed={mode === 'changes'} variant={mode === 'changes' ? 'primary' : 'secondary'} onClick={() => setMode('changes')}>Изменения</Button>}
           <Button aria-pressed={mode === 'graph'} variant={mode === 'graph' ? 'primary' : 'secondary'} onClick={() => setMode('graph')}><Network size={15} />Граф</Button>
         </div>
+        {mode === 'changes' && dossier.entity.kind === 'host' && <ChangeHistory key={dossier.entity.id} hostId={Number(dossier.entity.id.split(':')[1])} />}
         <div hidden={mode !== 'graph'}><GraphWorkspace key={dossier.entity.id} dossier={dossier} /></div>
         <div hidden={mode !== 'dossier'} className="space-y-6">
         <DossierSections key={`${dossier.entity.id}:${search.dataUpdatedAt}`} dossier={dossier} onOpen={open} />

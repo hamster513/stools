@@ -111,7 +111,55 @@ export function EvaluationDetail({ id, publication, deviceId }: { id: number; pu
   </section>
 }
 
+interface SavedDevice {
+  snapshot_id: number
+  snapshot_set_id: string
+  collected_at: string
+  name: string
+  device_id: string
+  policy_id: string | null
+  status: string | null
+  total: number | null
+  items: Record<string, unknown>[]
+}
+
+function SavedDevicePage({ snapshotId, deviceId }: { snapshotId: string; deviceId: string }) {
+  const [offset, setOffset] = useState(0)
+  const limit = 20
+  const query = useQuery({
+    queryKey: ['radar', 'nettrace', 'saved-device', snapshotId, deviceId, offset],
+    queryFn: () => api.get<SavedDevice>(`${NETTRACE}/snapshots/${snapshotId}/devices/${encodeURIComponent(deviceId)}?offset=${offset}&limit=${limit}`),
+  })
+  if (query.isPending) return <p role="status">Загрузка снимка NetTrace…</p>
+  if (query.error) return <p role="alert">{query.error.message}</p>
+  const saved = query.data
+  return <section className="space-y-3 rounded border border-border p-4">
+    <h2 className="break-all font-semibold">{saved.name} · снимок #{saved.snapshot_id}</h2>
+    <p className="break-all text-sm text-text-secondary">Синхронизация {dateText(saved.collected_at)} · набор {saved.snapshot_set_id} · устройство {saved.device_id}{saved.policy_id && <> · снимок политик {saved.policy_id}</>}</p>
+    <h3 className="font-semibold">Публикации NAT{saved.total !== null && ` · ${saved.total}`}</h3>
+    {saved.status !== 'ok' && <p className="text-sm">{publicationStatuses[saved.status ?? ''] ?? 'Статус публикаций неизвестен'}</p>}
+    {saved.total === null ? <p>Секция публикаций отсутствует в снимке.</p> : saved.total === 0 && saved.status === 'ok' && <p>В этом снимке нет публикаций NAT.</p>}
+    {saved.items.map((row, i) => <details key={offset + i} className="rounded border border-border p-2">
+      <summary className="cursor-pointer break-all text-sm">{display(row.external)} → {display(row.internal)} · {display(row.protocol)} / {display(row.ports)}</summary>
+      <div className="mt-2"><Values value={row} /></div>
+    </details>)}
+    {saved.total !== null && saved.total > limit && <div className="flex items-center gap-3">
+      <Button disabled={offset === 0} onClick={() => setOffset(offset - limit)}>Назад</Button>
+      <span className="text-sm">{offset + 1}–{Math.min(offset + limit, saved.total)} из {saved.total}</span>
+      <Button disabled={offset + limit >= saved.total} onClick={() => setOffset(offset + limit)}>Далее</Button>
+    </div>}
+  </section>
+}
+
 export function NettracePage() {
+  const { path } = useRouter()
+  const saved = /^\/radar\/nettrace\/snapshots\/([1-9]\d*)\/devices\/([\w-]+)$/.exec(path)
+  if (saved) return <SavedDevicePage key={path} snapshotId={saved[1]} deviceId={saved[2]} />
+  if (path.startsWith('/radar/nettrace/snapshots/')) return <p role="alert">Некорректная ссылка на снимок NetTrace.</p>
+  return <CurrentNettracePage />
+}
+
+function CurrentNettracePage() {
   const { write } = useCan('radar')
   const { path, search: prefill, navigate } = useRouter()
   const [search, setSearch] = useState('')

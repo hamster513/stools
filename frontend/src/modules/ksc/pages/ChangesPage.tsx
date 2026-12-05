@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { FilterX, History } from 'lucide-react'
 import { ApiRequestError } from '@/api/client'
+import { useSearchParams } from '@/lib/router'
 import { useChanges, useServers } from '@/modules/ksc/api/queries'
 import {
   CHANGE_ACTION_LABELS,
@@ -157,7 +158,7 @@ export function ChangesList({ serverId, policyId, snapshotId }: { serverId: numb
   const snapshots = first?.snapshots ?? []
   // Строка о снапшоте — про один снапшот: выбранный (первый из выбранных) или последний.
   const shown = snapshotId ?? filters.snapshot?.[0]
-  const current = (shown !== undefined ? snapshots.find((s) => s.id === shown) : undefined) ?? snapshots[0]
+  const current = shown === undefined ? snapshots[0] : snapshots.find((s) => s.id === shown)
   // Счётчики считаются по отфильтрованному набору: ушедшие в ноль значения панель помнит, иначе второе не выбрать.
   const remembered = useRememberedFacets(facets ? { kind: facetValues(facets.kind, false), action: facetValues(facets.action, false) } : undefined)
 
@@ -180,6 +181,7 @@ export function ChangesList({ serverId, policyId, snapshotId }: { serverId: numb
         <div className="font-mono text-xs tabular-nums text-text-secondary">{first ? first.total : '…'}</div>
         {!filtersPanel.open && <FilterChips chips={chips} />}
       </div>
+      {snapshotId !== undefined && first && !current && <p role="alert" className="px-4 py-2 text-sm">Снимок #{snapshotId} отсутствует у этого сервера.</p>}
       {current && <SnapshotLine snap={current} all={snapshots} inPolicy={inPolicy} />}
       <div className="flex min-h-0 flex-1">
         {filtersPanel.open && (
@@ -224,13 +226,18 @@ export function ChangesList({ serverId, policyId, snapshotId }: { serverId: numb
 }
 
 export function ChangesPage({ serverId }: { serverId: number }) {
+  const raw = useSearchParams().get('snapshot')
+  const snapshotId = raw === null ? undefined : Number(raw)
+  if (raw !== null && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(snapshotId))) {
+    return <p role="alert" className="p-4">Некорректный номер снимка KSC.</p>
+  }
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex shrink-0 items-baseline gap-3 border-b border-grid bg-surface px-4 py-2.5">
         <h1 className="text-sm font-semibold text-text">Изменения</h1>
         <span className="text-xs text-text-secondary">разница между соседними сборами, от новых к старым</span>
       </header>
-      <div className="min-h-0 flex-1"><ChangesList serverId={serverId} /></div>
+      <div className="min-h-0 flex-1"><ChangesList key={snapshotId ?? "all"} serverId={serverId} snapshotId={snapshotId} /></div>
     </div>
   )
 }

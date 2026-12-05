@@ -184,6 +184,31 @@ def save_clusters(payload: clusters.ClusterUpdate, db: DB, user: User, request: 
 
 
 
+@router.get('/snapshots/{snapshot_id}/devices/{device_id}')
+def saved_device(snapshot_id: int, device_id: str, db: DB, offset: int = Query(0, ge=0),
+                 limit: int = Query(20, ge=1, le=100)) -> dict[str, Any]:
+    query = text("""
+        SELECT s.id AS snapshot_id, s.snapshot_set_id, s.generation, s.collected_at, d.name, d.device_id,
+               d.document #>> '{publications_meta,status}' AS status,
+               d.document #>> '{publications_meta,snapshot,id}' AS policy_id,
+               CASE WHEN jsonb_typeof(d.document->'publications') = 'array'
+                    THEN jsonb_array_length(d.document->'publications') END AS total,
+               CASE WHEN jsonb_typeof(d.document->'publications') = 'array'
+                    THEN jsonb_path_query_array(d.document->'publications', CAST(:page AS jsonpath))
+                    ELSE '[]'::jsonb END AS items
+        FROM radar_nettrace_snapshot s JOIN radar_nettrace_device d ON d.snapshot_id = s.id
+        WHERE s.id = :snapshot_id AND d.device_id = :device_id LIMIT 2
+    """)
+    rows = db.execute(query, {'snapshot_id': snapshot_id, 'device_id': device_id,
+                              'page': f'$[{offset} to {offset + limit - 1}]'}).mappings().all()
+    if len(rows) != 1:
+        raise HTTPException(404, 'Устройство отсутствует или неоднозначно в выбранном снимке NetTrace')
+    result = dict(rows[0])
+    fields = ('external', 'internal', 'ports', 'protocol', 'kind', 'nat_rule_id')
+    result['items'] = [{k: row[k] for k in fields if k in row} for row in result['items'] if isinstance(row, dict)]
+    return result
+
+
 @router.get('/devices/{device_id}')
 def device(device_id: int, db: DB, grouped: bool = False) -> dict[str, Any]:
     row = db.get(NettraceConfig, 1)
