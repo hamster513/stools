@@ -83,7 +83,7 @@ export function SearchPage() {
       <ObjectIcon kind={dossier.entity.kind} /><span className="text-sm">{TYPES[dossier.entity.kind]} · <strong>{dossier.entity.title}</strong></span>
       <Button onClick={() => openLookup(view.lookup)}>Открыть досье и граф</Button>
     </section>}
-    {view?.page && <IndexResults query={view.lookup.query} page={view.page} onPage={page => go({ ...view, page })} onOpen={openLookup} />}
+    {view?.page && <IndexResults query={view.lookup.query} page={view.page} onPage={(page, replace) => go({ ...view, page }, replace)} onOpen={openLookup} />}
     {view && search.isError && <section><h2 className="mb-2 font-medium">Поиск объекта для досье</h2><ErrorState message={search.error.message} onRetry={() => { void search.refetch() }} /></section>}
     {view && search.isPending && <p role="status" className="text-sm text-text-secondary">Собираем досье из доступных источников…</p>}
     {view && data && <>

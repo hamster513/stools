@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from 'react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { Field, FIELD } from '@/components/ui/Field'
@@ -96,7 +97,7 @@ function Filters({ value, sources, onApply }: { value: IndexFilters; sources: In
 
 export interface IndexPage { filters: IndexFilters; offset: number }
 export function IndexResults({ query, page, onPage, onOpen }: {
-  query: string; page: IndexPage; onPage: (next: IndexPage) => void; onOpen: Open
+  query: string; page: IndexPage; onPage: (next: IndexPage, replace?: boolean) => void; onOpen: Open
 }) {
   const { filters, offset } = page
   const rows = useIndexSearch({ query, ...filters, offset, limit: PAGE_SIZE, summary: false })
@@ -111,6 +112,12 @@ export function IndexResults({ query, page, onPage, onOpen }: {
   const incomplete = scope.filter(s => s.status !== 'ready')
   const items = rows.data?.items ?? []
   const total = counts.data?.total
+  const pageCount = total == null ? null : Math.ceil(total / PAGE_SIZE)
+  useEffect(() => {
+    if (offset && rows.isSuccess && !items.length && pageCount !== null && offset >= pageCount * PAGE_SIZE) {
+      onPage({ filters, offset: Math.max(0, pageCount - 1) * PAGE_SIZE }, true)
+    }
+  }, [offset, rows.isSuccess, items.length, pageCount, filters, onPage])
   const changed = rows.isSuccess && !items.length && !offset && (total ?? 0) > 0
   const more = rows.data?.has_more
   function refresh() { void rows.refetch(); void counts.refetch() }
@@ -140,9 +147,10 @@ export function IndexResults({ query, page, onPage, onOpen }: {
     {counts.isError && <p className="text-sm text-text-secondary">Не удалось подсчитать совпадения. <button className={linkClass} onClick={() => { void counts.refetch() }}>Повторить подсчёт</button></p>}
     <ResultGroup title="Прямые совпадения" items={items.filter(item => item.reason !== 'related')} onOpen={onOpen} />
     <ResultGroup title="Связанные объекты" items={items.filter(item => item.reason === 'related')} onOpen={onOpen} />
-    {(offset > 0 || more) && <nav aria-label="Страницы результатов поиска" className="flex flex-wrap gap-2">
-      <Button disabled={!offset} onClick={() => onPage({ filters, offset: Math.max(0, offset - PAGE_SIZE) })}>Предыдущая страница</Button>
-      <Button disabled={!more} onClick={() => onPage({ filters, offset: offset + PAGE_SIZE })}>Следующая страница</Button>
+    {(offset > 0 || items.length > 0) && <nav aria-label="Страницы результатов поиска" className="flex items-center gap-2">
+      <Button aria-label="Предыдущая страница" title="Предыдущая страница" disabled={!offset} onClick={() => onPage({ filters, offset: Math.max(0, offset - PAGE_SIZE) })}><ChevronLeft size={18} aria-hidden /></Button>
+      <span aria-live="polite" aria-atomic="true" className="text-sm tabular-nums"><span className="sr-only">Страница </span>{Math.floor(offset / PAGE_SIZE) + 1} из {pageCount ?? '…'}</span>
+      <Button aria-label="Следующая страница" title="Следующая страница" disabled={!more} onClick={() => onPage({ filters, offset: offset + PAGE_SIZE })}><ChevronRight size={18} aria-hidden /></Button>
     </nav>}
   </section>
 }
