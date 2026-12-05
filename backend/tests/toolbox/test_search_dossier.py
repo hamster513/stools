@@ -308,6 +308,60 @@ def test_vm_links_do_not_attach_another_host_with_same_ip(auth_client, db_sessio
     assert [x["title"] for x in section(r, "vulnerabilities")["items"]] == ["CVE-2026-1111"]
 
 
+def test_finding_products_require_confirmed_evidence_on_same_host_and_source_access(client_as, db_session, people):
+    from api.modules.ksc.models import KscServer, KscSnapshot
+    from api.modules.ksc.software_models import KscSoftware, KscSoftwareInventory
+    from api.modules.vm.models import VmCve, VmHost, VmHostCve, VmRefNvd
+    from api.modules.vm.sbom_models import HostSbomScan, VmSbomConfirmedCve
+    from api.modules.vm.software_models import VmKscCve
+
+    host, _, _ = people
+    cve, unknown = "CVE-2026-1111", "CVE-2026-2222"
+    vm = VmHost(hostname=host.fqdn, ip=host.ip)
+    server = KscServer(name="example.test")
+    db_session.add_all([vm, server, VmCve(cve_id=cve), VmCve(cve_id=unknown), VmRefNvd(cve_id=cve, year=2026)])
+    db_session.flush()
+    obs = AssetObservation(asset_id=host.id, source="vm", source_key=f"{vm.hostname}|{vm.ip}", seen_at=NOW)
+    db_session.add_all([obs, VmHostCve(host_id=vm.id, cve_id=cve, risk=99),
+                        VmHostCve(host_id=vm.id, cve_id=unknown, risk=95)])
+    confirmed = {"vuln_id": cve, "assessment": "vendor_confirmed", "bulletin": "QA-1"}
+    scan = HostSbomScan(asset_id=host.id, target="host", status="done", requested_at=NOW, findings=[
+        {**confirmed, "package": "Package A"}, {**confirmed, "package": "Package B"},
+        {**confirmed, "package": "Unconfirmed", "assessment": "candidate"},
+        {**confirmed, "package": "Unpublished", "vuln_id": unknown},
+    ])
+    db_session.add_all([scan, VmSbomConfirmedCve(asset_id=host.id, cve_id=cve)])
+    # Link this test's server explicitly; sequence IDs also advance between rolled-back tests.
+    db_session.add(AssetObservation(asset_id=host.id, source="ksc", source_key=f"{server.id}:qa", seen_at=NOW))
+    for day, host_key, name in [(0, "qa", "Old inventory"), (1, "qa", "KSC product"), (1, "unrelated", "Other host")]:
+        if host_key == "qa":
+            snapshot = KscSnapshot(server_id=server.id, collected_at=NOW + dt.timedelta(days=day), source="file")
+            db_session.add(snapshot)
+            db_session.flush()
+        inventory = KscSoftwareInventory(snapshot_id=snapshot.id, host_id=host_key, host_name=host_key, status="ok")
+        db_session.add(inventory)
+        db_session.flush()
+        product = KscSoftware(inventory_id=inventory.id, name=name, raw_json="{}")
+        db_session.add(product)
+        db_session.flush()
+        db_session.add(VmKscCve(software_id=product.id, cve_id=cve, state="affected", reason="test", evidence_json="{}"))
+    db_session.commit()
+    def products(grants):
+        result = client_as({"assets": "read", **grants}).post(API, json={"query": host.name, "entity_id": f"host:{host.id}"})
+        assert result.status_code == 200
+        return section(result.json(), "vulnerabilities")
+
+    visible = products({"vm": "read", "ksc": "read"})
+    matches = visible["software_by_finding"]
+    assert visible["high_risk_count"] == len(visible["items"]) == 2
+    assert matches[f"{vm.id}:{cve}"] == {"host_key": f"host:{host.id}", "products": {
+        "Package A": ["SBOM"], "Package B": ["SBOM"], "KSC product": ["KSC"]}}
+    assert matches[f"{vm.id}:{unknown}"]["products"] == {}
+    assert products({"vm": "read"})["software_by_finding"][f"{vm.id}:{cve}"]["products"] == {
+        "Package A": ["SBOM"], "Package B": ["SBOM"]}
+    assert products({"ksc": "read"})["software_by_finding"] == {}
+
+
 @pytest.mark.parametrize("subject_kind", ["user", "host"])
 def test_vulnerability_summary_covers_all_hosts_before_limiting_rows(client_as, db_session, people, subject_kind):
     from api.modules.vm.models import VmCve, VmHost, VmHostCve

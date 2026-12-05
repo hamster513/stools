@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Dossier, Entity, RadarKind } from '../api.ts'
-import { buildGraph, filterGraph, hideNode, initialState, revealHit, searchGraph } from './model.ts'
+import { buildGraph, collapseRoutes, filterGraph, collapseNode, initialState, revealHit, searchGraph } from './model.ts'
 import { exposureView, exposureHits, riskOf, routeOffsets } from './exposureView.ts'
 import { serviceSummary } from './networkServices.ts'
 import { roleAddress } from './roleAddress.ts'
@@ -87,7 +87,10 @@ test('host and IP views fold one address across ports and keep directed routes a
     assert.equal(serviceSummary(forward.services!), '80, 443, 8443 TCP · 53 UDP')
     assert.equal(serviceSummary(view.edges.find(e => e.from === ip.id)!.services!), '123 UDP')
     assert.deepEqual(new Set(forward.evidence.map(e => e.id)), new Set(['d1', 'd2', 'd3']))
-    const hidden = hideNode(initial, ip, host.id)
+    const folded = collapseRoutes(view, new Set([ip.id]))
+    assert(folded.nodes.some(n => n.id === ip.id))
+    assert(!folded.edges.some(e => e.from === ip.id))
+    const hidden = collapseNode(initial, ip, host.id)
     const hits = exposureHits(searchGraph(host.id, docs, address), mode, host)
     assert.equal(hits.length, 1)
     assert.equal(hits[0].node.id, ip.id)
@@ -157,8 +160,8 @@ test('in route view all listeners retain their own facts and inherit only their 
 
 test('role search reveals a collapsed host in context and filters and hides keep their meaning', () => {
   const view = exposureView(raw), target = view.nodes.find(n => n.id === other.id)!
-  const hidden = hideNode(initial,target,host.id)
-  assert(hidden.hidden.includes('app') && hidden.hidden.includes(other.id))
+  const hidden = collapseNode(initial,target,host.id)
+  assert(exposureView(buildGraph(host.id, cache, hidden)).nodes.some(n => n.id === other.id))
   const hits = exposureHits(searchGraph(host.id, cache, 'app.example'))
   const hit = hits.find(h => h.node.id === other.id)!
   assert(hit.network?.includes('app'))

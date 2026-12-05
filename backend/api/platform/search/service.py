@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import aliased
 
 from api.modules.ad.models import AdDomain
 from api.modules.assets.models import Asset, AssetGroup, AssetObservation, AssetUser, AssetUserHost
@@ -19,6 +20,7 @@ from api.modules.vm.services.settings import load_settings
 from api.platform.services.access import allows
 
 from . import exposure, ksc_groups, policies, relations
+from .finding_software import finding_software
 from .graph_risk import enrich_graph_risks
 from .models import Dossier, Row, SearchResult, Section
 from .observations import observations
@@ -130,13 +132,11 @@ def vulnerabilities(db, obj, access):
     if db.execute(risk_hosts.limit(1)).first() is None:
         section.note += " Нет подтверждённой связи с инвентарём VM."
         return section
-    condition = VmHost.id.in_(risk_hosts)
+    condition = VmHostCve.host_id.in_(risk_hosts)
     high_threshold = load_settings(db).weights.levels.high
     total, unique, risk, high_count = db.execute(
         select(func.count(), func.count(func.distinct(VmHostCve.cve_id)), func.max(VmHostCve.risk),
                func.count().filter(VmHostCve.risk >= high_threshold))
-        .select_from(VmHost)
-        .join(VmHostCve)
         .where(condition)
     ).one()
     section.high_risk_count = high_count
@@ -144,14 +144,24 @@ def vulnerabilities(db, obj, access):
         f"Пар хост–CVE: {total}; уникальных CVE: {unique}; максимальный риск: {risk if risk is not None else 'нет данных'}. "
         + section.note
     )
+    # Rank only this dossier's findings. With a plain join PostgreSQL can walk
+    # the global risk index looking for 101 rows even when the host has fewer.
+    matched = select(VmHostCve).where(condition).cte("dossier_findings").prefix_with("MATERIALIZED")
+    finding = aliased(VmHostCve, matched)
     pairs = db.execute(
-        select(VmHost, VmHostCve, HostSbomScan.scan_at)
-        .join(VmHostCve)
-        .outerjoin(HostSbomScan, HostSbomScan.asset_id == VmHostCve.sbom_asset_id)
-        .where(condition)
-        .order_by(VmHostCve.risk.desc(), VmHost.id, VmHostCve.cve_id)
+        select(finding, HostSbomScan.scan_at)
+        .outerjoin(HostSbomScan, HostSbomScan.asset_id == finding.sbom_asset_id)
+        .order_by(finding.risk.desc(), finding.host_id, finding.cve_id)
         .limit(101)
     ).all()
+    page_hosts = {v.host_id for v, _ in pairs}
+    names = {h.id: h.hostname or h.ip for h in db.execute(
+        select(VmHost.id, VmHost.hostname, VmHost.ip).where(VmHost.id.in_(page_hosts)).limit(101)
+    )} if page_hosts else {}
+    section.software_by_finding = finding_software(
+        db, host_ids, [v for v, _ in pairs[:100] if v.risk >= high_threshold],
+        ksc_read=allows(access, "ksc", "read"),
+    )
     imported = db.scalar(
         select(VmImport.finished_at)
         .order_by(VmImport.finished_at.desc(), VmImport.id.desc())
@@ -161,15 +171,15 @@ def vulnerabilities(db, obj, access):
         section,
         [
             Row(
-                id=f"{h.id}:{v.cve_id}",
+                id=f"{v.host_id}:{v.cve_id}",
                 title=v.cve_id,
-                href="/vm/vulns?" + urlencode({"host_id": h.id, "cve": v.cve_id, "status": "all"}),
+                href="/vm/vulns?" + urlencode({"host_id": v.host_id, "cve": v.cve_id, "status": "all"}),
                 source="SBOM" if v.sbom_asset_id is not None else "VM",
                 observed_at=scan_at if v.sbom_asset_id is not None else imported,
-                reason=h.hostname or h.ip,
+                reason=names.get(v.host_id, str(v.host_id)),
                 facts=facts(Риск=v.risk),
             )
-            for h, v, scan_at in pairs
+            for v, scan_at in pairs
         ],
     )
 

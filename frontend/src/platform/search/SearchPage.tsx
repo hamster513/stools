@@ -103,7 +103,7 @@ export function SearchPage() {
           <Button aria-pressed={mode === 'dossier'} variant={mode === 'dossier' ? 'primary' : 'secondary'} onClick={() => setMode('dossier')}><FileText size={15} />Досье</Button>
           <Button aria-pressed={mode === 'graph'} variant={mode === 'graph' ? 'primary' : 'secondary'} onClick={() => setMode('graph')}><Network size={15} />Граф</Button>
         </div>
-        <div hidden={mode !== 'graph'}><GraphWorkspace key={`${dossier.entity.id}:${search.dataUpdatedAt}`} dossier={dossier} /></div>
+        <div hidden={mode !== 'graph'}><GraphWorkspace key={dossier.entity.id} dossier={dossier} /></div>
         <div hidden={mode !== 'dossier'} className="space-y-6">
         <DossierSections key={`${dossier.entity.id}:${search.dataUpdatedAt}`} dossier={dossier} onOpen={open} />
         </div>

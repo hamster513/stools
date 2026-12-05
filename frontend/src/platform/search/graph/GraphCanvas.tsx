@@ -8,7 +8,7 @@ import { EdgeServicesDialog } from './EdgeServicesDialog'
 import { serviceSummary } from './networkServices'
 import { layoutGraph, type Graph, type GraphNode, type Point } from './model'
 
-const LABELS = { host: 'Хост', user: 'Пользователь', group: 'Группа', policy: 'Политика', cve: 'Уязвимость', evidence: 'Сведения', category: 'Категория', entry: 'Внешний адрес', nat: 'Правило NAT', proxy: 'Прокси nginx', endpoint: 'Назначение', sensor: 'ScanFactory' }
+const LABELS = { host: 'Хост', user: 'Пользователь', group: 'Группа', policy: 'Политика', cve: 'Уязвимость', software: 'Уязвимое ПО', evidence: 'Сведения', category: 'Категория', entry: 'Внешний адрес', nat: 'Правило NAT', proxy: 'Прокси nginx', endpoint: 'Назначение', sensor: 'ScanFactory' }
 const short = (text: string, length: number) => text.length > length ? `${text.slice(0, length - 1)}…` : text
 interface Camera extends Point { zoom: number }
 function fitted(points: Record<string, Point>, width: number, height: number): Camera {
@@ -23,7 +23,7 @@ function fitted(points: Record<string, Point>, width: number, height: number): C
 const tones: Record<GraphNode['kind'], string> = {
   entry: 'text-kind-2', nat: 'text-kind-3', sensor: 'text-kind-accepted', proxy: 'text-focus-ring', endpoint: 'text-focus-ring',
   host: 'text-text-secondary', user: 'text-text-secondary', group: 'text-kind-accepted', policy: 'text-kind-3',
-  cve: 'text-kind-1', evidence: 'text-text-secondary', category: 'text-text-secondary',
+  cve: 'text-kind-1', software: 'text-kind-3', evidence: 'text-text-secondary', category: 'text-text-secondary',
 }
 
 export interface CanvasHandle { focus: (id: string) => void }
@@ -37,7 +37,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
   const [serviceEdgeId, setServiceEdgeId] = useState<string | null>(null)
   const serviceTrigger = useRef<HTMLButtonElement>(null)
   const serviceEdge = serviceEdgeId ? graph.edges.find(edge => edge.id === serviceEdgeId) : undefined
-  const [size, setSize] = useState({ width: 1000, height: 600 })
+  const [size, setSize] = useState({ width: 0, height: 0 })
   useEffect(() => {
     const element = svg.current
     if (!element) return
@@ -49,34 +49,33 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
     return () => resize.disconnect()
   }, [])
   const offsets = useMemo(() => routeOffsets(graph.edges), [graph.edges])
-  const layout = useMemo(() => layoutGraph(graph, size), [graph, size])
-  const [manual, setManual] = useState<Record<string, Point>>({})
-  const points = useMemo(() => Object.fromEntries(graph.nodes.map(n => [n.id, manual[n.id] ?? layout[n.id] ?? { x: 0, y: 0 }])), [graph.nodes, manual, layout])
-  const viewKey = [size.width, size.height, ...graph.nodes.map(n => n.id)].join('|')
+  const [placed, setPlaced] = useState<{ graph: Graph | null; points: Record<string, Point> }>({ graph: null, points: {} })
+  const points = useMemo(() => layoutGraph(graph, size, placed.points), [graph, size, placed.points])
+  if (size.width && placed.graph !== graph) setPlaced({ graph, points })
   const nodeById = useMemo(() => new Map(graph.nodes.map(n => [n.id, n])), [graph.nodes])
-  const [view, setView] = useState<{ key: string; camera: Camera } | null>(null)
-  const fit = useMemo(() => fitted(points, size.width, size.height), [points, size])
-  const camera = view?.key === viewKey ? view.camera : fit
-  function setCamera(next: Camera) { setView({ key: viewKey, camera: next }) }
+  const [view, setCamera] = useState<Camera | null>(null)
+  const fit = useMemo(() => fitted(Object.fromEntries(graph.nodes.map(n => [n.id, points[n.id]])), size.width || 1, size.height || 1), [points, size, graph.nodes])
+  const camera = view ?? fit
+  if (!view && size.width && graph.nodes.length) setCamera(fit)
   useImperativeHandle(ref, () => ({ focus(id) {
     if (!points[id]) return
-    setView({ key: viewKey, camera: { ...points[id], zoom: 1 } })
+    setCamera({ ...points[id], zoom: 1 })
     const node = [...(svg.current?.querySelectorAll<SVGGElement>('[data-node-id]') ?? [])].find(n => n.dataset.nodeId === id)
     node?.focus({ preventScroll: true })
-  } }), [points, viewKey])
+  } }), [points])
   useEffect(() => {
     const element = svg.current
     if (!element) return
     const wheel = (event: WheelEvent) => {
       event.preventDefault()
-      setView(current => {
-        const camera = current?.key === viewKey ? current.camera : fit
-        return { key: viewKey, camera: { ...camera, zoom: Math.min(2.5, Math.max(Math.min(fit.zoom, .08), camera.zoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * .005))) } }
+      setCamera(current => {
+        const camera = current ?? fit
+        return { ...camera, zoom: Math.min(2.5, Math.max(Math.min(fit.zoom, .08), camera.zoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * .005))) }
       })
     }
     element.addEventListener('wheel', wheel, { passive: false })
     return () => element.removeEventListener('wheel', wheel)
-  }, [viewKey, fit])
+  }, [fit])
   const drag = useRef<{ id: string | null; start: Point; original: Point; scale: number; pointer: number; moved: boolean } | null>(null)
   function down(e: PointerEvent<SVGSVGElement>) {
     if (e.button !== 0 || (e.target as Element).closest('[data-edge-more]')) return
@@ -90,7 +89,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
     const dx = (e.clientX - d.start.x) / d.scale, dy = (e.clientY - d.start.y) / d.scale
     if (Math.hypot(e.clientX - d.start.x, e.clientY - d.start.y) < 3 && !d.moved) return
     d.moved = true
-    if (d.id) setManual(p => ({ ...p, [d.id!]: { x: d.original.x + dx, y: d.original.y + dy } }))
+    if (d.id) setPlaced(p => ({ ...p, points: { ...p.points, [d.id!]: { x: d.original.x + dx, y: d.original.y + dy } } }))
     else setCamera({ ...camera, x: d.original.x - dx, y: d.original.y - dy })
   }
   function up(e: PointerEvent<SVGSVGElement>) {
@@ -106,7 +105,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
       <span className="w-12 text-center text-xs tabular-nums">{Math.round(camera.zoom * 100)}%</span>
       <Button aria-label="Увеличить масштаб" onClick={() => zoom(1.25)}><Plus size={15} /></Button>
       <Button aria-label="Вписать граф" title="Вписать граф" onClick={() => setCamera(fit)}><Focus size={15} /><span className="hidden sm:inline">Вписать</span></Button>
-      <Button aria-label="Сбросить расположение" title="Сбросить расположение" onClick={() => { setManual({}); setCamera(fitted(layout, size.width, size.height)) }}><RotateCcw size={15} /><span className="hidden sm:inline">Сбросить расположение</span></Button>
+      <Button aria-label="Сбросить расположение" title="Сбросить расположение" onClick={() => { const fresh = layoutGraph(graph, size); setPlaced({ graph, points: fresh }); setCamera(fitted(fresh, size.width, size.height)) }}><RotateCcw size={15} /><span className="hidden sm:inline">Сбросить расположение</span></Button>
       <Button aria-label="Действия узла" title="Действия узла" disabled={!selected} onClick={e => { const node = graph.nodes.find(n => n.id === selected); if (node) { const r = e.currentTarget.getBoundingClientRect(); onMenu(node, { x: r.left, y: r.bottom }, e.currentTarget) } }}><MoreHorizontal size={15} /><span className="hidden sm:inline">Действия узла</span></Button>
     </div>
     {size.width < 580 && graph.nodes.length > 1 && <label className="flex items-center gap-2 border-b border-grid bg-surface px-3 py-2 text-xs text-text-secondary">К узлу
@@ -170,7 +169,8 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
         const roleCount = node.roles?.length ? `Объектов Радара: ${node.roles.length}` : ''
         const localUser = node.entity?.kind === 'user' && node.entity.facts.some(f => f.label === 'Тип' && f.value === 'Локальная')
         const secondary = caption || (risk ? riskCaption(risk) : localUser ? 'Локальная учётная запись' : roleCount || (node.id === graph.rootId ? 'Объект поиска' : LABELS[node.kind]))
-        const tertiary = caption && risk ? riskCaption(risk) : risk && roleCount ? roleCount : ''
+        const tertiary = node.category?.objectKind === 'software' ? `Находок: ${node.category.findingCount}${node.category.hasMore ? '+' : ''}`
+          : caption && risk ? riskCaption(risk) : risk && roleCount ? roleCount : ''
         const riskColor = risk?.state === 'open' && risk.level && risk.level !== 'info' ? `var(--color-risk-${risk.level})` : undefined
         return <g key={node.id} data-node-id={node.id} data-node-kind={node.kind} data-risk-state={risk?.state} data-risk-level={risk?.level ?? undefined} role="button" tabIndex={0} aria-label={`${LABELS[node.kind]}: ${node.title}${node.category ? ` (${node.category.count}${node.category.hasMore ? '+' : ''})` : ''}${caption || roleCount ? ` · ${caption || roleCount}` : ''}${risk ? ` · ${riskDescription(risk)}` : ''}`} aria-pressed={active} aria-haspopup="menu"
           transform={`translate(${p.x},${p.y})`} className={`cursor-grab outline-none focus-visible:[&>.node-focus]:opacity-100 ${tones[iconKind]}`} onClick={e => { if (e.detail === 0) onSelect(node.id) }}
@@ -179,7 +179,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(node.id) }
             if (e.key === 'ContextMenu' || e.shiftKey && e.key === 'F10') { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); onMenu(node, { x: r.left + r.width / 2, y: r.top + r.height / 2 }, e.currentTarget) }
             const delta: Record<string, Point> = { ArrowLeft: { x: -15, y: 0 }, ArrowRight: { x: 15, y: 0 }, ArrowUp: { x: 0, y: -15 }, ArrowDown: { x: 0, y: 15 } }
-            if (delta[e.key]) { e.preventDefault(); setManual(m => ({ ...m, [node.id]: { x: p.x + delta[e.key].x, y: p.y + delta[e.key].y } })) }
+            if (delta[e.key]) { e.preventDefault(); setPlaced(m => ({ ...m, points: { ...m.points, [node.id]: { x: p.x + delta[e.key].x, y: p.y + delta[e.key].y } } })) }
           }}>
           <title>{node.title}{node.entity?.domain ? ` · ${node.entity.domain}` : ''}{node.category ? ` · показано ${node.category.visible} из ${node.category.count}${node.category.hasMore ? '+' : ''}` : ''}{caption || roleCount ? ` · ${caption || roleCount}` : ''}{risk ? ` · ${riskDescription(risk)}` : ''}</title>
           <circle r={active || node.id === graph.rootId ? 49 : 42} fill={`url(#${marker}-halo-${iconKind})`} pointerEvents="none" />

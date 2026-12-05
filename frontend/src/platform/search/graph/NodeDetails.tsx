@@ -18,10 +18,14 @@ function RouteSteps({ steps }: { steps: RouteStep[] }) {
 export function NodeDetails({ node, graph, pending, onPreview, onUsers, onNavigate, onClose }: { node: GraphNode; graph: Graph; pending: boolean; onPreview: () => void; onUsers?: () => void; onNavigate: (id: string) => void; onClose: () => void }) {
   const risk = riskOf(node)
   const related = graph.edges.filter(edge => edge.relation && (edge.relation.from === node.id || edge.relation.to === node.id))
+  const findings = node.kind === 'software' ? new Map(related.flatMap(edge => edge.evidence.map(item => [item.id, item] as const))) : null
   return <aside aria-label="Сведения об узле" className="max-h-[65dvh] min-w-0 xl:max-h-[calc(100dvh-7rem)] space-y-4 overflow-y-auto border-t border-grid bg-surface p-4 xl:border-l xl:border-t-0">
     <div className="flex items-start gap-2"><ObjectIcon kind={node.kind} /><div className="min-w-0 flex-1"><p className="mb-1 text-xs text-text-secondary">Выбранный объект{node.id === graph.rootId ? ' · начало графа' : ''}</p><h3 className="break-words font-semibold">{node.title}</h3>{node.entity?.domain && <p className="mt-1 break-all text-xs text-text-secondary">{node.entity.domain}</p>}</div><Button variant="ghost" aria-label="Закрыть сведения об узле" onClick={onClose}><X size={16} /></Button></div>
     {risk && <p className="text-sm">{node.row?.target && !node.entity ? 'Риск хоста · ' : ''}{riskDescription(risk)}</p>}
     {node.row && !node.roles && <p className="text-sm text-text-secondary">{node.row.reason}</p>}
+    {findings && <section><h4 className="text-sm font-medium">Находки · {findings.size}</h4>
+      <ul className="mt-1 space-y-1 text-sm">{[...findings.values()].map(item => <li key={item.id}><Link className="text-primary hover:underline" to={item.href}>{item.title}</Link> · {item.source}</li>)}</ul>
+    </section>}
     <dl className="space-y-1 text-xs">{(node.entity?.facts ?? (!node.roles && node.row ? node.row.facts : [])).map(f => <div key={f.label}><dt className="inline text-text-secondary">{f.label}: </dt><dd className="inline break-words">{f.value}</dd></div>)}</dl>
     {node.roles && <details className="space-y-2"><summary className="cursor-pointer text-sm font-medium">Объекты Радара ({node.roles.length})</summary>
       <ul className="space-y-2 text-xs">{node.roles.map(role => <li key={role.id} className="break-words">

@@ -37,6 +37,11 @@ class Row(Evidence):
     target: Entity | None = None
 
 
+class FindingSoftware(BaseModel):
+    host_key: str
+    products: dict[str, list[Literal["SBOM", "KSC"]]] = Field(default_factory=dict)
+
+
 class Section(BaseModel):
     id: str
     title: str
@@ -44,6 +49,7 @@ class Section(BaseModel):
     items: list[Row] = Field(default_factory=list)
     has_more: bool = False
     high_risk_count: int | None = None
+    software_by_finding: dict[str, FindingSoftware] = Field(default_factory=dict)
 
 
 class RadarNode(Row):
