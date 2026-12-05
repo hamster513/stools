@@ -16,9 +16,11 @@ from api.db.models import AccessGroup, AccessMembership, AccessRoleLevel, AppUse
 from api.deps import get_current_user, get_db
 from api.platform.services.access import access_for, allows
 from api.routers.irp_enrichment import EnrichmentRequest, EnrichmentResult, enrich
+from api.routers.irp_owners import OwnersRequest, OwnersResponse, asset_owners
+from api.routers.irp_software import AssetSearchRequest, AssetSearchResponse, search_assets
 from api.settings import Settings, get_settings
 
-router = APIRouter(prefix="/api/integrations/irp/v1", tags=["IRP integration"])
+router = APIRouter(prefix="/api/integrations/irp/v1", tags=["TheWASP integration"])
 VERSION = "1.0"
 NO_STORE = {"Cache-Control": "no-store"}
 BEARER = HTTPBearer(auto_error=False)
@@ -103,7 +105,9 @@ class _EnrichmentRoute(APIRoute):
         async def authenticate(request: Request) -> Response:
             # FastAPI's handler decodes JSON before it resolves route dependencies.
             request.state.irp_enrichment_scopes = _service_scopes(await BEARER(request), get_settings())
-            return await handle(request)
+            response = await handle(request)
+            response.headers.update(NO_STORE)
+            return response
 
         return authenticate
 
@@ -120,6 +124,16 @@ def enrichment(
 ) -> EnrichmentResponse:
     scopes: frozenset[str] = request.state.irp_enrichment_scopes
     return EnrichmentResponse(results=enrich(db, payload, scopes))
+
+
+@service_router.post("/asset-owners", dependencies=[Depends(BEARER)])
+def owners(request: Request, payload: OwnersRequest, db: Session = Depends(get_db)) -> OwnersResponse:
+    return asset_owners(db, payload, request.state.irp_enrichment_scopes)
+
+
+@service_router.post("/asset-search", dependencies=[Depends(BEARER)])
+def asset_search(request: Request, payload: AssetSearchRequest, db: Session = Depends(get_db)) -> AssetSearchResponse:
+    return search_assets(db, payload, request.state.irp_enrichment_scopes)
 
 
 router.include_router(service_router)

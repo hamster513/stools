@@ -1,0 +1,295 @@
+"""Read-only owner and AD contact projections for TheWASP."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Annotated, Literal, NotRequired, TypedDict
+
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from api.modules.assets.core.matching import normalize_ip
+from api.modules.assets.models import (
+    AssetObservation,
+    AssetUser,
+    AssetUserHost,
+    AssetUserObservation,
+)
+from api.routers.irp_assets import asset_summary, resolve_assets
+
+SAM = re.compile(r"[A-Za-z0-9._-]{1,255}")
+OWNER_ROLES = ("Primary owner", "Secondary owner")
+MAX_OWNERS = 5
+LIVE_AD = (
+    AssetUserObservation.source == "ad", AssetUserObservation.gone_at.is_(None),
+    AssetUser.merged_into.is_(None), AssetUser.local.is_(False), AssetUser.domain != "",
+)
+
+
+class OwnerDataError(ValueError):
+    """A live InventoryFeed row has an invalid owner projection."""
+
+
+def _nonblank(host: str) -> str:
+    if not host.strip():
+        raise ValueError("host must not be blank")
+    return host
+
+
+Host = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255), AfterValidator(_nonblank)]
+
+
+class OwnersRequest(BaseModel):
+    hosts: list[Host] = Field(min_length=1, max_length=200)
+
+
+class OwnerContact(TypedDict):
+    login: str
+    name: NotRequired[str]
+    email: NotRequired[str]
+
+
+class Owner(OwnerContact):
+    manager: OwnerContact | None
+
+
+class OwnerAsset(TypedDict):
+    id: str
+    name: str
+    fqdn: str
+    ip: str
+
+
+class OwnerResult(BaseModel):
+    host: str
+    status: Literal["ok", "no_owner", "not_found", "ambiguous", "not_configured", "error"]
+    asset: OwnerAsset | None = None
+    owners: list[Owner] = Field(default_factory=list)
+
+
+class OwnersResponse(BaseModel):
+    contract_version: Literal["1.1"] = "1.1"
+    results: list[OwnerResult]
+
+
+def _text(value: object) -> str | None:
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def _login(value: object) -> str | None:
+    return value if isinstance(value, str) and SAM.fullmatch(value) else None
+
+
+@dataclass(frozen=True)
+class _AdContact:
+    login: str | None
+    name: str | None
+    mail: str | None
+
+    def project(self, mail_key: Literal["mail", "email"]) -> dict[str, str]:
+        assert self.login is not None
+        contact = {"login": self.login}
+        if self.name:
+            contact["name"] = self.name
+        if self.mail:
+            contact[mail_key] = self.mail
+        return contact
+
+
+def _ad_contacts(
+    db: Session, user_ids: Sequence[int],
+) -> dict[int, tuple[_AdContact, _AdContact | None]]:
+    """Read the latest AD contacts and resolve manager DNs across live domain accounts."""
+    if not user_ids:
+        return {}
+    o = AssetUserObservation
+    contacts = db.execute(
+        select(o.user_id, o.data["sam"], AssetUser.display_name, o.data["mail"], o.data["manager"])
+        .join(AssetUser, AssetUser.id == o.user_id)
+        .where(*LIVE_AD, o.user_id.in_(user_ids))
+        .distinct(o.user_id).order_by(o.user_id, o.seen_at.desc(), o.id.desc())
+    ).all()
+
+    dn_key = func.lower(o.data["dn"].as_string())
+    dns = {dn.lower() for _, _, _, _, value in contacts if (dn := _text(value))}
+    managers: dict[str, dict[int, _AdContact]] = defaultdict(dict)
+    if dns:
+        for dn, user_id, login, name, mail in db.execute(
+            select(dn_key, o.user_id, o.data["sam"], AssetUser.display_name, o.data["mail"])
+            .join(AssetUser, AssetUser.id == o.user_id)
+            .where(*LIVE_AD, dn_key.in_(sorted(dns)))
+            .order_by(o.seen_at.desc(), o.id.desc())
+        ):
+            managers[dn].setdefault(user_id, _AdContact(_login(login), _text(name), _text(mail)))
+
+    results = {}
+    for user_id, login, name, mail, manager_dn in contacts:
+        matches = managers.get((_text(manager_dn) or "").lower(), {})
+        manager = next(iter(matches.values())) if len(matches) == 1 else None
+        if manager is not None and manager.login is None:
+            manager = None
+        results[user_id] = _AdContact(_login(login), _text(name), _text(mail)), manager
+    return results
+
+
+def account_details(db: Session, users: Sequence[AssetUser]) -> dict[int, dict[str, object]]:
+    contacts = _ad_contacts(db, [user.id for user in users])
+    details: dict[int, dict[str, object]] = {}
+    for user in users:
+        contact, manager = contacts.get(user.id, (None, None))
+        details[user.id] = {
+            "display_name": _text(user.display_name),
+            "mail": contact.mail if contact else None,
+            "privileged": user.privileged,
+            "manager": manager.project("mail") if manager else None,
+        }
+    return details
+
+
+def _owner_links(db: Session, asset_ids: Sequence[int]) -> dict[int, list[tuple[int, int]]]:
+    """Collect priority and linked user IDs for live inventory and explicit KSC owners."""
+    links: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    observation = AssetObservation
+    for asset_id, extra in db.execute(
+        select(observation.asset_id, observation.extra).where(
+            observation.asset_id.in_(asset_ids), observation.source == "inventoryfeed", observation.gone_at.is_(None),
+        )
+    ):
+        owners = extra.get("owners", {}) if isinstance(extra, dict) else None
+        if not isinstance(owners, dict):
+            raise OwnerDataError("invalid inventory owner data")
+        for priority, role in enumerate(OWNER_ROLES):
+            owner = owners.get(role, {})
+            if not isinstance(owner, dict):
+                raise OwnerDataError("invalid inventory owner data")
+            if owner.get("status") == "matched":
+                user_id = owner.get("user_id")
+                if type(user_id) is not int or not 0 < user_id < 2**31:
+                    raise OwnerDataError("invalid inventory owner data")
+                links[asset_id].append((priority, user_id))
+
+    link = AssetUserHost
+    for asset_id, user_id in db.execute(
+        select(link.asset_id, link.user_id).where(
+            link.asset_id.in_(asset_ids), link.source == "ksc", link.kind == "owner", link.gone_at.is_(None),
+        )
+    ):
+        links[asset_id].append((len(OWNER_ROLES), user_id))
+    return links
+
+
+def _canonical_users(db: Session, linked_ids: set[int]) -> dict[int, int]:
+    u = AssetUser
+    chain = (
+        select(u.id.label("linked_id"), u.id, u.merged_into)
+        .where(u.id.in_(sorted(linked_ids))).cte(recursive=True)
+    )
+    chain = chain.union(select(chain.c.linked_id, u.id, u.merged_into).join(chain, chain.c.merged_into == u.id))
+    rows = db.execute(select(chain.c.linked_id, chain.c.id).where(chain.c.merged_into.is_(None)))
+    return {linked_id: user_id for linked_id, user_id in rows}
+
+
+def owners_for_assets(db: Session, asset_ids: Sequence[int]) -> dict[int, list[dict[str, object]]]:
+    results: dict[int, list[dict[str, object]]] = {asset_id: [] for asset_id in asset_ids}
+    if not asset_ids:
+        return results
+    links = _owner_links(db, asset_ids)
+    if not links:
+        return results
+
+    users = _canonical_users(db, {user_id for items in links.values() for _, user_id in items})
+    contacts = _ad_contacts(db, sorted(set(users.values())))
+    sams = {contact.login.lower() for contact, _ in contacts.values() if contact.login is not None}
+    if not sams:
+        return results
+
+    # A bare SAM is only safe if it denotes one live domain account.
+    o = AssetUserObservation
+    sam_key = func.lower(o.data["sam"].as_string())
+    live: dict[str, set[int]] = defaultdict(set)
+    for user_id, sam in db.execute(
+        select(o.user_id, sam_key).join(AssetUser, AssetUser.id == o.user_id)
+        .where(*LIVE_AD, sam_key.in_(sorted(sams))).distinct()
+    ):
+        live[sam].add(user_id)
+
+    for asset_id, items in links.items():
+        ranked = []
+        for priority, linked_id in items:
+            user_id = users.get(linked_id)
+            if user_id is None or user_id not in contacts:
+                continue
+            contact, _ = contacts[user_id]
+            if contact.login is not None and live[contact.login.lower()] == {user_id}:
+                ranked.append((priority, contact.login.lower(), user_id))
+        selected = list(dict.fromkeys(user_id for _, _, user_id in sorted(ranked)))
+        for user_id in selected[:MAX_OWNERS]:
+            contact, manager = contacts[user_id]
+            results[asset_id].append({
+                **contact.project("email"),
+                "manager": manager.project("email") if manager else None,
+            })
+    return results
+
+
+def _owner_batch(db: Session, asset_ids: Sequence[int]) -> dict[int, list[dict[str, object]] | None]:
+    if not asset_ids:
+        return {}
+    try:
+        batch = owners_for_assets(db, asset_ids)
+    except (SQLAlchemyError, OwnerDataError):
+        db.rollback()
+    else:
+        return {asset_id: owners for asset_id, owners in batch.items()}
+
+    # Retry individually to keep a malformed row or failed read from hiding other owners.
+    results: dict[int, list[dict[str, object]] | None] = {}
+    for asset_id in asset_ids:
+        try:
+            results[asset_id] = owners_for_assets(db, [asset_id])[asset_id]
+        except (SQLAlchemyError, OwnerDataError):
+            db.rollback()
+            results[asset_id] = None
+    return results
+
+
+def asset_owners(db: Session, payload: OwnersRequest, scopes: frozenset[str]) -> OwnersResponse:
+    if "owners" not in scopes:
+        return OwnersResponse(results=[OwnerResult(host=host, status="not_configured") for host in payload.hosts])
+
+    rows = []
+    unresolved: dict[int, int] = {}
+    for index, host in enumerate(payload.hosts):
+        value = host.strip()
+        ip = normalize_ip(value) if "%" not in value else ""
+        try:
+            matches = resolve_assets(db, "ip" if ip else "host", ip or value, limit=2)
+            if not matches:
+                rows.append(OwnerResult(host=host, status="not_found"))
+            elif len(matches) > 1:
+                rows.append(OwnerResult(host=host, status="ambiguous"))
+            else:
+                asset = matches[0]
+                unresolved[index] = asset.id
+                rows.append(OwnerResult.model_validate({
+                    "host": host, "status": "no_owner", "asset": asset_summary(asset),
+                }))
+        except SQLAlchemyError:
+            db.rollback()
+            rows.append(OwnerResult(host=host, status="error"))
+
+    owners_by_asset = _owner_batch(db, list(dict.fromkeys(unresolved.values())))
+    for index, asset_id in unresolved.items():
+        owner_data = owners_by_asset[asset_id]
+        if owner_data is None:
+            rows[index] = OwnerResult(host=rows[index].host, status="error")
+        elif owner_data:
+            rows[index] = OwnerResult.model_validate({
+                "host": rows[index].host, "status": "ok", "asset": rows[index].asset, "owners": owner_data,
+            })
+    return OwnersResponse(results=rows)

@@ -1,10 +1,10 @@
 """Read-only, field-allowlisted adapters for the IRP service."""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from ipaddress import ip_address
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import ColumnElement, RowMapping, case, cast, func, or_, select
@@ -12,12 +12,21 @@ from sqlalchemy.dialects.postgresql import INET
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.modules.assets.models import Asset, AssetUser
+from api.modules.assets.models import Asset, AssetObservation, AssetUser
 from api.modules.ksc.models import KscHost, KscSnapshot
 from api.modules.vm.models import VmHost, VmHostCve, VmRefAttack
+from api.routers.irp_assets import (
+    AssetDataError,
+    addresses_for_assets,
+    asset_aliases,
+    asset_summary,
+    resolve_assets,
+)
+from api.routers.irp_exposure import exposure
+from api.routers.irp_owners import OwnerDataError, account_details
 from api.timeutil import as_aware_utc, utcnow
 
-Source = Literal["assets", "accounts", "av", "vm", "attack"]
+Source = Literal["assets", "accounts", "av", "vm", "attack", "exposure"]
 SOURCES: tuple[Source, ...] = ("assets", "accounts", "av", "vm", "attack")
 MAX_MATCHES = 20
 
@@ -37,7 +46,7 @@ class Entity(BaseModel):
 
 class EnrichmentRequest(BaseModel):
     entities: list[Entity] = Field(max_length=20)
-    sources: list[Source] = Field(default_factory=lambda: list(SOURCES), max_length=len(SOURCES))
+    sources: list[Source] = Field(default_factory=lambda: list(SOURCES), max_length=len(SOURCES) + 1)
 
 
 ResultStatus = Literal["ok", "not_found", "not_configured", "ambiguous", "error"]
@@ -57,7 +66,7 @@ class EnrichmentResult(BaseModel):
 AdapterResult = tuple[ResultStatus, dict[str, object], datetime | None]
 
 
-def _matches(rows: Sequence[RowMapping], *, observed: str | None = None) -> AdapterResult:
+def _matches(rows: Sequence[RowMapping | Mapping[str, Any]], *, observed: str | None = None) -> AdapterResult:
     if not rows:
         return "not_found", {}, None
     matches = []
@@ -77,33 +86,30 @@ def _matches(rows: Sequence[RowMapping], *, observed: str | None = None) -> Adap
 
 
 def _assets(db: Session, entity: Entity) -> AdapterResult:
-    value = entity.value.lower()
-    if entity.kind == "ip":
-        match = func.lower(Asset.ip) == value
-    elif entity.kind == "host":
-        match = or_(Asset.name_key == value, func.lower(Asset.fqdn) == value)
-    elif entity.kind == "domain":
-        match = func.lower(Asset.fqdn) == value
-    else:
+    assets = resolve_assets(db, entity.kind, entity.value, MAX_MATCHES + 1)
+    if not assets:
         return "not_found", {}, None
-    rows = db.execute(
-        select(Asset.id, Asset.name, Asset.fqdn, Asset.ip, Asset.os, Asset.criticality, Asset.last_seen)
-        .where(Asset.merged_into.is_(None), match).order_by(Asset.id).limit(MAX_MATCHES + 1)
-    ).mappings().all()
-    return _matches(rows, observed="last_seen")
+    addresses = addresses_for_assets(db, assets[:MAX_MATCHES])
+    matches = [{**asset_summary(asset), "addresses": addresses[asset.id],
+                "os": asset.os, "criticality": asset.criticality} for asset in assets[:MAX_MATCHES]]
+    observed = assets[0].last_seen if len(assets) == 1 else None
+    return ("ambiguous" if len(assets) > 1 else "ok", {
+        "matches": matches, "truncated": len(assets) > MAX_MATCHES,
+    }, as_aware_utc(observed) if observed is not None else None)
 
 
 def _accounts(db: Session, entity: Entity) -> AdapterResult:
     if entity.kind != "user":
         return "not_found", {}, None
     value = entity.value.lower()
-    rows = db.execute(
-        select(AssetUser.id, AssetUser.sam, AssetUser.domain, AssetUser.enabled, AssetUser.last_seen)
-        .where(AssetUser.merged_into.is_(None), or_(
+    users = list(db.scalars(
+        select(AssetUser).where(AssetUser.merged_into.is_(None), or_(
             AssetUser.name_key == value, func.lower(AssetUser.sam) == value, func.lower(AssetUser.upn) == value,
-        ))
-        .order_by(AssetUser.id).limit(MAX_MATCHES + 1)
-    ).mappings().all()
+        )).order_by(AssetUser.id).limit(MAX_MATCHES + 1)
+    ))
+    details = account_details(db, users[:MAX_MATCHES])
+    rows = [{"id": user.id, "sam": user.sam, "domain": user.domain, "enabled": user.enabled,
+             "last_seen": user.last_seen, **details.get(user.id, {})} for user in users]
     return _matches(rows, observed="last_seen")
 
 
@@ -132,7 +138,7 @@ def _av(db: Session, entity: Entity) -> AdapterResult:
     return _matches(rows, observed="collected_at")
 
 
-def _vm_hosts(db: Session, entity: Entity) -> Sequence[RowMapping]:
+def _vm_hosts(db: Session, entity: Entity) -> tuple[Sequence[RowMapping], bool]:
     if entity.kind == "ip":
         if ":" in entity.value:
             # Imports preserve the original spelling and can contain invalid addresses.
@@ -144,15 +150,28 @@ def _vm_hosts(db: Session, entity: Entity) -> Sequence[RowMapping]:
     elif entity.kind in ("host", "domain"):
         match = func.lower(VmHost.hostname) == entity.value.lower()
     else:
-        return []
-    return db.execute(
+        return [], False
+    assets = resolve_assets(db, entity.kind, entity.value, MAX_MATCHES + 1)
+    ambiguous = len(assets) > 1
+    if assets:
+        aliases = asset_aliases([asset.id for asset in assets])
+        keys = select(AssetObservation.source_key).where(
+            AssetObservation.asset_id.in_(select(aliases.c.id)),
+            AssetObservation.source == "vm", AssetObservation.gone_at.is_(None),
+        )
+        match = or_(match, (VmHost.hostname + "|" + VmHost.ip).in_(keys))
+    hosts = db.execute(
         select(VmHost.id, VmHost.hostname, VmHost.ip).where(match).order_by(VmHost.id).limit(MAX_MATCHES + 1)
     ).mappings().all()
 
+    return hosts, ambiguous
+
 
 def _vm(db: Session, entity: Entity) -> AdapterResult:
-    hosts = _vm_hosts(db, entity)
+    hosts, ambiguous = _vm_hosts(db, entity)
     status, data, _ = _matches(hosts)
+    if ambiguous:
+        return "ambiguous", data, None
     if status == "ok":
         vulnerabilities = db.execute(
             select(VmHostCve.cve_id, VmHostCve.risk).where(VmHostCve.host_id == hosts[0]["id"])
@@ -164,10 +183,10 @@ def _vm(db: Session, entity: Entity) -> AdapterResult:
 
 
 def _attack(db: Session, entity: Entity) -> AdapterResult:
-    hosts = _vm_hosts(db, entity)
-    if len(hosts) != 1:
+    hosts, ambiguous = _vm_hosts(db, entity)
+    if ambiguous or len(hosts) != 1:
         # The ATT&CK scope does not include the VM host records themselves.
-        return ("ambiguous" if hosts else "not_found"), {}, None
+        return ("ambiguous" if ambiguous or hosts else "not_found"), {}, None
     rows = db.execute(
         select(VmRefAttack.technique_id, VmRefAttack.cve_id, VmRefAttack.mapping_type)
         .join(VmHostCve, VmHostCve.cve_id == VmRefAttack.cve_id)
@@ -182,7 +201,12 @@ def _attack(db: Session, entity: Entity) -> AdapterResult:
     }, None
 
 
+def _exposure(db: Session, entity: Entity) -> AdapterResult:
+    return exposure(db, entity.kind, entity.value)
+
+
 ADAPTERS: dict[Source, tuple[ColumnElement[bool], Callable[[Session, Entity], AdapterResult]]] = {
+    "exposure": (select(1).exists(), _exposure),
     "assets": (select(Asset.id).where(Asset.merged_into.is_(None)).exists(), _assets),
     "accounts": (select(AssetUser.id).where(AssetUser.merged_into.is_(None)).exists(), _accounts),
     "av": (select(KscSnapshot.id).exists(), _av),
@@ -204,7 +228,9 @@ def enrich(db: Session, payload: EnrichmentRequest, scopes: frozenset[str]) -> l
                         available[source] = bool(db.scalar(select(exists)))
                     if available[source]:
                         result.status, result.data, result.observed_at = adapter(db, entity)
-                except SQLAlchemyError:
+                        if result.status == "error":
+                            result.error = "source unavailable"
+                except (SQLAlchemyError, OwnerDataError, AssetDataError):
                     db.rollback()
                     result.status = "error"
                     result.error = "source query failed"

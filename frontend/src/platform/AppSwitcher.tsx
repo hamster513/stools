@@ -38,7 +38,7 @@ export function AppSwitcher({ home, irp }: { home: string; irp: boolean }) {
       {open && (
         <div className="absolute left-full top-0 z-30 ml-1 w-36 rounded border border-border bg-surface p-1 shadow-lg">
           <Link to={home} className={ITEM} onNavigate={() => setOpen(false)}>STools</Link>
-          {irp && <a href="/irp/" className={ITEM}>IRP</a>}
+          {irp && <a href="/irp/" className={ITEM} title="TheWASP">TheWASP</a>}
         </div>
       )}
     </div>
