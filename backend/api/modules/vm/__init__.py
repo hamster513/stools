@@ -33,11 +33,13 @@ from api.modules.vm.routers import (
     software,
     trends,
     vulns,
+    weekly,
     zones,
 )
 from api.modules.vm.services.attack_layer import LAYER as ATTACK_LAYER
 from api.modules.vm.services.harbor_sync import SCHEDULE_KIND as HARBOR_SCHEDULE_KIND
 from api.modules.vm.services.harbor_sync import harbor_schedule_handler
+from api.modules.vm.services.weekly_stats_job import start_weekly_stats
 from api.platform import scheduler
 from api.platform.findings.adapters import register_adapter, register_bulk_filter, register_bulk_job
 from api.platform.sync_jobs import scheduled
@@ -57,6 +59,7 @@ for sub in (
     refs.router,
     recalc.router,
     vulns.router,
+    weekly.router,
     overview.router,
 ):
     router.include_router(sub)
@@ -75,6 +78,7 @@ register_bulk_job("vm", start_bulk_job)
 scheduler.register_schedule_kind("vm", HARBOR_SCHEDULE_KIND, harbor_schedule_handler)
 
 scheduler.register_schedule_kind("vm", "import_vm", scheduled(import_.start_vm_import))
+scheduler.register_schedule_kind("vm", "weekly_stats", scheduled(start_weekly_stats))
 from api.modules.vm.services.trends.sync import start_trend_sync
 
 scheduler.register_schedule_kind("vm", "trends_pull", scheduled(start_trend_sync))

@@ -65,7 +65,7 @@ def is_queueable(module: str, kind: str) -> bool:
     return ((module == "radar" and kind in ("nettrace_sync", "scanfactory_sync", "external_domains"))
             or (module in ("ad", "ksc") and kind == "collect")
             or (module == "assets" and kind in ("sync", "dns", "rt", "inventoryfeed"))
-            or (module == "vm" and (kind in ("import_vm", "harbor", "trends_pull") or kind.startswith("ref_")))
+            or (module == "vm" and (kind in ("import_vm", "harbor", "trends_pull", "weekly_stats") or kind.startswith("ref_")))
             or (module == "siem" and kind in ("kb_collect", "logons"))
             or (module == "platform" and kind in ("storage", "storage_cleanup", "assets_read_refresh"))
             or (module == "attack" and kind == "download"))

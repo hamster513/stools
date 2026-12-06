@@ -50,6 +50,7 @@ def _sources(db: Session, module: str) -> list[Target]:
         from api.modules.vm.services.refs_view import TITLES
 
         return [Target("import_vm", 0, "Импорт MaxPatrol VM"), Target("harbor", 0, "Синхронизация Harbor"),
+                Target("weekly_stats", 0, "Недельный замер уязвимостей VM"),
                 Target("trends_pull", 0, "Получение трендовых уязвимостей"),
                 *(Target(f"ref_{name}", 0, title) for name, title in TITLES.items())]
     if module == "siem":

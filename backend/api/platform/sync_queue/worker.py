@@ -51,7 +51,9 @@ def _monitor(db: Session, row: SyncStep, now: dt.datetime) -> None:
     row.message = state.message
     row.status = state.status if state.status in ("done", "partial", "cancelled") else "failed"
     if row.status == "done":
-        row.checked_at = row.finished_at
+        # A completed VM check can leave the previous weekly measurement untouched.
+        skipped_measurement = row.key == "vm/weekly_stats/0" and not (row.result or {}).get("saved")
+        row.checked_at = None if skipped_measurement else row.finished_at
 
 
 def _finish(db: Session, run: SyncRun, rows: list[SyncStep], now: dt.datetime) -> None:

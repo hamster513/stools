@@ -6,6 +6,7 @@ import { FIELD } from '@/components/ui/Field'
 import { Link } from '@/lib/router'
 import { useMe } from '@/api/auth'
 import { atLeast } from '@/platform/access/types'
+import { VmWeeklyStats } from './VmWeeklyStats'
 
 const names = { ad: 'AD', ksc: 'KSC', nginx: 'nginx', nettrace: 'NetTrace' } as const
 type Source = keyof typeof names
@@ -94,5 +95,18 @@ export function ChangeHistory({ hostId }: { hostId?: number }) {
 }
 
 export function ChangeAnalysisPage() {
-  return <div className="h-full overflow-y-auto p-4 sm:p-6"><div className="mx-auto max-w-7xl space-y-5"><h1 className="text-xl font-semibold">Анализ изменений</h1><ChangeHistory /></div></div>
+  const { data: me } = useMe()
+  const [view, setView] = useState<'history' | 'vm'>('history')
+  const canReadVm = !!me && atLeast(me.access, 'vm', 'read')
+  const canReadHistory = !!me && (['ad', 'ksc', 'radar'] as const).some(area => atLeast(me.access, area, 'read'))
+  const showVm = canReadVm && (!canReadHistory || view === 'vm')
+
+  return <div className="h-full overflow-y-auto p-4 sm:p-6"><div className="mx-auto max-w-7xl space-y-5">
+    <h1 className="text-xl font-semibold">Анализ изменений</h1>
+    {canReadHistory && canReadVm && <div role="group" aria-label="Представление" className="flex flex-wrap gap-2">
+      <Button className="min-h-11" variant={showVm ? 'secondary' : 'primary'} aria-pressed={!showVm} onClick={() => setView('history')}>История изменений</Button>
+      <Button className="min-h-11" variant={showVm ? 'primary' : 'secondary'} aria-pressed={showVm} onClick={() => setView('vm')}>VM по ОС</Button>
+    </div>}
+    {showVm ? <VmWeeklyStats login={me.login} /> : <ChangeHistory />}
+  </div></div>
 }

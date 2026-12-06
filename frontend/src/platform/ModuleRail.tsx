@@ -51,7 +51,7 @@ export function ModuleRail({
           className={cn('flex flex-col items-center gap-1 rounded px-1 py-2 text-[10px]', FOCUS, path === '/search' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface hover:text-text')}>
           <Search size={20} aria-hidden /><span>Поиск</span>
         </Link></li>
-        {me && (['ad','ksc','radar'] as const).some(area => atLeast(me.access, area, 'read')) && <li>
+        {me && (['ad','ksc','radar','vm'] as const).some(area => atLeast(me.access, area, 'read')) && <li>
           <Link to="/changes" title="Анализ изменений" aria-current={path === '/changes' ? 'page' : undefined}
             className={cn('flex flex-col items-center gap-1 rounded px-1 py-2 text-[10px]', FOCUS, path === '/changes' ? 'bg-primary/10 text-primary' : 'text-text-secondary hover:bg-surface hover:text-text')}>
             <History size={20} aria-hidden /><span>Изменения</span>
