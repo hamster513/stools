@@ -1,0 +1,12 @@
+{
+  "max_sites": 100,
+  "max_total_requests": 300,
+  "max_requests_per_site": 12,
+  "max_redirects": 2,
+  "max_script_fetches": 3,
+  "max_body_bytes": 524288,
+  "max_script_bytes": 262144,
+  "timeout_seconds": 10,
+  "min_interval_seconds": 2,
+  "max_url_length": 2048
+}
