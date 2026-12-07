@@ -30,6 +30,8 @@ class CollectorClient:
             raise CollectorError(OFFLINE_MESSAGE)
         self.before_request = None
         if not connection.configured:
+            if connection.url and not connection.token:
+                raise CollectorError("для подключения нужен токен этого сборщика")
             raise CollectorError("подключение к сборщику не настроено")
         self.connection = connection
         proxy = None
