@@ -20,6 +20,7 @@ from sqlalchemy import Connection as SqlConnection
 from sqlalchemy import Table, delete, event, func, insert, select, text
 from sqlalchemy.orm import Session, SessionTransaction
 
+from api.modules.assets.core.host_os import os_release_label
 from api.modules.vm.core.groups import ROOT_TYPE, GroupsFormatError, iter_group_rows
 from api.modules.vm.core.mpvm import (
     MpVmClient,
@@ -104,35 +105,43 @@ def _clear_stage(db: Session) -> None:
     db.commit()
 
 
-def _parse_into_stage(db: Session, handle: JobHandle, path: Path) -> tuple[dict[tuple[str, str], HostRow], int, dict[str, list[str]]]:
-    """Хосты — в словарь, пары — в staging пакетами. Хосты без CVE
-    пропускаются: у них нет риска, а обзор считает хосты с уязвимостями."""
+def _parse_into_stage(db: Session, handle: JobHandle, path: Path) -> tuple[dict[tuple[str, str], HostRow], int, dict[tuple[str, str], HostRow]]:
+    """В снимке покрытия есть и хосты без CVE. Для статистики VM считаем только хосты с находками."""
     size = path.stat().st_size
     handle.stage("parsing", total=size, message=path.name)
     hosts: dict[tuple[str, str], HostRow] = {}
     pairs_buffer: list[tuple[str, str, str]] = []
-    empty_hosts: dict[str, list[str]] = {}
+    covered: dict[tuple[str, str], HostRow] = {}
     written = 0
     rows_seen = 0
     fh, rows = _open_rows(path)
     try:
         for row in rows:
             rows_seen += 1
-            if not row.cves:
-                if row.empty_cves_observed:
-                    key = f"{row.hostname}|{row.ip}"
-                    empty_hosts[key] = ip_addresses([*empty_hosts.get(key, []), *row.ips], row.ip)
+            if not row.cves and not row.empty_cves_observed:
                 continue
             key = (row.hostname, row.ip)
-            known = hosts.get(key)
+            known = covered.get(key)
             if known is None:
-                hosts[key] = HostRow(row.hostname, row.ip, row.os_name, row.groups, row.criticality, row.zone, ips=ip_addresses(row.ips, row.ip))
+                known = HostRow(row.hostname, row.ip, os_name=row.os_name, os_version=row.os_version, ips=row.ips)
+                covered[key] = known
             else:
                 known.ips = ip_addresses([*known.ips, *row.ips], row.ip)
-                # Атрибуты из первой строки; пустые поля дополняются позже.
+                known.os_name = known.os_name or row.os_name
+                if row.os_version != known.os_version or (row.os_name and row.os_name != known.os_name):
+                    name = row.os_name or known.os_name
+                    prefer_explicit = row.os_version and not known.os_version
+                    if (prefer_explicit or not os_release_label(known.os_name, known.os_version)) and os_release_label(name, row.os_version):
+                        known.os_name, known.os_version = name, row.os_version
+            if not row.cves:
+                continue
+            finding_host = hosts.get(key)
+            if finding_host is None:
+                hosts[key] = HostRow(row.hostname, row.ip, row.os_name, row.groups, row.criticality, row.zone)
+            else:
                 for attr in ("os_name", "groups", "criticality", "zone"):
-                    if not getattr(known, attr) and getattr(row, attr):
-                        setattr(known, attr, getattr(row, attr))
+                    if not getattr(finding_host, attr) and getattr(row, attr):
+                        setattr(finding_host, attr, getattr(row, attr))
             for cve in row.cves:
                 pairs_buffer.append((row.hostname, row.ip, cve))
             if len(pairs_buffer) >= PAIR_BATCH:
@@ -146,11 +155,11 @@ def _parse_into_stage(db: Session, handle: JobHandle, path: Path) -> tuple[dict[
     finally:
         fh.close()
     handle.tick(size, message=f"строк {rows_seen}, пар {written}")
-    return hosts, written, empty_hosts
+    return hosts, written, covered
 
 
 def _replace_current(
-    db: Session, hosts: dict[tuple[str, str], HostRow], staged_pairs: int, handle: JobHandle, empty_hosts: dict[str, list[str]],
+    db: Session, hosts: dict[tuple[str, str], HostRow], staged_pairs: int, handle: JobHandle, covered: dict[tuple[str, str], HostRow],
 ) -> tuple[ImportStats, list[str]]:
     """Хосты, новые CVE и пары заменяются атомарно. Шаги видны в отдельной транзакции."""
     def step(completed: int, message: str) -> None:
@@ -201,14 +210,10 @@ def _replace_current(
     )
     from api.modules.vm.sbom_models import VmHostCoverage
 
-    covered = dict(empty_hosts)
-    for (hostname, ip), host in hosts.items():
-        key = f"{hostname}|{ip}"
-        covered[key] = ip_addresses([*covered.get(key, []), *host.ips], ip)
     observed_at = dt.datetime.now(dt.UTC)
     db.execute(delete(VmHostCoverage))
-    bulk_insert(db, VmHostCoverage.__table__, ("source_key", "observed_at", "ips"),
-                ((key, observed_at, Jsonb(ips)) for key, ips in covered.items()))
+    bulk_insert(db, cast(Table, VmHostCoverage.__table__), ("source_key", "observed_at", "ips", "os_name", "os_version"),
+                ((f"{h.hostname}|{h.ip}", observed_at, Jsonb(h.ips), h.os_name, h.os_version) for h in covered.values()))
     step(5, "Очищаем промежуточные таблицы и фиксируем снимок")
     db.execute(delete(STAGE_PAIR))
     db.execute(delete(STAGE_HOST))
@@ -439,10 +444,10 @@ def run_import(
             inventory_collected = inventory_collected or docker_collected
         handle.stage("preparing", message="Очищаем промежуточные таблицы перед разбором файла")
         _clear_stage(db)
-        hosts, staged_pairs, empty_hosts = _parse_into_stage(db, handle, path)
+        hosts, staged_pairs, covered = _parse_into_stage(db, handle, path)
         if not hosts:
             raise ValueError("в выгрузке нет ни одного хоста с CVE — проверьте формат файла")
-        stats, new_cves = _replace_current(db, hosts, staged_pairs, handle, empty_hosts)
+        stats, new_cves = _replace_current(db, hosts, staged_pairs, handle, covered)
         handle.stage("enriching", total=len(new_cves) or None, message=f"Обогащаем новые CVE ({_num(len(new_cves))})")
         rebuild_cves(db, settings.weights, new_cves, handle if new_cves else None)
         handle.stage("hosts", message=f"Обновляем значимость хостов ({_num(stats.hosts)})")

@@ -9,6 +9,7 @@ Assets читает таблицы и файлы модулей сам; моду
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import threading
@@ -22,6 +23,7 @@ from sqlalchemy import Engine, func, select, text
 from sqlalchemy.orm import Session
 
 from api.jobs import JobCancelled, JobHandle, active_job, run_job, start_job
+from api.modules.assets.core.host_os import has_embedded_release, os_release_label
 from api.modules.assets.core.matching import (
     Observed,
     is_ip,
@@ -150,40 +152,43 @@ def observations_from_vm(db: Session) -> Iterator[Observed]:
 
     seen_at = db.execute(select(func.max(VmImport.finished_at))).scalar() or utcnow()
     cves = dict(db.execute(select(VmHostCve.host_id, func.count()).group_by(VmHostCve.host_id)).tuples().all())
-    addresses = dict(db.execute(select(VmHostCoverage.source_key, VmHostCoverage.ips)).tuples().all())
-    known = set()
-    for h in db.execute(select(VmHost).order_by(VmHost.id)).scalars():
-        known.add((h.hostname, h.ip))
-        name, fqdn, domain = _host_names(h.hostname)
-        ips = ip_addresses(addresses.get(f"{h.hostname}|{h.ip}", []), h.ip)
-        yield Observed(
-            source="vm", source_key=f"{h.hostname}|{h.ip}", name=name, fqdn=fqdn, domain=domain, ip=normalize_ip(h.ip) or next(iter(ips), ""),
-            ips=ips, os=h.os_name, seen_at=seen_at,
-            extra={"zone": h.zone, "groups": h.groups, "cve_count": int(cves.get(h.id, 0))},
-        )
-    for hostname, ip, os_name, collected_at in package_hosts(db):
-        if (hostname, ip) in known:
-            continue
-        known.add((hostname, ip))
+    coverage = {item.source_key: item for item in db.scalars(select(VmHostCoverage))}
+    observations: dict[str, Observed] = {}
+
+    def collect(hostname: str, ip: str, os_name: str, at: dt.datetime | None, extra: dict[str, Any]) -> None:
+        key = f"{hostname}|{ip}"
+        current = observations.get(key)
+        if current is not None:
+            current_name = current.extra.get("os_name") or current.os
+            if os_name != current_name and has_embedded_release(os_name) and not os_release_label(current_name, current.extra.get("os_version")):
+                current.extra["os_name"] = os_name
+                current.extra.pop("os_version", None)
+            return
+        snapshot = coverage.get(key)
+        ips = ip_addresses(snapshot.ips if snapshot else [], ip)
+        if snapshot and os_release_label(snapshot.os_name or os_name, snapshot.os_version):
+            if snapshot.os_name and os_name != snapshot.os_name:
+                extra["os_name"] = snapshot.os_name
+            if snapshot.os_version:
+                extra["os_version"] = snapshot.os_version
         name, fqdn, domain = _host_names(hostname)
-        ips = ip_addresses(addresses.get(f"{hostname}|{ip}", []), ip)
-        yield Observed(source="vm", source_key=f"{hostname}|{ip}", name=name, fqdn=fqdn, domain=domain,
-                       ip=normalize_ip(ip) or next(iter(ips), ""), ips=ips, os=os_name, seen_at=collected_at,
-                       extra={"package_inventory": True})
+        observations[key] = Observed(source="vm", source_key=key, name=name, fqdn=fqdn, domain=domain,
+                                     ip=normalize_ip(ip) or next(iter(ips), ""), ips=ips, os=os_name, seen_at=at, extra=extra)
+
+    for h in db.execute(select(VmHost).order_by(VmHost.id)).scalars():
+        collect(h.hostname, h.ip, h.os_name, seen_at,
+                {"zone": h.zone, "groups": h.groups, "cve_count": int(cves.get(h.id, 0))})
+    for hostname, ip, os_name, collected_at in package_hosts(db):
+        collect(hostname, ip, os_name, collected_at, {"package_inventory": True})
     # Docker inventory includes servers without CVEs; they still belong in Assets.
     for image in db.scalars(select(VmDockerImage)):
         for host in image.details["hosts"]:
-            key = (host["hostname"], host["ip"])
-            if key in known:
-                continue
-            known.add(key)
-            name, fqdn, domain = _host_names(host["hostname"])
-            ips = ip_addresses(addresses.get(f"{host['hostname']}|{host['ip']}", []), host["ip"])
-            yield Observed(
-                source="vm", source_key=f"{host['hostname']}|{host['ip']}", name=name, fqdn=fqdn,
-                domain=domain, ip=normalize_ip(host["ip"]) or next(iter(ips), ""), ips=ips,
-                os=host["os_name"], seen_at=image.collected_at, extra={"docker_inventory": True},
-            )
+            collect(host["hostname"], host["ip"], host["os_name"], image.collected_at, {"docker_inventory": True})
+    for key, snapshot in coverage.items():
+        if key not in observations and (snapshot.os_name or snapshot.os_version):
+            hostname, _, ip = key.rpartition("|")
+            collect(hostname, ip, snapshot.os_name, snapshot.observed_at, {"cve_count": 0})
+    yield from observations.values()
 
 
 def observations_from_ksc(db: Session) -> Iterator[Observed]:

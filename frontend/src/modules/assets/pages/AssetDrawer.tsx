@@ -126,6 +126,19 @@ function DiscrepancyList({ a }: { a: AssetDetail }) {
   )
 }
 
+function HostOs({ asset }: { asset: AssetDetail }) {
+  const name = asset.os.trim()
+  const release = asset.reported_os
+  if (!release) return name ? `${name} · версия не указана` : 'Нет данных об ОС'
+  const source = SOURCE_LABELS[release.source]
+  return <>
+    <span title={source}>{release.label}</span>
+    {asset.pinned.os && name && name.toLowerCase() !== release.label.toLowerCase() && (
+      <span className="block text-xs text-text-secondary">Версия из {source}. Закреплено вручную · {name}</span>
+    )}
+  </>
+}
+
 function CanonicalCard({ a, write }: { a: AssetDetail; write: boolean }) {
   const pin = usePinField(a.id)
   const dockerNetworks = a.docker_networks ?? []
@@ -143,7 +156,9 @@ function CanonicalCard({ a, write }: { a: AssetDetail; write: boolean }) {
           return (
             <span key={field} className="contents">
               <dt className="text-text-secondary">{field === 'ip' ? 'Основной IP' : label}</dt>
-              <dd className={cn('break-all text-text', mono && 'font-mono')}>{field === 'ip' && !visibleIp(a.ip) ? '—' : a[field] || '—'}</dd>
+              <dd className={cn('break-all text-text', mono && 'font-mono')}>
+                {field === 'os' ? <HostOs asset={a} /> : field === 'ip' && !visibleIp(a.ip) ? '—' : a[field] || '—'}
+              </dd>
               <dd>
                 {write ? (
                   <button

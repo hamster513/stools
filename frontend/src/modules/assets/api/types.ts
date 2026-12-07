@@ -248,6 +248,7 @@ export interface AssetLinks {
 }
 
 export interface AssetDetail extends AssetItem {
+  reported_os?: { source: 'vm' | 'ad' | 'inventoryfeed'; label: string } | null
   host_links?: import('../pages/HostLinks').HostLink[]
   preserved_ips: string[]
   docker_networks: { cidr: string; ips: string[]; source: 'vm_software' | 'ksc_software' | 'vm_docker' }[]

@@ -23,6 +23,7 @@ CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 #: Колонки экспорта MP VM. `Host.@Groups` в старых выгрузках отсутствует.
 COL_HOST = "@Host"
 COL_OS = "Host.OsName"
+COL_OS_VERSION = "Host.OsVersion"
 COL_GROUPS = "Host.@Groups"
 COL_CVES = "Host.@Vulners.CVEs"
 COL_CRIT = "Host.UF_Criticality"
@@ -40,6 +41,7 @@ class HostRow:
     cves: list[str] = field(default_factory=list)
     empty_cves_observed: bool = False
     ips: list[str] = field(default_factory=list)
+    os_version: str = ""
 
 
 def split_host(text: str) -> tuple[str, str]:
@@ -91,6 +93,7 @@ def _row_from_csv(row: dict[str, str]) -> HostRow | None:
         ip=ip,
         ips=ip_addresses(row.get("Host.@IpAddresses"), ip),
         os_name=(row.get(COL_OS) or "").strip(),
+        os_version=(row.get(COL_OS_VERSION) or "").strip(),
         groups=(row.get(COL_GROUPS) or "").strip(),
         criticality=_norm_crit(row.get(COL_CRIT) or ""),
         zone=(row.get(COL_ZONE) or "").strip(),
@@ -145,6 +148,7 @@ def _row_from_json(item: dict[str, Any]) -> HostRow | None:
         ip=ip,
         ips=ip_addresses(item.get("ips", []), ip),
         os_name=str(item.get("os_name") or "").strip(),
+        os_version=str(item.get("os_version") or "").strip(),
         groups=str(item.get("groups") or "").strip(),
         criticality=_norm_crit(str(item.get("criticality") or "")),
         zone=str(item.get("zone") or "").strip(),
