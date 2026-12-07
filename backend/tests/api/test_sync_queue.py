@@ -62,6 +62,35 @@ def test_permissions_include_dependencies_and_history(client_as, auth_client):
     assert client_as({"vm": "read"}).post(URL, json={"tasks": [A]}).status_code == 403
 
 
+def test_trend_source_poll_requires_vm_admin_but_delivery_dependency_does_not(client_as, auth_client):
+    trend = {"module": "vm", "kind": "trends_pull", "target_id": 0}
+    editor = client_as({"vm": "write"})
+    assert editor.post("/api/vm/trends/sync").status_code == 403
+    assert editor.post(URL, json={"tasks": [trend]}).status_code == 403
+    tasks = editor.get("/api/settings/sync-tasks").json()["items"]
+    assert not next(item for item in tasks if item["key"] == key(trend))["can_run"]
+    admin_run = enqueue(auth_client, trend)
+    assert editor.post(f"{URL}/{admin_run['id']}/cancel").status_code == 403
+    stats = {"module": "vm", "kind": "weekly_stats", "target_id": 0}
+    assert dependencies(auth_client, stats, (trend, 60)).status_code == 200
+    assert editor.post(URL, json={"tasks": [stats]}).status_code == 202
+
+
+@pytest.mark.parametrize("scheduled", [True, False])
+def test_scheduled_and_dependency_trend_pulls_only_receive_data(auth_client, db_session, monkeypatch, scheduled):
+    trend = {"module": "vm", "kind": "trends_pull", "target_id": 0}
+    if scheduled:
+        service.enqueue(db_session, [{"key": key(trend)}], actor="timer", origin="schedule")
+    else:
+        assert dependencies(auth_client, A, (trend, 60)).status_code == 200
+        enqueue(auth_client, A)
+    launched = []
+    monkeypatch.setattr(worker, "observed_at", lambda *a: None)
+    monkeypatch.setattr(worker, "start_task", lambda db, task, actor, options: launched.append((task.key, options)))
+    worker.dispatch(db_session)
+    assert launched == [(key(trend), {})]
+
+
 def test_mixed_run_visibility_and_actions(client_as, auth_client, db_session, monkeypatch):
     fake_jobs(monkeypatch, db_session)
     editor = client_as({"assets": "write"})

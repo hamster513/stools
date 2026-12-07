@@ -26,6 +26,10 @@ class Task:
         return "write"
 
     @property
+    def manual_level(self) -> Literal["admin", "write"]:
+        return "admin" if self.key == "vm/trends_pull/0" else self.level
+
+    @property
     def dependency_allowed(self) -> bool:
         # Cleanup produces no reusable source; downloading ATT&CK still requires confirmation.
         return (self.module, self.kind) not in {("platform", "storage_cleanup"), ("attack", "download"), ("vm", "archive_import"), ("radar", "nettrace_path")}
@@ -54,9 +58,10 @@ def resolve(db: Session, key: str) -> Task:
     raise HTTPException(404, "Задача больше не существует или не входит в общий планировщик")
 
 
-def authorized(task: Task, access: Access, *, configure: bool = False, options: dict[str, Any] | None = None) -> None:
+def authorized(task: Task, access: Access, *, configure: bool = False, manual_root: bool = False,
+               options: dict[str, Any] | None = None) -> None:
     reset = task.key == "vm/trends_pull/0" and (options or {}).get("reset")
-    level = "admin" if configure or reset else task.level
+    level = "admin" if configure or reset else (task.manual_level if manual_root else task.level)
     if not allows(access, task.module, level):
         raise HTTPException(403, "Недостаточно прав для задачи или её зависимости")
 

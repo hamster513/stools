@@ -208,12 +208,12 @@ def news_archive(file: UploadFile, db: Session = Depends(get_db), user: Any = De
 
 @router.post("/sync", status_code=202)
 def sync(background: BackgroundTasks, db: Session = Depends(get_db), user: Any=Depends(get_current_user)) -> Any:
-    return {"job_id": start_trend_sync(db, user.login, background.add_task)}
+    return {"job_id": start_trend_sync(db, user.login, background.add_task, collect_sources=True)}
 
 
 @router.post("/sync/full", status_code=202)
 def full_sync(background: BackgroundTasks, db: Session = Depends(get_db), user: Any=Depends(get_current_user)) -> Any:
-    return {"job_id": start_trend_sync(db, user.login, background.add_task, reset=True)}
+    return {"job_id": start_trend_sync(db, user.login, background.add_task, reset=True, collect_sources=True)}
 
 
 @router.post("/import", status_code=202)

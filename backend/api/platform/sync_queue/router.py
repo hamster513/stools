@@ -65,7 +65,7 @@ def catalog(db: Db, access: Permissions) -> dict[str, Any]:
         items.append({"module": task.module, "kind": task.kind, "target_id": task.target_id,
                       "key": task.key, "title": task.title, "dependencies": shown,
                       "last_updated_at": stamps.get(task.key), "hidden_dependencies": len(needs) - len(shown),
-                      "can_run": allows(access, task.module, task.level),
+                      "can_run": allows(access, task.module, task.manual_level),
                       "can_configure": allows(access, task.module, "admin"), "dependency_allowed": task.dependency_allowed})
     return {"items": items}
 

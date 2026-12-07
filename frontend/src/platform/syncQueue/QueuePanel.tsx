@@ -48,8 +48,14 @@ export function QueuePanel({ tasks, tz }: { tasks: QueueTask[]; tz: string }) {
       {!!query.data?.items.length && <div className="overflow-x-auto border-y border-grid"><table className="w-full text-left text-xs">
         <thead className="bg-app-bg text-text-secondary"><tr>{['Запуск', 'Задача', 'Начало', 'До старта', 'Длительность', 'Статус', 'Действия'].map(h => <th key={h} className={['Запуск', 'Начало', 'До старта', 'Длительность'].includes(h) ? 'hidden px-3 py-2 font-medium md:table-cell' : 'px-2 py-2 font-medium md:px-3'}>{h}</th>)}</tr></thead>
         <tbody>{query.data.items.map(run => {
-          const canManage = !!me && run.steps.every(s => tasks.find(t => t.key === s.key)?.can_run ??
-            atLeast(me.access, s.module as Area, s.module === 'platform' || s.module === 'attack' || s.kind.startsWith('ref_') ? 'admin' : 'write'))
+          const canManage = !!me && run.steps.every(s => {
+            if (s.key === 'vm/trends_pull/0') {
+              const pollsSources = s.is_root && (run.origin === 'manual' || !active(run.status))
+              return atLeast(me.access, 'vm', pollsSources ? 'admin' : 'write')
+            }
+            return tasks.find(t => t.key === s.key)?.can_run ??
+              atLeast(me.access, s.module as Area, s.module === 'platform' || s.module === 'attack' || s.kind.startsWith('ref_') ? 'admin' : 'write')
+          })
           return run.steps.map((step, index) => {
             const began = step.job_id !== null && step.started_at ? Date.parse(step.started_at) : null
             const end = step.finished_at ? Date.parse(step.finished_at) : step.status === 'running' ? Date.now() : null

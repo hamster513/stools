@@ -79,7 +79,7 @@ def _authorized_task(db: Session, run: SyncRun, row: SyncStep) -> Task:
         user = db.get(AppUser, run.user_id, populate_existing=True)
         if user is None or not user.is_active:
             raise HTTPException(403, "Учётная запись отключена или удалена")
-        authorized(task, access_for(db, user.id), options=row.options)
+        authorized(task, access_for(db, user.id), options=row.options, manual_root=run.origin == "manual" and row.is_root)
     return task
 
 
@@ -175,7 +175,10 @@ def _dispatch(db: Session, now: dt.datetime) -> None:
             candidate.started_at = now
             candidate.message = ""
             db.commit()
-            ref = start_task(db, task, run.actor, candidate.options)
+            options = candidate.options
+            if task.key == "vm/trends_pull/0" and run.origin == "manual" and candidate.is_root:
+                options = {**options, "collect_sources": True}
+            ref = start_task(db, task, run.actor, options)
             if ref is None:
                 candidate.status = "waiting"
                 candidate.message = "Ожидание завершения другой задачи источника"

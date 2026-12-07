@@ -66,7 +66,10 @@ def job_state(db: Session, ref: JobRef) -> JobState:
             status = result["status"]
         elif result.get("complete") is False:
             status = "partial"
-    return JobState(status, getattr(row, "error", None) or getattr(row, "message", "") or "",
+    message = getattr(row, "error", None) or getattr(row, "message", "") or ""
+    if row.kind == "trends_sync" and row.error and isinstance(result, dict) and result.get("summary"):
+        message = f"{message}. {result['summary']}"
+    return JobState(status, message,
                     getattr(row, "finished_at", None), result)
 
 
@@ -133,15 +136,17 @@ def start_task(db: Session, task: Task, actor: str, options: dict[str, Any]) -> 
         job_id = start(db, actor, options["batch_id"], collector_routes.spawn)
         if job_id is None:
             return None
-    elif task.key == "vm/trends_pull/0" and options:
+    elif task.key == "vm/trends_pull/0":
         from fastapi import HTTPException
 
-        from api.modules.vm.services.trends.sync import start_trend_sync
+        from api.modules.vm.services.trends.sync import TrendSyncBusy, start_trend_sync
         try:
             job_id = start_trend_sync(db, actor, collector_routes.spawn, **options)
+        except TrendSyncBusy:
+            return None
         except HTTPException as exc:
-            if exc.status_code == 409:
-                return None
+            if exc.status_code == 400:
+                raise SourceUnavailable(str(exc.detail)) from exc
             raise
     elif task.module == "vm" and task.kind.startswith("ref_"):
         from fastapi import HTTPException

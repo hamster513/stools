@@ -61,7 +61,7 @@ def test_real_collector_compaction_recovers_vm_and_receives_later_delta(db_sessi
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'collector' / 'src'))
     from stools_threat_collector.storage import Store
 
-    from api.modules.vm.services.trends.sync import receive_changes
+    from api.modules.vm.services.trends.sync import Delivery, receive_changes
     store = Store(tmp_path / 'collector.db')
     if protocol == 2:
         store.enable_protocol_v2()
@@ -79,12 +79,17 @@ def test_real_collector_compaction_recovers_vm_and_receives_later_delta(db_sessi
     class Handle:
         def stage(self,*a,**kw): pass
         def tick(self,*a,**kw): pass
-    receive_changes(db_session,Client(),Handle())
+    initial = Delivery()
+    receive_changes(db_session,Client(),Handle(),delivery=initial)
+    assert initial.snapshot_used and initial.snapshot_publications == 1 and initial.changes == 0
+    assert initial.snapshot_records >= 2 and 'снимка' in initial.summary()
     assert db_session.get(VmTrendIngestState,1).cursor==store.info()['last_seq']
     process_pending(db_session)
     assert db_session.scalar(select(VmTrendPublication)).data['text']=='old'
     store.ingest(source['id'],[{'external_id':'a','url':'https://example.org/a','title':'CVE-2026-12345','text':'new'}],{})
-    receive_changes(db_session,Client(),Handle())
+    update = Delivery()
+    receive_changes(db_session,Client(),Handle(),delivery=update)
+    assert not update.snapshot_used and update.publications == 1 and update.changes >= 1
     assert db_session.scalar(select(VmTrendPublication)).data['text']=='new'
 
 

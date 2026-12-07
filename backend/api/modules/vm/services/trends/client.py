@@ -1,6 +1,7 @@
 import json
 import ssl
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -11,6 +12,20 @@ class CollectorError(ValueError):
 
 class CollectorCursorExpired(CollectorError):
     pass
+
+
+class SourceBusy(CollectorError):
+    pass
+
+
+class SourceUnavailable(CollectorError):
+    pass
+
+
+def _path_id(value: str) -> str:
+    if not isinstance(value, str) or not value or value in {".", ".."} or any(c in value for c in "/\\"):
+        raise CollectorError("сборщик вернул некорректный идентификатор")
+    return quote(value, safe="")
 
 
 def tls_context(pem: Any) -> Any:
@@ -54,6 +69,18 @@ class CollectorClient:
         try:
             with self.client.stream(method, path, **kwargs) as response:
                 if response.status_code >= 300:
+                    if response.status_code == 409 and method == "POST" and path.endswith("/collect"):
+                        # Only the collector's explicit capacity conflict can be retried.
+                        body = next(response.iter_bytes(chunk_size=512), b"")
+                        try:
+                            detail = json.loads(body).get("detail")
+                        except (ValueError, AttributeError):
+                            detail = None
+                        if detail == "collection capacity busy":
+                            raise SourceBusy("источник или сборщик занят")
+                        raise SourceUnavailable("сборщик отклонил запуск источника")
+                    if response.status_code == 404 and (path.endswith("/collect") or path.startswith("/api/v1/jobs/")):
+                        raise SourceUnavailable("источник или его задание больше не доступны")
                     messages = {401: "токен сборщика отклонён", 403: "недостаточно прав токена",
                                 407: "прокси требует авторизацию (407)", 409: "конфликт версии или позиции синхронизации"}
                     error = CollectorCursorExpired if response.status_code == 409 else CollectorError
@@ -84,6 +111,21 @@ class CollectorClient:
 
     def sources(self) -> Any:
         return self.request("GET", "/api/v1/sources")
+
+    def collect(self, source_id: str) -> str:
+        job = self.request("POST", f"/api/v1/sources/{_path_id(source_id)}/collect", json={})
+        return job["job_id"]
+
+    def active_collection(self, source_id: str) -> str | None:
+        runs = self.request("GET", "/api/v1/runs", params={"source_id": source_id, "limit": 1})
+        for job in runs["items"]:
+            if (job["source_id"] == source_id and job["state"] in {"queued", "running"}
+                    and not job.get("preview") and not job.get("isolated")):
+                return job["id"]
+        return None
+
+    def collection_job(self, job_id: str) -> Any:
+        return self.request("GET", f"/api/v1/jobs/{_path_id(job_id)}")
 
     def changes(self, after: Any, until: Any=None) -> Any:
         params = {"after": after, "limit": 100}

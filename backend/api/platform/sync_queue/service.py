@@ -120,7 +120,7 @@ def enqueue(db: Session, roots: list[dict[str, Any]], *, actor: str, user_id: in
         if task.key == "vm/archive_import/0" and origin != "upload":
             raise HTTPException(422, "Загрузите архивы через Справочники VM; повторный запуск требует загрузки файлов")
         if access is not None:
-            authorized(task, access)
+            authorized(task, access, manual_root=origin == "manual")
         opts = validate_options(task, root.get("options"))
         if task.key == "platform/storage_cleanup/0" and origin == "manual" and not opts.get("preview_id"):
             raise HTTPException(422, "Сначала выполните предварительный расчёт очистки в разделе Хранилище")
@@ -203,7 +203,8 @@ def view(db: Session, run: SyncRun, *, include_result: bool = True) -> dict[str,
 
 def cancel(db: Session, run: SyncRun, access: Access) -> SyncRun:
     for row in steps(db, run):
-        authorized(Task(row.module, row.kind, row.target_id, row.title), access, options=row.options)
+        authorized(Task(row.module, row.kind, row.target_id, row.title), access, options=row.options,
+                   manual_root=run.origin == "manual" and row.is_root)
     if run.status in ACTIVE:
         run.cancel_requested = True
         db.commit()

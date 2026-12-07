@@ -73,7 +73,7 @@ function ConnectionForm({ data }: { data: TrendConnection }) {
     </fieldset>
     <div className="flex flex-wrap items-center gap-3">
       {admin && <><Button disabled={save.isPending} onClick={() => save.mutate()}>Сохранить</Button><Button disabled={test.isPending || form.mode === 'offline' || data.mode === 'offline'} onClick={() => test.mutate()}>Проверить связь</Button></>}
-      {write && <Button disabled={!data.configured || sync.isPending || Boolean(status.data?.job_id)} onClick={() => sync.mutate()}>Получить обновления</Button>}
+      {admin && <Button disabled={!data.configured || sync.isPending || Boolean(status.data?.job_id)} onClick={() => sync.mutate()}>Опросить источники и получить обновления</Button>}
       <Link to="/settings/schedules" className="text-sm underline">Расписание получения</Link>
       <Link to="/vm/trends" className="text-sm underline">Открыть тренды</Link>
     </div>

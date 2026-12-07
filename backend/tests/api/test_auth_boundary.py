@@ -291,7 +291,7 @@ BUCKET: dict[tuple[str, str], str] = {
     ("POST", "/api/vm/trends/sources/{id}/preview"): "admin",
     ("POST", "/api/vm/trends/sources/{id}/collect"): "admin",
     ("POST", "/api/vm/trends/collector-jobs/{id}/{action}"): "admin",
-    ("POST", "/api/vm/trends/sync"): "write",
+    ("POST", "/api/vm/trends/sync"): "admin",
     ("POST", "/api/vm/trends/sync/full"): "admin",
     ("POST", "/api/vm/trends/import"): "write",
     ("POST", "/api/vm/trends/import/full"): "admin",
