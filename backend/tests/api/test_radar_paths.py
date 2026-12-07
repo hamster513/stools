@@ -1,6 +1,8 @@
 import datetime as dt
+from importlib import import_module
 
 import pytest
+from fastapi import HTTPException
 
 from api.modules.assets.models import Asset, AssetObservation
 from api.modules.assets.topology_models import HostEndpoint, HostLinkGroup, HostLinkMember
@@ -398,6 +400,7 @@ def test_wildcard_uses_existing_config_addresses_and_exact_asset_ips(inventory, 
     assert evidence(reader) == ['server_addr_map']
     hint_only = reader.get(BASE + '/paths/publications', params={'overview': True}).json()['items'][0]
     assert hint_only['nginx_incomplete'] and not hint_only['nginx_destinations']
+    assert {r['code'] for r in hint_only['nginx_destination_reasons']} == {'address_hint'}
     listing = BASE + '/paths/publications'
     assert reader.get(listing).json()['items'][0]['servers'] == []
     a = Asset(name='edge', fqdn=server.hostname, ip='10.1.1.1', preserved_ips=[addr])
@@ -447,7 +450,7 @@ def test_saved_original_supplies_map_evidence_without_reimport(inventory, db_ses
 
 
 def test_overview_follows_nginx_chain_and_deduplicates_addresses(inventory, db_session, auth_client):
-    edge, snap, _, inner, device, _ = inventory
+    _, snap, _, inner, device, _ = inventory
     snap.document = parse_dump('edge.example.conf', """
       http { server { listen 10.0.0.5:443 ssl;
         location /a { proxy_pass http://inside.example:8080; }
@@ -473,10 +476,52 @@ def test_overview_follows_nginx_chain_and_deduplicates_addresses(inventory, db_s
     rows = {r['publication_index']: r for r in auth_client.get(url, params={'overview': True}).json()['items']}
     assert rows[0]['nginx_destinations'] == ['10.7.7.3', '10.7.7.4']
     assert rows[0]['nginx_incomplete']  # loopback returns to the same listener
+    assert [(r['code'], r['location']) for r in rows[0]['nginx_destination_reasons']] == [('cycle', '/self')]
     assert rows[1]['nginx_destinations'] == ['10.7.8.9'] and not rows[1]['nginx_incomplete']
+    assert rows[1]['nginx_destination_reasons'] == []
     assert rows[2]['nginx_destinations'] == [] and not rows[2]['nginx_incomplete']
     assert rows[3]['nginx_destinations'] == [] and rows[3]['nginx_incomplete']
+    assert [r['code'] for r in rows[3]['nginx_destination_reasons']] == ['nat_port']
     assert 'nginx_destinations' not in auth_client.get(url).json()['items'][0]
+
+
+def test_overview_explains_only_affected_routes_and_publications(inventory, db_session, client_as, monkeypatch):
+    _, snap, _, _, device, _ = inventory
+    snap.document = parse_dump('edge.example.conf', """
+        http { server { listen 10.0.0.5:443 ssl; server_name api.example;
+          location /known { proxy_pass http://10.7.7.3; }
+          location /files { proxy_pass http://user:dummy-password@$backend/path?hidden-query; }
+        } }
+        stream { server { listen 10.0.0.5:443 udp; } }
+    """)
+    pub = device.document['publications'][0]
+    device.document = {**device.document, 'publications': [
+        pub, pub, {**pub, 'nat_rule_id': 'missing'}, {**pub, 'protocol': 'udp'}, {**pub, 'ports': '80'}]}
+    db_session.commit()
+    reader = client_as({'radar': 'read'})
+    url = BASE + '/paths/publications'
+    for mode in ('internal', 'server'):
+        reply = reader.get(url, params={'overview': True, 'group_by': mode})
+        assert reply.status_code == 200 and 'dummy-password' not in reply.text and 'hidden-query' not in reply.text
+        group, = reply.json()['groups']
+        assert group['nginx_destination_hosts'][0]['addresses'] == ['10.7.7.3']
+        reasons = group['nginx_destination_reasons']
+        assert sorted(r['code'] for r in reasons) == ['nat_port', 'no_targets', 'variable']
+        variable = next(r for r in reasons if r['code'] == 'variable')
+        assert (variable['server'], variable['site'], variable['location'], variable['detail']) == (
+            'edge.example', 'api.example', '/files', '$backend')
+        assert variable['file'] and variable['line'] > 0
+        assert next(r for r in reasons if r['code'] == 'no_targets')['site'].startswith('stream')
+        assert {s['publication_index']: [reasons[i]['code'] for i in s.get('reason_indices', [])]
+                for m in group['mappings'] for s in m['sources']} == {
+                    0: ['variable'], 1: ['variable'], 2: ['nat_port'], 3: ['no_targets'], 4: []}
+
+    def oversized(*args):
+        raise HTTPException(413, 'test')
+    monkeypatch.setattr(import_module('api.modules.radar.path_router'), 'nginx_catalog', oversized)
+    rows = reader.get(url, params={'overview': True}).json()['items']
+    assert all(r['nginx_incomplete'] and [why['code'] for why in r['nginx_destination_reasons']] == ['catalog_limit']
+               for r in rows)
 
 
 def test_overview_destination_hosts_use_terminal_asset_and_scope_local_addresses(inventory, db_session, client_as):

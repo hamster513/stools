@@ -61,7 +61,7 @@ def _ports(value):
 
 
 def _summarize(key, rows):
-    mappings, servers, destinations = {}, {}, {}
+    mappings, servers, destinations, reason_indices = {}, {}, {}, {}
     for row in rows:
         pub = row['publication']
         route = (_address(pub.get('external')), _address(pub.get('internal')),
@@ -71,6 +71,9 @@ def _summarize(key, rows):
         sources = mappings[route]['sources']
         ref = row['device_row_id'], row['publication_index']
         sources[ref] = {k: row[k] for k in ('device_row_id', 'publication_index', 'source_name', 'device_name')}
+        if row['nginx_destination_reasons']:
+            sources[ref]['reason_indices'] = [reason_indices.setdefault(reason, len(reason_indices))
+                                              for reason in row['nginx_destination_reasons']]
         for host in row['servers']:
             servers.setdefault((host['source'], host['id']), host)
         for dest in row['nginx_destination_hosts']:
@@ -84,7 +87,8 @@ def _summarize(key, rows):
     for dest in destinations.values():
         dest['addresses'] = sorted(dest['addresses'])
     return {'key': key, 'mappings': list(mappings.values()), 'servers': list(servers.values()),
-            'nginx_destination_hosts': list(destinations.values()), 'nginx_incomplete': any(r['nginx_incomplete'] for r in rows)}
+            'nginx_destination_hosts': list(destinations.values()), 'nginx_incomplete': bool(reason_indices),
+            'nginx_destination_reasons': list(reason_indices)}
 
 
 def summarize_groups(rows):

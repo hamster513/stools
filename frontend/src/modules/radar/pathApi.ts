@@ -9,12 +9,16 @@ export interface PathTarget extends Target { asset: AssetLink | null; asset_ambi
 export interface NginxPath { snapshot_id: number; server_id: number; hostname: string; imported_at: string; site: { names: string[]; listen: string[] }; routes: { match: string; destination: string; action: string; file: string; line: number }[]; route_index: number; route: { match: string; destination: string; action: string; file: string; line: number; settings: Directive[]; parents: string[] }; targets: PathTarget[]; target_total: number; warnings: string[] }
 export interface PublicationServer { id: number; name: string; source: 'asset' | 'nginx'; vip: boolean; vm_score?: number | null; vm_level?: RiskLevel; vm_high?: number; vm_critical?: number }
 export interface DestinationHost { server: PublicationServer | null; addresses: string[]; ambiguous: boolean }
-export interface PublicationRow { nginx_destination_hosts?: DestinationHost[]; nginx_destinations?: string[]; nginx_incomplete?: boolean; servers?: PublicationServer[]; latest_check?: { id: number; request: PathRequest; verdict: string; finished_at: string; zone: string }; device_row_id: number; device_name: string; publication_index: number; publication: Record<string, unknown> }
+export interface DestinationReason {
+  code: 'variable' | 'invalid_target' | 'no_targets' | 'unknown_handler' | 'internal_route' | 'listener_protocol' | 'address_hint' | 'nat_port' | 'cycle' | 'catalog_limit'
+  server: string; site: string; location: string; file: string; line: number; detail: string
+}
+export interface PublicationRow { nginx_destination_reasons?: DestinationReason[]; nginx_destination_hosts?: DestinationHost[]; nginx_destinations?: string[]; nginx_incomplete?: boolean; servers?: PublicationServer[]; latest_check?: { id: number; request: PathRequest; verdict: string; finished_at: string; zone: string }; device_row_id: number; device_name: string; publication_index: number; publication: Record<string, unknown> }
 export interface PublicationMapping {
   publication: { external: string; internal: string; protocol: string; ports: string }
-  sources: { device_row_id: number; publication_index: number; device_name: string; source_name: string }[]
+  sources: { device_row_id: number; publication_index: number; device_name: string; source_name: string; reason_indices?: number[] }[]
 }
-export interface PublicationGroup { key: string; mappings: PublicationMapping[]; servers: PublicationServer[]; nginx_destination_hosts: DestinationHost[]; nginx_incomplete: boolean }
+export interface PublicationGroup { nginx_destination_reasons: DestinationReason[]; key: string; mappings: PublicationMapping[]; servers: PublicationServer[]; nginx_destination_hosts: DestinationHost[]; nginx_incomplete: boolean }
 export interface PublicationList { groups?: PublicationGroup[]; configured: boolean; total: number; incomplete_devices: number; items: PublicationRow[]; snapshot: { id: number; snapshot_set_id: string; collected_at: string; warnings: string[] } | null }
 export interface PublicationPath { configured: boolean; device: { id: string; name: string; source_name?: string }; publication: Record<string, unknown>; rule: Record<string, unknown> | null; snapshot: { id: number; snapshot_set_id: string; collected_at: string; policy: unknown }; candidates: Candidate[]; candidate_total: number; warnings: string[] }
 export const evidence: Record<string, string> = { loopback: 'Loopback этого же сервера', listen: 'Явный IP в listen', config_listen: 'IP в другом listen этого же сервера', server_addr_map: 'Возможное совпадение по условию map $server_addr', manual: 'Ранее сохранённая привязка IP', assets: 'Точное совпадение в Assets', name: 'Совпадение имени; DNS не проверен' }

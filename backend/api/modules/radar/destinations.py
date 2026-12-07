@@ -1,9 +1,22 @@
 """Terminal destinations in the imported nginx configurations. All lookups are local."""
+import re
 from collections import defaultdict
+from dataclasses import dataclass
 from ipaddress import ip_address, ip_interface
 from urllib.parse import urlsplit
 
 from api.modules.radar.paths import nat_preserves_port, port_ranges
+
+
+@dataclass(frozen=True, order=True)
+class DestinationReason:
+    code: str
+    server: str = ''
+    site: str = ''
+    location: str = ''
+    file: str = ''
+    line: int = 0
+    detail: str = ''
 
 
 def _ip(value):
@@ -48,7 +61,7 @@ class DestinationIndex:
         self.hops = {}
         self.sites = []
         self.listeners = defaultdict(lambda: defaultdict(set))
-        self.hints = defaultdict(set)
+        self.hints = defaultdict(lambda: defaultdict(set))
         self.wild_loopback = defaultdict(set)
         self.branches = {}
         self.results = {}
@@ -73,7 +86,7 @@ class DestinationIndex:
                         continue
                     if bind.is_unspecified:
                         for hint in hints:
-                            self.hints[hint, proto].add(port)
+                            self.hints[hint, proto][port].add(node)
                         self.wild_loopback[owner, bind.version, proto, port].add(entry)
                         hosts = {str(ip) for ip in addresses if ip and ip.version == bind.version}
                     elif bind.is_loopback:
@@ -101,53 +114,68 @@ class DestinationIndex:
         else:
             entries = self.listeners.get((address, proto), {}).get(port, ())
         matches = {node for node, ssl in entries if ssl is None or (allow_http and tls in (None, ssl))}
-        unresolved = (bool(entries) and not matches) or port in self.hints.get((address, proto), ())
-        return matches, unresolved
+        reasons = []
+        if entries and not matches:
+            reasons.append('listener_protocol')
+        if port in self.hints.get((address, proto), ()):
+            reasons.append('address_hint')
+        return matches, reasons
 
     def target_hop(self, target, owner, proto, scheme, stream):
         address = _address(target) if not target.get('dynamic') else None
-        matches, unresolved = set(), False
+        matches, unresolved = set(), []
         if address and (target.get('port') or address.startswith('unix:')):
             http = scheme in ('http', 'https', 'grpc', 'grpcs')
             tls = scheme in ('https', 'grpcs') if http else None
             matches, unresolved = self._next(address, target.get('port'), owner, proto, tls, http or stream)
         return address, matches, unresolved
 
+    def _reason(self, code, node, route=None, detail=''):
+        site, owner, stream, _ = self.sites[node]
+        source = route or site
+        label = ', '.join(site.get('names', [])) or ', '.join(site.get('listen', []))
+        return DestinationReason(code, owner, ('stream · ' if stream else '') + label,
+                                 source.get('match', ''), source.get('file', ''), source.get('line', 0), detail)
+
     def branches_for(self, node):
         if node in self.branches:
             return self.branches[node]
         site, owner, stream, proto = self.sites[node]
-        leaves, edges = set(), set()
-        local_content = partial = False
+        leaves, edges, reasons = set(), defaultdict(list), set()
+        local_content = False
         hops = []
         routes = [site] if stream else site.get('routes', [])
         for route in routes:
             if self.trace and (str(route.get('match', '')).startswith('@') or
                                any(d.get('name') == 'internal' for d in route.get('settings', []))):
-                partial = True
+                reasons.add(self._reason('internal_route', node, route))
                 continue
             if not stream and route['action'] != 'proxy':
                 if route['action'] in ('return', 'static', 'status'):
                     local_content = True
                 elif len(routes) == 1 or route.get('match') != '(server)':
-                    partial = True
+                    reasons.add(self._reason('unknown_handler', node, route))
                 continue
             destination = route.get('destination', '')
             scheme = destination.partition('://')[0].lower()
             transport = scheme if '://' in destination else proto
             targets = route.get('targets', [])
             if not targets:
-                partial = True
+                reasons.add(self._reason('no_targets', node, route))
             for target in targets:
                 if 'down' in target.get('parameters', '').split():
                     continue
                 address, matches, unresolved = self.target_hop(target, owner, proto, scheme, stream)
                 if not address:
-                    partial = True
+                    variables = re.findall(r'\$(?:\{\w+\}|\w+)', target.get('address', ''))
+                    code = 'variable' if variables else 'invalid_target'
+                    reasons.add(self._reason(code, node, route, ', '.join(dict.fromkeys(variables))))
                     continue
-                partial |= unresolved
+                for code in unresolved:
+                    reasons.add(self._reason(code, node, route, address))
                 if matches:
-                    edges.update((n, address) for n in matches)
+                    for n in matches:
+                        edges[n, address].append(route)
                     if self.trace:
                         hops.extend((n, address, '', target.get('port'), route.get('match', ''), transport) for n in sorted(matches))
                 elif not unresolved:
@@ -158,7 +186,7 @@ class DestinationIndex:
                         hops.append((None, address, owner_hint, target.get('port'), route.get('match', ''), transport))
         if self.trace:
             self.hops[node] = hops
-        self.branches[node] = (leaves, edges, local_content, partial)
+        self.branches[node] = (leaves, edges, local_content, reasons)
         return self.branches[node]
 
     @staticmethod
@@ -179,43 +207,47 @@ class DestinationIndex:
     def roots_for(self, key):
         address, protocol, ports, known = key
         roots = set()
-        partial = False
+        reasons = set()
         for proto in (('tcp', 'udp') if protocol == 'any' else (protocol,)):
-            partial |= any(not known or any(lo <= p <= hi for lo, hi in ports)
-                           for p in self.hints.get((address, proto), ()))
+            for port, nodes in self.hints.get((address, proto), {}).items():
+                if not known or any(lo <= port <= hi for lo, hi in ports):
+                    reasons.update(self._reason('address_hint', node, detail=address) for node in nodes)
             for port, entries in self.listeners.get((address, proto), {}).items():
                 if not known:
-                    return set(), True
+                    reasons.add(DestinationReason('nat_port'))
+                    return set(), reasons
                 if any(lo <= port <= hi for lo, hi in ports):
                     roots.update((node, address) for node, _ in entries)
-        return roots, partial
+        return roots, reasons
 
     def resolve(self, pub, rule):
         key = self.publication_key(pub, rule)
         if key is None:
-            return [], False
+            return [], []
         if key in self.results:
             return self.results[key]
-        roots, partial = self.roots_for(key)
+        roots, reasons = self.roots_for(key)
         # Iterative DFS handles long chains and distinguishes cycles from shared backends.
-        stack = [(root, False) for root in roots]
+        stack = [(root, False, None) for root in sorted(roots)]
         active, done, leaves = set(), set(), set()
         while stack:
-            step, finished = stack.pop()
+            step, finished, parent = stack.pop()
             if finished:
                 active.remove(step)
                 done.add(step)
             elif step in active:
-                partial = True
+                parent_edges = self.branches[parent][1]
+                for route in parent_edges[step]:
+                    reasons.add(self._reason('cycle', parent, route, step[1]))
             elif step not in done:
                 node, ingress = step
                 ends, edges, local_content, incomplete = self.branches_for(node)
                 leaves.update(ends)
                 if local_content:
                     leaves.add((ingress, self.sites[node][1]))
-                partial |= incomplete
+                reasons.update(incomplete)
                 active.add(step)
-                stack.append((step, True))
-                stack.extend((edge, False) for edge in edges)
-        self.results[key] = sorted(leaves), partial
+                stack.append((step, True, None))
+                stack.extend((edge, False, node) for edge in sorted(edges))
+        self.results[key] = sorted(leaves), sorted(reasons)
         return self.results[key]

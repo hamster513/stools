@@ -3,10 +3,54 @@ import { Link } from '@/lib/router'
 import { LEVEL_LABELS } from '@/modules/vm/api/types'
 import { LEVEL_TEXT } from '@/modules/vm/components/RiskBadge'
 import { NatGraphLink } from './DossierGraphLink'
-import type { PublicationGroup, PublicationMapping, PublicationRow, PublicationServer } from './pathApi'
+import type { DestinationReason, PublicationGroup, PublicationMapping, PublicationRow, PublicationServer } from './pathApi'
 
-export function DestinationServers({ item, showSeverity }: { item: Pick<PublicationRow, 'nginx_destinations' | 'nginx_destination_hosts' | 'nginx_incomplete'>; showSeverity: boolean }) {
-  const destinations = item.nginx_destination_hosts ?? item.nginx_destinations?.map(address => ({
+const reasonText: Record<DestinationReason['code'], string> = {
+  variable: 'В назначении есть переменная. По конфигурации нельзя вычислить конечный сервер.',
+  invalid_target: 'Не удалось прочитать адрес назначения из конфигурации.',
+  no_targets: 'В конфигурации нет адресов назначения для этого маршрута.',
+  unknown_handler: 'Не удалось определить, как nginx обрабатывает запрос на этом маршруте.',
+  internal_route: 'Это внутренний маршрут nginx. Для него нужен контекст запроса.',
+  listener_protocol: 'Протокол соединения или режим TLS не соответствует слушателю nginx.',
+  address_hint: 'IP встречается в условии map. Привязка этого IP к слушателю nginx не подтверждена.',
+  nat_port: 'По публикации и правилу NAT нельзя определить внутренний порт.',
+  cycle: 'Цепочка вернулась к уже пройденному слушателю nginx.',
+  catalog_limit: 'Каталог nginx превышает лимит расчёта (1000 серверов или 32 МиБ).',
+}
+
+function ReasonDetails({ item }: { item: PublicationRow | PublicationGroup }) {
+  const reasons = item.nginx_destination_reasons ?? []
+  const publications = reasons.map(() => [] as ReactNode[])
+  if ('mappings' in item) {
+    for (const { publication: p, sources } of item.mappings) {
+      for (const s of sources) {
+        for (const index of s.reason_indices ?? []) {
+          publications[index]?.push(<div key={s.device_row_id + '/' + s.publication_index}>
+            <Link to={`/radar/access/${s.device_row_id}/${s.publication_index}`} className="text-primary underline">
+              {p.external} → {p.internal} · {p.protocol.toUpperCase()}/{p.ports} · {s.source_name} · запись {s.publication_index + 1}
+            </Link>
+          </div>)
+        }
+      }
+    }
+  }
+  return <ul className="mt-1 space-y-2 border-l border-grid pl-2 text-xs">
+    {reasons.map((r, i) => <li key={i} className="break-words">
+      {r.server && <div className="font-medium">{[r.server, r.site, r.location].filter(Boolean).join(' → ')}</div>}
+      <div>{reasonText[r.code]} {r.detail && <code>{r.detail}</code>}</div>
+      {r.file && <div className="text-text-secondary">{r.file}{r.line > 0 && `:${r.line}`}</div>}
+      {publications[i].length > 0 && <CompactList items={publications[i]} />}
+      {'device_row_id' in item && <Link className="text-primary underline" to={`/radar/access/${item.device_row_id}/${item.publication_index}`}>
+        {String(item.publication.external)} → {String(item.publication.internal)} · {item.device_name} · запись {item.publication_index + 1}
+      </Link>}
+    </li>)}
+  </ul>
+}
+
+export function DestinationServers({ item, showSeverity }: { item: PublicationRow | PublicationGroup; showSeverity: boolean }) {
+  const [open, setOpen] = useState(false)
+  const rawAddresses = 'nginx_destinations' in item ? item.nginx_destinations : undefined
+  const destinations = item.nginx_destination_hosts ?? rawAddresses?.map(address => ({
     addresses: [address], server: null, ambiguous: false,
   })) ?? []
   return <>
@@ -25,7 +69,13 @@ export function DestinationServers({ item, showSeverity }: { item: Pick<Publicat
         </li>
       })}
     </ul> : !item.nginx_incomplete && <span className="text-text-secondary" title="В известных конфигах назначений не найдено">—</span>}
-    {item.nginx_incomplete && <span className="text-xs text-text-secondary">{destinations.length ? 'Часть адресов не определена' : 'Недостаточно данных'}</span>}
+    {item.nginx_incomplete && <details className="mt-1" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer rounded-sm py-1 text-xs text-primary focus-visible:outline">
+        {destinations.length ? 'Часть адресов не определена' : 'Недостаточно данных'}
+      </summary>
+      {open && (item.nginx_destination_reasons?.length ? <ReasonDetails item={item} />
+        : <p className="text-xs text-text-secondary">В полученной выдаче нет подробностей.</p>)}
+    </details>}
   </>
 }
 
