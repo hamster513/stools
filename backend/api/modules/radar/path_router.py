@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from api.db.base import get_db
 from api.modules.radar import clusters
 from api.modules.radar.catalog import catalog_asset, nginx_catalog
-from api.modules.radar.destinations import DestinationIndex
+from api.modules.radar.destinations import DestinationIndex, DestinationReason
 from api.modules.radar.models import (
     NettraceConfig,
     NettraceDevice,
@@ -123,7 +123,8 @@ def _overview_destinations(db: Session, access: Access, page: list[dict]) -> Non
         if exc.status_code != 413:
             raise
         for row in page:
-            row.update(nginx_destinations=[], nginx_destination_hosts=[], nginx_incomplete=True)
+            row.update(nginx_destinations=[], nginx_destination_hosts=[], nginx_incomplete=True,
+                       nginx_destination_reasons=[DestinationReason('catalog_limit')])
         return
     index = DestinationIndex(catalog)
     rules = {}
@@ -140,7 +141,9 @@ def _overview_destinations(db: Session, access: Access, page: list[dict]) -> Non
     for row in page:
         pub = row['publication']
         rule = rules.get((row['device_row_id'], pub.get('nat_rule_id')))
-        ends, row['nginx_incomplete'] = index.resolve(pub, rule)
+        ends, reasons = index.resolve(pub, rule)
+        row['nginx_destination_reasons'] = reasons
+        row['nginx_incomplete'] = bool(reasons)
         terminals.append(ends)
         row['nginx_destinations'] = sorted({address for address, _ in ends})
     matches = destination_hosts(db, {end for ends in terminals for end in ends}, catalog, allows(access, 'assets', 'read'))

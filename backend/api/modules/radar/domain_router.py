@@ -153,7 +153,7 @@ def domain_routes(domain, sources, catalog):
                                       or value[3] or proxy_host.lower().rstrip('.') in
                                       {n.lower().rstrip('.') for n in value[1].get('names', [])}}
                 for next_site_args in candidates.values():
-                    yield from walk(*next_site_args, path, visited | {key}, ambiguous or len(candidates) > 1 or unresolved,
+                    yield from walk(*next_site_args, path, visited | {key}, ambiguous or len(candidates) > 1 or bool(unresolved),
                                     _forward_uri(route, incoming))
 
     def all_paths():
