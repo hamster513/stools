@@ -2,6 +2,8 @@ import json
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import dns.exception
+import dns.resolver
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
@@ -12,6 +14,22 @@ from api.platform.secret_fields import put_setting, seal_secrets, secrets_again
 SETTING_KEY = "vm_trends_connection"
 OFFLINE_MESSAGE = "Offline: данные поступают из архивов; обращения к сборщику отключены"
 SECRET_FIELDS = ("token", "proxy_password")
+LOCAL_COLLECTOR_HOST = "threat-collector"
+
+
+def local_collector_url() -> str:
+    """Look up only the Compose service, without contacting it or applying a DNS search suffix."""
+    try:
+        resolver = dns.resolver.Resolver()
+        if "127.0.0.11" not in resolver.nameservers:
+            return ""
+        resolver.nameservers = ["127.0.0.11"]
+        hosts = resolver.resolve_name(f"{LOCAL_COLLECTOR_HOST}.", lifetime=1.0, search=False)
+        if any(hosts.addresses()):
+            return f"https://{LOCAL_COLLECTOR_HOST}:8443"
+    except (dns.exception.DNSException, OSError):
+        pass
+    return ""
 
 
 class TrendConnectionIn(BaseModel):
@@ -46,11 +64,21 @@ class TrendConnectionIn(BaseModel):
         return self
 
     @property
+    def effective_url(self) -> str:
+        if self.url or self.mode == "offline":
+            return self.url
+        return local_collector_url()
+
+    @property
     def configured(self) -> Any:
         return self.mode == "online" and bool(self.url and self.token)
 
     def unsealed(self) -> Any:
-        return self.model_copy(update={field: decrypt(getattr(self, field)) for field in SECRET_FIELDS})
+        return self.model_copy(update={
+            "url": self.effective_url,
+            "token": decrypt(self.token) if self.url else "",
+            "proxy_password": decrypt(self.proxy_password),
+        })
 
 
 TrendConnection = TrendConnectionIn
@@ -63,17 +91,26 @@ def load_connection(db: Session, *, refresh: bool = False) -> TrendConnection:
 
 def public_connection(connection: Any) -> Any:
     data = connection.model_dump(exclude=set(SECRET_FIELDS) | {"clear_token", "clear_proxy_password"})
-    return {**data, "token_set": bool(connection.token), "proxy_password_set": bool(connection.proxy_password),
+    url = connection.effective_url
+    return {**data, "url": url, "local_default": bool(url and not connection.url),
+            "token_set": bool(connection.url and connection.token), "proxy_password_set": bool(connection.proxy_password),
             "configured": connection.configured}
 
 
 def merge_connection(old: Any, new: Any) -> Any:
+    if not old.url and old.token:
+        # Older settings can contain a token whose original destination was cleared.
+        old = old.model_copy(update={"token": ""})
+    if new.token and not new.url and not new.clear_token:
+        if not (url := new.effective_url):
+            raise ValueError("укажите адрес сборщика для введённого токена")
+        new = new.model_copy(update={"url": url})
     if secrets_again(old, new, ("url",), ("token",)) and not new.clear_token:
         raise ValueError("при смене адреса сборщика введите токен заново")
     if secrets_again(old, new, ("proxy_host", "proxy_scheme", "proxy_port", "proxy_username"), ("proxy_password",)) and not new.clear_proxy_password:
         raise ValueError("при смене прокси введите его пароль заново")
     secrets = seal_secrets(old, new, SECRET_FIELDS)
-    if new.clear_token:
+    if new.clear_token or not new.url:
         secrets["token"] = ""
     if new.clear_proxy_password:
         secrets["proxy_password"] = ""

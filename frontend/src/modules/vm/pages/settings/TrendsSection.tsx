@@ -3,7 +3,7 @@ import { MonitoringSettings } from './trends/MonitoringSettings'
 import { RunHistory } from './trends/RunHistory'
 import { Policies } from './trends/Policies'
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/ErrorState'
@@ -32,15 +32,21 @@ export function TrendsSection() {
 
 function ConnectionForm({ data }: { data: TrendConnection }) {
   const { admin, write } = useCan()
-  const [form, setForm] = useState({ ...data, token: '', proxy_password: '' })
+  const cache = useQueryClient()
+  const [edits, setEdits] = useState<Partial<TrendConnection>>({})
+  const form = { ...data, token: '', proxy_password: '', ...edits }
+  const usingDefault = data.local_default && form.url === data.url
+  const payload = { ...form, url: usingDefault && !form.token ? '' : form.url }
+  const savedToken = data.token_set && form.url === data.url && !form.clear_token
   const [testResult, setTestResult] = useState('')
-  const patch = (value: Partial<TrendConnection>) => { setForm(previous => ({ ...previous, ...value })); setTestResult('') }
+  const patch = (value: Partial<TrendConnection>) => { setEdits(previous => ({ ...previous, ...value })); setTestResult('') }
   const save = useTrendMutation(async () => {
-    await api.put(TREND_BASE + '/settings', form)
-    setForm(previous => ({ ...previous, token: '', proxy_password: '', clear_token: false, clear_proxy_password: false }))
+    const saved = await api.put<TrendConnection>(TREND_BASE + '/settings', payload)
+    cache.setQueryData(['vm-trends', 'settings'], saved)
+    setEdits({})
   })
   const test = useTrendMutation(async () => {
-    const result = await api.post<{ ok: boolean; message: string; route?: string }>(TREND_BASE + '/settings/test', form)
+    const result = await api.post<{ ok: boolean; message: string; route?: string }>(TREND_BASE + '/settings/test', payload)
     setTestResult(result.message + (result.route ? ` · ${result.route === 'proxy' ? 'Через прокси' : 'Прямое соединение'}` : ''))
   })
   const sync = useTrendMutation(() => api.post(TREND_BASE + '/sync'))
@@ -56,8 +62,8 @@ function ConnectionForm({ data }: { data: TrendConnection }) {
     </Field>
     {form.mode === 'offline' && <p className="text-sm text-text-secondary">После сохранения обращения к сборщику будут отключены. Импорт архивов и просмотр загруженных публикаций остаются доступны.</p>}
     <fieldset disabled={!admin || form.mode === 'offline' || save.isPending || test.isPending} className="grid max-w-4xl gap-3 md:grid-cols-2">
-      <Field label="HTTPS-адрес сборщика"><input className={FIELD} value={form.url} placeholder="https://collector.example:8443" onChange={e => patch({ url: e.target.value })} /></Field>
-      <Field label="Токен доступа" hint={data.token_set ? 'Токен задан. Пустое поле сохраняет его.' : 'Токен создаётся на сборщике.'}><input className={FIELD} type="password" autoComplete="new-password" value={form.token} onChange={e => patch({ token: e.target.value })} /></Field>
+      <Field label="HTTPS-адрес сборщика" hint={usingDefault && form.mode === 'online' ? 'Локальный сборщик выбран автоматически.' : undefined}><input className={FIELD} value={form.mode === 'offline' && usingDefault ? '' : form.url} placeholder="https://collector.example:8443" onChange={e => patch({ url: e.target.value, token: '' })} /></Field>
+      <Field label="Токен доступа" hint={savedToken ? 'Токен задан. Пустое поле сохраняет его.' : 'Для синхронизации нужен токен этого сборщика.'}><input className={FIELD} type="password" autoComplete="new-password" value={form.token} onChange={e => patch({ token: e.target.value })} /></Field>
       <Field label="Дополнительный CA сборщика (PEM)"><textarea className={FIELD} rows={3} value={form.ca_pem} onChange={e => patch({ ca_pem: e.target.value })} /></Field>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.proxy_enabled} onChange={e => patch({ proxy_enabled: e.target.checked })} />Использовать прокси</label>
       {form.proxy_enabled && <>

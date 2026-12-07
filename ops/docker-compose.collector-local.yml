@@ -1,0 +1,5 @@
+# For a collector deployed alongside a separately managed STools Compose project.
+networks:
+  default:
+    external: true
+    name: ${STOOLS_API_NETWORK:-stools_default}
