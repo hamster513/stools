@@ -41,6 +41,8 @@ dist/
 
 # Настройки развёртывания с настоящими секретами
 ops/.env
+# Выбранная строка из локальной резервной копии KSC.
+/ops/stools_db_ksc_field.local
 # Сертификат и ключ TLS для STOOLS_TLS=files (ops/docker-compose.yml).
 ops/tls/
 

@@ -12,7 +12,9 @@ sh stools_db_ksc_field.sh [--field ID POSITION] [--binary-fields] [--full] [--po
                    и минимальную/максимальную длину Base64. Можно совместить с --field.
   --full           Восстановить всю БД перед тем же запросом.
   --postgres-image Локальный образ PostgreSQL (по умолчанию postgres:16-alpine).
-Без --field и --binary-fields выводится сводка двоичных полей.
+Для повторной проверки сохраните ID и позицию поля через пробел в первой строке
+файла stools_db_ksc_field.local рядом со скриптом. Без флагов будет проверяться
+это поле. Если файла нет, выводится сводка. Явные флаги выбирают режим запуска.
 В stdout выводится JSON. Содержимое значений в отчёт не входит.
 USAGE
 }
@@ -51,7 +53,17 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
-[ "$want_field" = true ] || binary_fields=true
+if [ "$want_field" = false ] && [ "$binary_fields" = false ]; then
+    defaults="$(dirname "$0")/stools_db_ksc_field.local"
+    if [ -f "$defaults" ]; then
+        read -r row_id field_pos < "$defaults" || :
+        positive_integer "$row_id" && positive_integer "$field_pos" ||
+            fail 'В stools_db_ksc_field.local укажите два положительных числа через пробел: ID и позицию поля.'
+        want_field=true
+    else
+        binary_fields=true
+    fi
+fi
 [ -n "$dump" ] || { usage >&2; exit 2; }
 [ ! -d "$dump" ] || dump="$dump/database.dump"
 [ -f "$dump" ] && [ -r "$dump" ] || fail 'Исходный дамп недоступен для чтения.'
