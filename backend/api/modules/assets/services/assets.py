@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session, defer
 
 from api.modules.assets.core.discrepancies import CODES, Discrepancy, discrepancies, finding_key
+from api.modules.assets.core.host_os import reported_os
 from api.modules.assets.core.matching import (
     FIELDS,
     Candidate,
@@ -983,7 +984,8 @@ def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None) -> 
     asset = _asset_or_404(db, asset_id)
     settings = load_settings(db)
     rows = _observations(db, asset.id)
-    found = _found(asset, [observed(r) for r in rows], settings, now)
+    observations = [observed(r) for r in rows]
+    found = _found(asset, observations, settings, now)
     network = db.get(Network, asset.network_id) if asset.network_id is not None else None
     counted = finding_svc.counted_statuses(db)
     keys = [finding_key(asset.id, d) for d in found]
@@ -997,7 +999,7 @@ def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None) -> 
         **_item(asset, rows, tracked, network, now, int(settings["stale_days"]), counted, cluster,
                 db.get(AssetZone, network.zone) if network is not None and network.zone else None),
         "network_manual": asset.network_manual, "note": asset.note, "merged_into": asset.merged_into,
-        "preserved_ips": list(asset.preserved_ips or []),
+        "preserved_ips": list(asset.preserved_ips or []), "reported_os": reported_os(observations),
         "docker_networks": docker,
         "host_links": groups, "address_networks": address_networks(db, asset, rows, docker, groups),
         "created_at": _iso(asset.created_at), "updated_at": _iso(asset.updated_at),

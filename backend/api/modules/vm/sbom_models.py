@@ -16,6 +16,8 @@ class VmHostCoverage(Base):
     source_key: Mapped[str] = mapped_column(String(512), primary_key=True)
     observed_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
     ips: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
+    os_name: Mapped[str] = mapped_column(Text, default="", server_default="")
+    os_version: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class VmPackageFeed(Base):
