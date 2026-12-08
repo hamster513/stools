@@ -11,6 +11,7 @@ import {
 import { plural } from '@/modules/attack/lib/plural'
 import { AttackStateBadge, attackDisplayState } from '@/modules/attack/components/AttackStateBadge'
 import { Spinner } from '@/components/ui/Spinner'
+import { CopyableCommand } from './CopyableCommand'
 import { Link } from '@/lib/router'
 import { cn } from '@/lib/cn'
 import { tint } from '@/lib/tint'
@@ -215,9 +216,7 @@ export function TechniqueDrawer({
                           <span className="text-text">{p.procedure}</span>
                         </div>
                         {p.command_line && (
-                          <pre className="mt-1 overflow-x-auto rounded bg-app-bg px-2 py-1 font-mono text-[11px] text-text">
-                            {p.command_line}
-                          </pre>
+                          <CopyableCommand key={`${techniqueId}:${p.command_line}`} text={p.command_line} />
                         )}
                         {[...p.actors, ...p.malware, ...p.tools].length > 0 && (
                           <div className="mt-1 text-[11px] text-text-secondary">
