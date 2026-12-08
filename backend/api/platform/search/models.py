@@ -17,7 +17,7 @@ class SearchRequest(BaseModel):
 
 
 class GraphRisk(BaseModel):
-    source: Literal["VM", "AD"]
+    source: Literal["VM", "AD", "Assets", "Assets + VM"]
     state: Literal["open", "clear", "unknown"]
     level: Literal["critical", "high", "medium", "low", "info"] | None = None
     reason: str

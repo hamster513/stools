@@ -14,8 +14,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ref_window import period_bounds
-
 DATASETS = (
     "nvd",
     "ghsa",
@@ -29,6 +27,7 @@ DATASETS = (
     "elastic",
     "trivy",
     "oval",
+    "os-lifecycle",
 )
 TITLES = {
     "nvd": "CVE / NVD",
@@ -43,6 +42,7 @@ TITLES = {
     "elastic": "Elastic Detection Rules",
     "trivy": "Trivy Vulnerability DB (SBOM)",
     "oval": "РЕД ОС / Astra Linux OVAL (SBOM)",
+    "os-lifecycle": "Сроки поддержки ОС / OS support lifecycle",
 }
 MESSAGES = {
     "ru": {
@@ -164,6 +164,8 @@ def selection(value: str) -> tuple[str, ...]:
 
 
 def selected_window(config: Config) -> tuple[dt.datetime, dt.datetime]:
+    from ref_window import period_bounds
+
     try:
         return period_bounds(config.period, config.as_of)
     except ValueError:
@@ -268,7 +270,7 @@ def run(config: Config, execute: Callable) -> int:
         "warnings": [],
         "datasets": {},
     }
-    if config.mode == "updates" and set(config.datasets) - {"trivy", "oval"}:
+    if config.mode == "updates" and set(config.datasets) - {"trivy", "oval", "os-lifecycle"}:
         report["warnings"].append(m["warning"])
     if "ghsa" in config.datasets and config.mode == "updates":
         report["warnings"].append(m["ghsa_window"])
@@ -285,6 +287,9 @@ def run(config: Config, execute: Callable) -> int:
     if "oval" in config.datasets:
         report["warnings"].append("Бюллетени OVAL переносятся целым снимком."
                                   if config.lang == "ru" else "OVAL advisories are transferred as a full snapshot.")
+    if "os-lifecycle" in config.datasets and config.mode == "updates":
+        report["warnings"].append("Сроки поддержки ОС переносятся снимком независимо от периода."
+                                  if config.lang == "ru" else "OS support dates are transferred as a snapshot for any period.")
     lock = threading.Lock()
     with (run_dir / "run.log").open("w", encoding="utf-8") as log:
 

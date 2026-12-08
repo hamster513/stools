@@ -9,11 +9,12 @@ from api.modules.ad.core.checks import CHECK_BY_CODE
 from api.modules.ad.core.findings import SEVERITY_RANK
 from api.modules.ad.models import AdFinding, AdSnapshot
 from api.modules.assets.models import AssetUser, AssetUserObservation
-from api.modules.vm.services.query import asset_open_risk_scores, level_of
+from api.modules.vm.services.query import level_of
 from api.modules.vm.services.settings import load_settings
 from api.platform.findings.core import OPEN
 from api.platform.findings.models import FindingState
 from api.platform.services.access import Access, allows
+from api.platform.services.host_risk import host_risk_scores
 
 from .models import Dossier, GraphRisk
 
@@ -22,10 +23,18 @@ def _count(n: int, one: str, many: str) -> str:
     return f"{n} {one if n % 10 == 1 and n % 100 != 11 else many}"
 
 
-def _host_risks(db: Session, ids: set[int]) -> dict[int, GraphRisk]:
+def _host_risks(db: Session, ids: set[int], *, include_vm: bool) -> dict[int, GraphRisk]:
     levels = load_settings(db).weights.levels
     risks = {}
-    for row in db.execute(asset_open_risk_scores(ids, levels)):
+    scores = host_risk_scores(ids, levels.critical, include_vm=include_vm, counts=levels)
+    for row in db.execute(scores):
+        if row.eol:
+            reason = f"EoL · поддержка ОС завершена · риск {'≥ ' if not include_vm else ''}{row.score}"
+            if include_vm and row.total:
+                reason += f" · {row.total} CVE"
+            risks[row.asset_id] = GraphRisk(source="Assets + VM" if include_vm and row.total else "Assets",
+                                            state="open", level="critical", reason=reason)
+            continue
         if row.score is None:
             risks[row.asset_id] = GraphRisk(source="VM", state="clear", reason="Открытых уязвимостей нет")
             continue
@@ -112,11 +121,12 @@ def enrich_graph_risks(db: Session, dossier: Dossier, access: Access) -> None:
     rows = chain((row for section in dossier.sections for row in section.items),
                  dossier.external_access.nodes if dossier.external_access else ())
     entities = [dossier.entity, *(row.target for row in rows if row.target is not None)]
-    for kind, source, reader in (("host", "VM", _host_risks), ("user", "AD", _user_risks)):
-        if not allows(access, source.lower(), "read"):
+    include_vm = allows(access, "vm", "read")
+    for kind, permission in (("host", "assets"), ("user", "ad")):
+        if not allows(access, permission, "read"):
             continue
         subjects = {}
-        unknown = GraphRisk(source="VM", state="unknown", reason="Нет данных VM") if kind == "host" else None
+        unknown = GraphRisk(source="VM", state="unknown", reason="Нет данных VM") if kind == "host" and include_vm else None
         for entity in entities:
             if entity.kind != kind:
                 continue
@@ -125,6 +135,7 @@ def enrich_graph_risks(db: Session, dossier: Dossier, access: Access) -> None:
             if prefix == kind and key.isdecimal():
                 subjects.setdefault(int(key), []).append(entity)
         if subjects:
-            for subject_id, risk in reader(db, set(subjects)).items():
+            risks = _host_risks(db, set(subjects), include_vm=include_vm) if kind == "host" else _user_risks(db, set(subjects))
+            for subject_id, risk in risks.items():
                 for entity in subjects[subject_id]:
                     entity.risk = risk

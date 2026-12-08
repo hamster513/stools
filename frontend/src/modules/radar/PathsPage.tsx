@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { OverviewFilters } from './OverviewFilters'
 import { DestinationServers, OverviewGroupRows, PublicationHost } from './OverviewGroups'
 import { NatGraphLink } from './DossierGraphLink'
+import { EolNotice } from './EolNotice'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, Globe, Server, Shield, AppWindow } from 'lucide-react'
 import { api } from '@/api/client'
@@ -32,7 +33,7 @@ function CandidatePath({ candidates, total, trail }: { candidates: Candidate[]; 
 function Backend({ target, trail }: { target: PathTarget; trail: string[] }) {
   const { navigate } = useRouter()
   const { write } = useCan('radar')
-  return <><Arrow /><div className={BOX}><Server size={17} className="text-primary" /><h3 className="font-semibold">{target.local ? 'Сервис на том же сервере' : 'Внутренний сервер / сервис'}</h3><p className="break-all">{target.dynamic ? 'Динамическое назначение' : `${target.host}${target.port != null ? ':' + target.port : ''}`}</p><p className="break-all font-mono text-xs">{target.address}</p>{target.parameters && <p className="break-all text-xs">{target.parameters}</p>}{target.disabled && <p className="text-kind-2">Продолжение не строится: узел down или динамический адрес.</p>}{target.asset && <Button onClick={() => navigate(`/assets/list?asset=${target.asset!.id}`)}>Актив: {target.asset.name}</Button>}{target.asset_ambiguous && <p className="text-xs text-kind-2">В Assets несколько совпадений; актив не выбран.</p>}<p className="text-xs text-text-secondary">Доступность соединения и программный продукт по адресу и порту не определяются.</p>{write && !target.disabled && target.port != null && /^\d+\.\d+\.\d+\.\d+$/.test(target.host) && <Button onClick={() => navigate(`/radar/nettrace?destination=${encodeURIComponent(target.host)}&port=${target.port}`)}>Проверить сетевой участок</Button>}</div>
+  return <><Arrow /><div className={BOX}><Server size={17} className="text-primary" /><h3 className="font-semibold">{target.local ? 'Сервис на том же сервере' : 'Внутренний сервер / сервис'}</h3><p className="break-all">{target.dynamic ? 'Динамическое назначение' : `${target.host}${target.port != null ? ':' + target.port : ''}`}</p><p className="break-all font-mono text-xs">{target.address}</p>{target.parameters && <p className="break-all text-xs">{target.parameters}</p>}{target.disabled && <p className="text-kind-2">Продолжение не строится: узел down или динамический адрес.</p>}{target.asset && <Button onClick={() => navigate(`/assets/list?asset=${target.asset!.id}`)}>Актив: {target.asset.name}</Button>}<EolNotice host={target.asset} />{target.asset_ambiguous && <p className="text-xs text-kind-2">В Assets несколько совпадений; актив не выбран.</p>}<p className="text-xs text-text-secondary">Доступность соединения и программный продукт по адресу и порту не определяются.</p>{write && !target.disabled && target.port != null && /^\d+\.\d+\.\d+\.\d+$/.test(target.host) && <Button onClick={() => navigate(`/radar/nettrace?destination=${encodeURIComponent(target.host)}&port=${target.port}`)}>Проверить сетевой участок</Button>}</div>
     {!target.disabled && target.candidates.length > 0 && <><Arrow /><CandidatePath key={candidateKey(target.candidates, target.candidate_total)} candidates={target.candidates} total={target.candidate_total} trail={trail} /></>}
     {!target.disabled && !target.candidates.length && <><Arrow /><div className={BOX}><AppWindow size={17} className="text-primary" /><h3 className="font-semibold">Приложение / конечная точка</h3><p className="break-all">{target.address || 'Адрес не определён'}</p><p className="text-xs text-text-secondary">Достигнута граница известных конфигураций. Если здесь ещё один reverse proxy, импортируйте его конфигурацию. Название и версия приложения не подтверждены.</p></div></>}
   </>
@@ -41,14 +42,15 @@ function NginxHop({ candidate, trail }: { candidate: Candidate; trail: string[] 
   const { navigate } = useRouter()
   const [route, setRoute] = useState<number | null>(null)
   const [targetIndex, setTargetIndex] = useState(0)
+  const { read: assets } = useCan('assets'), { read: vm } = useCan('vm')
   const key = `${candidate.snapshot_id}:${candidate.site}`
   const cycle = trail.includes(key), depthLimit = trail.length >= 8
-  const query = useQuery({ queryKey: ['radar', 'path-nginx', candidate.snapshot_id, candidate.site, route], queryFn: () => api.get<NginxPath>(`${PATHS}/nginx/${candidate.snapshot_id}/${candidate.site}${route == null ? '' : '?route_index=' + route}`), enabled: !cycle && !depthLimit })
+  const query = useQuery({ queryKey: ['radar', 'path-nginx', candidate.snapshot_id, candidate.site, route, assets, vm], queryFn: () => api.get<NginxPath>(`${PATHS}/nginx/${candidate.snapshot_id}/${candidate.site}${route == null ? '' : '?route_index=' + route}`), enabled: !cycle && !depthLimit })
   if (cycle || depthLimit) return <div className={BOX}><p className="text-kind-2">{cycle ? 'Повторный переход к тому же nginx: возможен цикл.' : 'Достигнут предел 8 nginx-узлов.'}</p><p>Продолжение не раскрыто.</p></div>
   if (query.isPending) return <div className={BOX} role="status">Загрузка маршрута nginx…</div>
   if (query.error) return <div className={BOX} role="alert">{query.error.message}<Button onClick={() => query.refetch()}>Повторить</Button></div>
   const data = query.data, target = data.targets[targetIndex]
-  return <div className="flex items-start gap-3"><div className={BOX}><Server size={17} className="text-primary" /><h3 className="break-all font-semibold">nginx · {data.hostname}</h3><p className="break-all">{data.site.names.join(', ') || 'Без server_name'}</p><p className="break-all font-mono text-xs">listen {candidate.listen}</p><p className="text-xs text-text-secondary">{evidence[candidate.evidence] ?? candidate.evidence} · импорт {dateText(data.imported_at)}</p><Button onClick={() => navigate(`/radar/nginx/${data.snapshot_id}`)}>Конфигурация nginx</Button>
+  return <div className="flex items-start gap-3"><div className={BOX}><Server size={17} className="text-primary" /><h3 className="break-all font-semibold">nginx · {data.hostname}</h3><EolNotice host={candidate.asset} /><p className="break-all">{data.site.names.join(', ') || 'Без server_name'}</p><p className="break-all font-mono text-xs">listen {candidate.listen}</p><p className="text-xs text-text-secondary">{evidence[candidate.evidence] ?? candidate.evidence} · импорт {dateText(data.imported_at)}</p><Button onClick={() => navigate(`/radar/nginx/${data.snapshot_id}`)}>Конфигурация nginx</Button>
     <label className="block space-y-1"><span>Маршрут (выбранный вариант)</span><select aria-label={`Маршрут ${data.hostname}`} className={`${FIELD} w-full`} value={data.route_index} onChange={e => { setRoute(Number(e.target.value)); setTargetIndex(0) }}>{data.routes.map((r, i) => <option key={i} value={i}>{r.match} → {r.destination || ACTION[r.action]}</option>)}</select></label>
     <p className="break-all font-mono text-xs">{data.route.destination || ACTION[data.route.action]}</p>{(data.route.settings.some(s => s.name === 'internal') || data.route.match.startsWith('@')) && <p className="text-xs text-kind-2">Внутренний маршрут nginx: прямой внешний HTTP-запрос не допускается.</p>}<p className="break-all text-xs text-text-secondary">{data.route.file}:{data.route.line}</p><p className="text-xs text-text-secondary">Конфигурационный вариант; выбор location, Host/SNI, авторизация и rewrite для реального запроса не проверены.</p>
     <details><summary className="cursor-pointer text-xs">Настройки маршрута</summary><dl className="mt-2 space-y-1 text-xs">{data.route.settings.map((s, i) => <div key={i}><dt className="font-mono">{s.name}</dt><dd className="break-all">{s.value}</dd></div>)}</dl></details>
@@ -58,7 +60,8 @@ function NginxHop({ candidate, trail }: { candidate: Candidate; trail: string[] 
 function PublicationDetail({ device, index }: { device: number; index: number }) {
   const { write } = useCan('radar')
   const { navigate } = useRouter()
-  const query = useQuery({ queryKey: ['radar', 'path-publication', device, index], queryFn: () => api.get<PublicationPath>(`${PATHS}/publications/${device}/${index}`) })
+  const { read: assets } = useCan('assets'), { read: vm } = useCan('vm')
+  const query = useQuery({ queryKey: ['radar', 'path-publication', device, index, assets, vm], queryFn: () => api.get<PublicationPath>(`${PATHS}/publications/${device}/${index}`) })
   if (query.isPending) return <p role="status">Сопоставление публикации…</p>
   if (query.error) return <p role="alert">{query.error.message}</p>
   const data = query.data, pub = data.publication
@@ -71,15 +74,18 @@ function PublicationDetail({ device, index }: { device: number; index: number })
     </div></div>
   </section>
 }
-function HostSeverity({ server }: { server?: PublicationServer }) {
-  if (server?.vm_score === undefined) return <span className="text-text-secondary">Нет данных VM</span>
+function HostSeverity({ server, vmReadable }: { server?: PublicationServer; vmReadable: boolean }) {
+  if (server?.os_eol && server.host_score != null) return <Link to={`/assets/list?asset=${server.id}`} className="font-medium text-risk-critical underline">
+    {LEVEL_LABELS.critical} · {vmReadable ? '' : '≥ '}{server.host_score}
+  </Link>
+  if (server?.vm_score === undefined) return <span className="text-text-secondary">{vmReadable ? 'Нет данных VM' : '—'}</span>
   if (server.vm_score === null || !server.vm_level) return <span className="text-text-secondary">Нет открытых</span>
   return <Link to={`/vm/vulns?asset_id=${server.id}`} className={`font-medium underline ${LEVEL_TEXT[server.vm_level]}`}
     title={`Открыть уязвимости хоста ${server.name} в VM`}>{LEVEL_LABELS[server.vm_level]} · {server.vm_score}</Link>
 }
 
 const columns = [
-  ['external', 'Внешний адрес'], ['internal', 'Внутренний адрес'], ['server', 'Имя сервера'], ['severity', 'Критичность уязвимостей'], ['protocol', 'Протокол'],
+  ['external', 'Внешний адрес'], ['internal', 'Внутренний адрес'], ['server', 'Имя сервера'], ['severity', 'Риск хоста'], ['protocol', 'Протокол'],
   ['ports', 'Порты'], ['firewall', 'Firewall'],
 ] as const
 type SortField = typeof columns[number][0]
@@ -95,9 +101,9 @@ export function PathsPage({ section }: { section: string }) {
   }
   const match = /^\/radar\/paths\/(\d+)\/(\d+)$/.exec(path)
   const { read: assetsReadable } = useCan('assets')
-  const { read: vmReadable } = useCan('vm')
-  const showSeverity = assetsReadable && vmReadable
-  const sortField = sort.field === 'severity' && !showSeverity ? 'external' : sort.field
+  const { read: vmAccess } = useCan('vm')
+  const vmReadable = assetsReadable && vmAccess
+  const sortField = sort.field === 'severity' && !assetsReadable ? 'external' : sort.field
   const overview = section === '/radar'
   const access = section === '/radar/access'
   const q = overview ? params.get('q') ?? '' : localQuery
@@ -106,8 +112,8 @@ export function PathsPage({ section }: { section: string }) {
   if (overview) {
     options.set('group_by', groupBy)
     for (const [key] of overviewFields) {
-      if (key === 'severity_filter' && !showSeverity) continue
       const value = params.get(key)
+      if (key === 'severity_filter' && (!assetsReadable || !vmReadable && value !== 'critical')) continue
       if (value) options.set(key, value)
     }
   }
@@ -118,7 +124,7 @@ export function PathsPage({ section }: { section: string }) {
     setOffset(0)
     navigate(path + (next.size ? '?' + next.toString() : ''), { replace: true })
   }
-  const query = useQuery({ queryKey: ['radar', 'publications', q, offset, access, overview, assetsReadable, showSeverity, sortField, sort.direction, options.toString()],
+  const query = useQuery({ queryKey: ['radar', 'publications', q, offset, access, overview, assetsReadable, vmReadable, sortField, sort.direction, options.toString()],
     queryFn: () => api.get<PublicationList>(`${PATHS}/publications?q=${encodeURIComponent(q)}&offset=${offset}&limit=50&with_checks=${access}&overview=${overview}&sort=${sortField}&direction=${sort.direction}&${options}`), enabled: !match, staleTime: access ? 0 : undefined, refetchInterval: access ? 30000 : false })
   function sortButton(field: SortField, label: string) {
     const selected = sortField === field
@@ -132,7 +138,7 @@ export function PathsPage({ section }: { section: string }) {
   return <div className="space-y-4">
     {access && <p className="text-sm text-text-secondary">Выберите публикацию для проверки входящего потока по правилам firewall. NetTrace учитывает порядок фильтрации и NAT на устройстве.</p>}
     {section === '/radar/paths' && <p className="text-sm text-text-secondary">Выберите публикацию, чтобы проследить путь через nginx до приложения.</p>}
-    {overview ? <OverviewFilters params={params} setParam={setParam} showSeverity={showSeverity} /> : <label className="block space-y-1 text-sm"><span>Найти публикацию</span>
+    {overview ? <OverviewFilters params={params} setParam={setParam} assetsReadable={assetsReadable} vmReadable={vmReadable} /> : <label className="block space-y-1 text-sm"><span>Найти публикацию</span>
       <input className={FIELD + ' w-full'} placeholder="IP, имя сервера, HTTPS, TCP/443, UDP или имя firewall" value={q}
         onChange={e => { setQ(e.target.value); setOffset(0) }} /></label>}
     {query.isPending && <p role="status">Загрузка публикаций…</p>}{query.error && <p role="alert">{query.error.message}</p>}
@@ -146,10 +152,10 @@ export function PathsPage({ section }: { section: string }) {
       {query.data.snapshot && !query.data.total && <p>{q || (overview && overviewFields.some(([key]) => options.has(key))) ? 'Публикации по заданным фильтрам не найдены.' : 'В доступных данных публикаций нет.'}</p>}
       {(query.data.items.length > 0 || !!query.data.groups?.length) && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <thead><tr>{columns.map(([field, label]) => {
-          if (field === 'severity' && !showSeverity) return null
+          if (field === 'severity' && !assetsReadable) return null
           if (overview && (field === 'severity' || field === 'protocol' || field === 'ports' || field === 'firewall')) return null
           const secondary: SortField[] = overview && field === 'internal' ? ['protocol', 'ports']
-            : overview && field === 'server' && showSeverity ? ['severity'] : []
+            : overview && field === 'server' && assetsReadable ? ['severity'] : []
           const active = sortField === field || secondary.includes(sortField)
           return <th scope="col" key={field} className="p-2 align-top" aria-sort={active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined}>
             {sortButton(field, label)}
@@ -158,7 +164,7 @@ export function PathsPage({ section }: { section: string }) {
             </div>}
           </th>
         })}{overview && <th scope="col" className="p-2 align-top">Конечные серверы</th>}{access && <th scope="col" className="p-2">Недавняя проверка потока</th>}</tr></thead>
-        {overview && query.data.groups && <OverviewGroupRows groups={query.data.groups} showSeverity={showSeverity} />}
+        {overview && query.data.groups && <OverviewGroupRows groups={query.data.groups} vmReadable={vmReadable} />}
         {query.data.items.map(item => {
           const key = `${item.device_row_id}/${item.publication_index}`, pub = item.publication
           const to = section === '/radar/paths' ? '/radar/paths/' + key : '/radar/access/' + key
@@ -172,10 +178,10 @@ export function PathsPage({ section }: { section: string }) {
                   {overview && <div className="text-xs text-text-secondary" title="Протокол и порты публикации NetTrace">{display(pub.protocol).toUpperCase()}/{display(pub.ports)}</div>}
                 </td>
               </>}
-              <td className="px-2 py-1"><PublicationHost server={server} overview={overview} showSeverity={showSeverity} /></td>
-              {!overview && showSeverity && <td className="whitespace-nowrap px-2 py-1"><HostSeverity server={server} /></td>}
+              <td className="px-2 py-1"><PublicationHost server={server} overview={overview} vmReadable={vmReadable} /></td>
+              {!overview && assetsReadable && <td className="whitespace-nowrap px-2 py-1"><HostSeverity server={server} vmReadable={vmReadable} /></td>}
               {overview && index === 0 && <td rowSpan={span} className="p-2">
-                <DestinationServers item={item} showSeverity={showSeverity} />
+                <DestinationServers item={item} vmReadable={vmReadable} />
               </td>}
               {!overview && index === 0 && <>
                 <td rowSpan={span} className="p-2">{display(pub.protocol).toUpperCase()}</td><td rowSpan={span} className="p-2">{display(pub.ports)}</td>

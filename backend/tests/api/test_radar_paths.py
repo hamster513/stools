@@ -375,8 +375,9 @@ def test_publication_vm_severity_by_host_and_global_sort(inventory, db_session, 
     assert rows(sort='severity', direction='desc', limit=1, offset=2)[0]['publication']['internal'] == unknown.ip
     assert rows(q='srv-a')[0]['servers'][0]['vm_score'] == 85
     client = client_as({'assets': 'read', 'radar': 'read'})
-    denied = client.get(url, params={'overview': True, 'group_by': 'server', 'severity_filter': 'critical'})
-    assert denied.status_code == 403
+    limited = client.get(url, params={'overview': True, 'group_by': 'server', 'severity_filter': 'critical'})
+    assert limited.status_code == 200 and limited.json()['total'] == 0
+    assert client.get(url, params={'overview': True, 'group_by': 'server', 'severity_filter': 'high'}).status_code == 403
     assert dossier_risk(main) is None
     assert all({'vm_score', 'vm_level', 'vm_high', 'vm_critical'}.isdisjoint(h) for row in rows(sort='severity', overview=True) for h in row['servers'])
     client = client_as({'vm': 'read', 'radar': 'read'})

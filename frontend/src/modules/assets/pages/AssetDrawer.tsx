@@ -39,6 +39,7 @@ import { FindingWorkBlock } from '@/platform/findings/FindingWorkBlock'
 import { StatusBadge } from '@/platform/findings/StatusBadge'
 import { ColGroup, ResizableHeader } from '@/platform/table/ResizableHeader'
 import { useColumnWidths, type ColumnDef } from '@/platform/table/useColumnWidths'
+import { OsSupport } from './OsSupport'
 
 const PIN_FIELDS: { field: PinnableField; label: string; mono?: boolean }[] = [
   { field: 'name', label: 'Имя' },
@@ -179,6 +180,7 @@ function CanonicalCard({ a, write }: { a: AssetDetail; write: boolean }) {
             </span>
           )
         })}
+        <OsSupport key={`${a.id}-${a.os_lifecycle?.product}-${a.os_lifecycle?.cycle}`} asset={a} write={write} />
         {additionalIps.length > 0 && <>
           <dt className="self-start text-text-secondary" title="Адреса из текущих записей источников и сохранённые при объединении">Дополнительные IP</dt>
           <dd className="col-span-2 break-all font-mono text-text">{additionalIps.map(ip => <div key={ip}>{ip}</div>)}</dd>

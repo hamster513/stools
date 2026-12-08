@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { Download, Upload } from 'lucide-react'
+import { Link } from '@/lib/router'
 import { ApiRequestError } from '@/api/client'
 import { useDownloadRef, useRefs, useUploadRef } from '@/modules/vm/api/queries'
 import type { RefDownloadMode, RefState } from '@/modules/vm/api/types'
@@ -13,6 +14,7 @@ import { NewsArchiveSection } from './NewsArchiveSection'
 const ABOUT: Record<string, string> = {
   trivy: 'База уязвимостей для проверки пакетов в SBOM хостов. После обновления STools перепроверяет хосты автоматически.',
   oval: 'Официальные OVAL-бюллетени РЕД ОС и Astra Linux для проверки пакетов хоста с учётом выпуска ОС.',
+  'os-lifecycle': 'Даты окончания обычной и расширенной поддержки выпусков ОС используются для оценки риска хостов.',
   ghsa: 'GitHub Advisory Database: GHSA, связи с CVE, пакеты и диапазоны версий. Включает уязвимости без CVE; ZIP официального репозитория.',
   epss: 'Вероятность эксплуатации за 30 дней от FIRST; в скоринге даёт 2–30 баллов. Если EPSS нет — 8 баллов; эксплойт или KEV может дать больше.',
   nvd: 'Балл CVSS, метрики и описания CVE; фиды по годам, можно грузить частями.',
@@ -20,7 +22,7 @@ const ABOUT: Record<string, string> = {
   msf: 'Модули Metasploit: 24 балла, готовые good/great/excellent — 32. В блоке эксплуатации учитывается самый сильный сигнал.',
   kev: 'Каталог эксплуатируемых уязвимостей CISA: 40 баллов в блоке эксплуатации и итоговый приоритет не ниже High (80).',
 }
-const ACCEPT: Record<string, string> = { trivy: '.zip,application/zip', oval: '.zip,application/zip', ghsa: '.zip', epss: '.csv,.gz', nvd: '.json,.gz', exploitdb: '.csv', msf: '.json', kev: '.json,.csv' }
+const ACCEPT: Record<string, string> = { trivy: '.zip,application/zip', oval: '.zip,application/zip', 'os-lifecycle': '.zip,application/zip', ghsa: '.zip', epss: '.csv,.gz', nvd: '.json,.gz', exploitdb: '.csv', msf: '.json', kev: '.json,.csv' }
 const SNAPSHOT_NOTE = 'Источник публикует снимок. При обновлении добавляются новые записи и меняются существующие. Записи вне снимка сохраняются. Полная загрузка заменяет справочник.'
 const SOURCE: Record<string, string> = { network: 'сеть', file: 'файл', bundle: 'архив', bundled: 'встроенная база', local: 'локальная база' }
 
@@ -28,6 +30,8 @@ function RefCard({ r }: { r: RefState }) {
   // Аудитору остаётся состояние справочника: что загружено, когда и откуда.
   const { admin } = useCan('vm')
   const trivy = r.name === 'trivy'
+  const lifecycle = r.name === 'os-lifecycle'
+  const failedSources = r.lifecycle_sources?.filter(item => item.error).length ?? 0
   const download = useDownloadRef()
   const upload = useUploadRef()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -55,6 +59,7 @@ function RefCard({ r }: { r: RefState }) {
   const date = r.loaded_at ? new Date(r.loaded_at) : null
   const modeNote = trivy
     ? (mode === 'full' ? 'Скачивает полный снимок из официального реестра Trivy и проверяет его перед установкой.' : 'При изменении версии в официальном реестре Trivy скачивается полный снимок.')
+    : lifecycle ? 'Для автономного обновления загрузите os-lifecycle-full.zip или os-lifecycle-updates.zip из единого загрузчика.'
     : r.name === 'oval' ? 'Для автономного обновления выберите oval-full.zip или oval-updates.zip из комплекта выгрузки.'
     : r.update_capability === 'delta' ? 'Получаем новые и изменённые записи, сохраняя остальную базу.' : SNAPSHOT_NOTE
 
@@ -78,8 +83,18 @@ function RefCard({ r }: { r: RefState }) {
         {!r.checkpoint && ' Для источника пока нет подтверждённой исходной версии.'}
       </p>}
       {r.last_checked_at && <p className="mb-2 text-[11px] text-text-secondary">
-        {r.partial_window ? 'Последняя полная проверка' : 'Проверено'}: {new Date(r.last_checked_at).toLocaleString('ru-RU')}
+        {lifecycle ? 'Последняя успешная проверка источника' : r.partial_window ? 'Последняя полная проверка' : 'Проверено'}: {new Date(r.last_checked_at).toLocaleString('ru-RU')}
       </p>}
+      {!!r.lifecycle_sources?.length && <details className="mb-2 text-xs" open={failedSources > 0}>
+        <summary className="cursor-pointer text-text">Источники ({r.lifecycle_sources.length}){failedSources > 0 && ` · с ошибками: ${failedSources}`}</summary>
+        <ul className="mt-1 space-y-1">
+          {r.lifecycle_sources.map(item => <li key={item.id} className="text-text-secondary">
+            <a className="break-all text-primary underline" href={item.source_url} target="_blank" rel="noreferrer">{item.id}</a>
+            {' · '}{item.last_success_at ? `проверен ${new Date(item.last_success_at).toLocaleString('ru-RU')}, выпусков: ${item.count}` : 'успешных проверок пока нет'}
+            {item.error && <p className="break-words text-kind-1">Ошибка{item.checked_at && ` ${new Date(item.checked_at).toLocaleString('ru-RU')}`}: {item.error}</p>}
+          </li>)}
+        </ul>
+      </details>}
       {r.last_mode === 'unchanged' ? <p className="mb-2 text-[11px] text-text-secondary">Обновлений нет</p> : counts && (
         <p className="mb-2 text-[11px] text-text-secondary">
           {counts.received !== undefined
@@ -90,7 +105,7 @@ function RefCard({ r }: { r: RefState }) {
         </p>
       )}
       {r.pending_rebuild && <p className="mb-2 text-[11px] text-risk-medium">Ожидается пересчёт риска по обновлённой базе.</p>}
-      {admin && <label className="mb-2 block text-[11px] text-text-secondary">
+      {admin && !lifecycle && <label className="mb-2 block text-[11px] text-text-secondary">
         <span>Режим загрузки</span>
         <select aria-label={`Режим загрузки: ${r.title}`} className="mt-1 w-full rounded border border-border bg-surface px-2 py-1 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" value={mode} onChange={e => setMode(e.target.value as RefDownloadMode)} disabled={busy}>
           <option value="auto">Автоматически</option>
@@ -99,6 +114,7 @@ function RefCard({ r }: { r: RefState }) {
         </select>
       </label>}
       <p className="mb-2 text-[11px] text-text-secondary">{modeNote}{trivy && ' Для загрузки с диска выберите trivy-full.zip или trivy-updates.zip.'}</p>
+      {lifecycle && <p className="mb-2 text-xs"><Link to="/settings/schedules" className="text-primary underline">Расписание обновления</Link></p>}
       {r.update_reason && <p className="mb-2 text-[11px] text-risk-medium">{r.update_reason}</p>}
       {admin && r.name === 'nvd' && fullDownload && (
         <label className="mb-2 block text-[11px] text-text-secondary">
@@ -110,10 +126,10 @@ function RefCard({ r }: { r: RefState }) {
         {admin && (
           <>
             <Button onClick={() => download.mutate({ name: r.name, mode, years: r.name === 'nvd' && fullDownload ? parseYears() : undefined })} loading={download.isPending} disabled={busy || unavailable} title={r.url}>
-              <Download size={13} aria-hidden /> {fullDownload ? 'Скачать базу' : 'Проверить обновления'}
+              <Download size={13} aria-hidden /> {lifecycle ? 'Проверить источники' : fullDownload ? 'Скачать базу' : 'Проверить обновления'}
             </Button>
             <Button onClick={() => inputRef.current?.click()} disabled={busy}>
-              <Upload size={13} aria-hidden /> Загрузить полный файл
+              <Upload size={13} aria-hidden /> {lifecycle ? 'Загрузить ZIP' : 'Загрузить полный файл'}
             </Button>
             <input ref={inputRef} aria-label={'Полный файл справочника ' + r.title} type="file" accept={ACCEPT[r.name]} multiple={r.name === 'nvd'} className="hidden" onChange={(e) => { const files = Array.from(e.target.files ?? []); if (files.length) upload.mutate({ name: r.name, files }); e.target.value = '' }} />
           </>
@@ -131,7 +147,7 @@ export function ReferencesSection() {
     <Section
       id="references"
       title="Справочники"
-      about="Скачиваются из сети или загружаются файлами — по одному или пачкой архивов. В автоматическом режиме загружаются обновления, а пустая база — целиком. По расписанию используется тот же режим. После изменений риск пересчитывается; если обновлений нет, данные сохраняются."
+      about="Справочники можно обновлять по сети вручную и по расписанию или загружать из файлов по одному и пачками. В автоматическом режиме для пустого справочника загружается полная база."
     >
       <ArchiveBatchUpload />
       <div className="grid gap-3 md:grid-cols-2">

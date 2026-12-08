@@ -36,12 +36,13 @@ from api.modules.radar.publication_checks import latest_checks
 from api.modules.radar.publication_groups import grouped_page, summarize_groups
 from api.modules.radar.publication_hosts import (
     destination_hosts,
+    enrich_host_risk,
     enrich_page,
-    enrich_vm_risk,
     group_destination_hosts,
     host_ctes,
 )
 from api.modules.radar.snapshot_document import snapshot_document
+from api.modules.vm.services.query import level_bounds
 from api.modules.vm.services.settings import load_settings as load_vm_settings
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
@@ -109,7 +110,7 @@ def _publication_order(field: PublicationSort | None, direction: Literal['asc', 
     elif field == 'server':
         keys = ["lower(member.value->>'name')" if server_groups else 'h.sort_name']
     elif field == 'severity':
-        keys = ["(member.value->>'vm_score')::integer" if server_groups else 'h.sort_risk']
+        keys = ["(member.value->>'host_score')::integer" if server_groups else 'h.sort_risk']
     elif field == 'firewall':
         keys = ['lower(d.name)']
     suffix = ' DESC NULLS LAST' if direction == 'desc' else ' ASC NULLS LAST'
@@ -151,6 +152,12 @@ def _overview_destinations(db: Session, access: Access, page: list[dict]) -> Non
         row['nginx_destination_hosts'] = group_destination_hosts(ends, matches)
 
 
+def _enrich_path_assets(db: Session, access: Access, items: list[dict[str, Any]]) -> None:
+    if allows(access, 'assets', 'read'):
+        enrich_host_risk(db, [asset for item in items if (asset := item.get('asset'))],
+                         include_vm=allows(access, 'vm', 'read'))
+
+
 @router.get('/paths/publications')
 def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool = False,
                  offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
@@ -168,8 +175,12 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
         raise HTTPException(422, 'Отбор по критичности доступен в сгруппированном обзоре.')
     server_groups = group_by == 'server'
     expand_servers = server_groups or severity_filter is not None
-    if severity_filter and not (allows(access or {}, 'assets', 'read') and allows(access or {}, 'vm', 'read')):
-        raise HTTPException(403, 'Для отбора по критичности нужен доступ к Assets и VM.')
+    assets_readable = allows(access or {}, 'assets', 'read')
+    vm_readable = assets_readable and allows(access or {}, 'vm', 'read')
+    if severity_filter and not assets_readable:
+        raise HTTPException(403, 'Для отбора по риску хоста нужен доступ к Assets.')
+    if severity_filter and severity_filter != 'critical' and not vm_readable:
+        raise HTTPException(403, 'Для этого уровня риска нужен доступ к VM.')
     cfg = db.get(NettraceConfig, 1)
     snap = saved_snapshot(db, cfg)
     if snap is None:
@@ -196,10 +207,9 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
         source = 'FROM entries d CROSS JOIN LATERAL (SELECT d.value,d.idx) p'
         restriction = ' WHERE true' if group_by else ' WHERE d.copy_number=1'
     protocol, port = service_query(q)
-    assets_readable = allows(access or {}, 'assets', 'read')
-    vm_readable = assets_readable and allows(access or {}, 'vm', 'read')
-    if sort == 'severity' and not vm_readable:
+    if sort == 'severity' and not assets_readable:
         sort = 'external'
+    levels = load_vm_settings(db).weights.levels if sort == 'severity' or severity_filter else None
     # Numeric IP/service filters keep the page-first lookup, even on large inventories.
     name_search = bool(q.strip()) and not (port or protocol) and not ipv4(q.strip())
     global_hosts = expand_servers or sort in ('server', 'severity') or name_search
@@ -207,7 +217,8 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
         targets = """SELECT DISTINCT j.value->>'internal' FROM radar_nettrace_device raw
                      CROSS JOIN LATERAL jsonb_array_elements(raw.document->'publications') AS j(value)
                      WHERE raw.snapshot_id=:sid AND raw.document->'publications_meta'->>'status'='ok'"""
-        prefix = (prefix.rstrip() + ', ' if prefix else 'WITH ') + host_ctes(targets, assets_readable, sort_by_risk=sort == 'severity' or bool(severity_filter), with_alias=expand_servers)
+        prefix = (prefix.rstrip() + ', ' if prefix else 'WITH ') + host_ctes(
+            targets, assets_readable, critical=levels.critical if levels else None, include_vm=vm_readable, with_alias=expand_servers)
         source += " LEFT JOIN publication_hosts h ON h.raw = p.value->>'internal'"
     if expand_servers:
         source += " LEFT JOIN LATERAL jsonb_array_elements(h.servers) AS member(value) ON true"
@@ -220,17 +231,14 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
     if firewall.strip():
         clause += ' AND (d.name ILIKE :firewall OR d.source_name ILIKE :firewall)' if members else ' AND d.name ILIKE :firewall'
         params['firewall'] = _search_pattern(firewall)
-    if severity_filter:
-        score = "(member.value->>'vm_score')::integer"
+    if severity_filter and levels:
+        score = "(member.value->>'host_score')::integer"
         if severity_filter == 'unknown':
-            clause += " AND NOT coalesce(jsonb_exists(member.value,'vm_score'),false)"
+            clause += " AND NOT coalesce(jsonb_exists(member.value,'host_score'),false)"
         elif severity_filter == 'clean':
-            clause += f" AND jsonb_exists(member.value,'vm_score') AND {score} IS NULL"
+            clause += f" AND jsonb_exists(member.value,'host_score') AND {score} IS NULL"
         else:
-            levels = load_vm_settings(db).weights.levels
-            bounds = {'low': (0, levels.medium - 1), 'medium': (levels.medium, levels.high - 1),
-                      'high': (levels.high, levels.critical - 1), 'critical': (levels.critical, 100)}
-            params['min_score'], params['max_score'] = bounds[severity_filter]
+            params['min_score'], params['max_score'] = level_bounds(levels)[severity_filter]
             clause += f" AND {score} BETWEEN :min_score AND :max_score"
     if protocol_filter:
         clause += " AND lower(p.value->>'protocol') = :protocol_filter"
@@ -280,8 +288,11 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
         enrich_page(db, page, assets_readable)
     if overview and page:
         _overview_destinations(db, access or {}, page)
-    if vm_readable:
-        enrich_vm_risk(db, page, prescored=sort == 'severity', counts=overview)
+    if assets_readable:
+        hosts = [h for row in page for h in row['servers'] if h['source'] == 'asset']
+        hosts.extend(h for row in page for dest in row.get('nginx_destination_hosts', [])
+                     if not dest['ambiguous'] and (h := dest['server']) and h['source'] == 'asset')
+        enrich_host_risk(db, hosts, include_vm=vm_readable, prescored=levels is not None and not overview, counts=overview)
     failed_device = "coalesce('cluster:' || (CAST(:members AS jsonb)->>device_id), 'device:' || device_id)" if members else 'device_id'
     incomplete = db.scalar(text(f"SELECT count(DISTINCT {failed_device}) FROM radar_nettrace_device WHERE snapshot_id=:sid "
                                 "AND (document->'publications_meta'->>'status') IS DISTINCT FROM 'ok'"), params)
@@ -312,9 +323,11 @@ def publication_path(device_row_id: int, publication_index: int, db: DB, access:
         warnings.append('Показаны первые 200 кандидатов; полный список больше. Уточните адрес и порт публикации.')
     if not candidates:
         warnings.append('nginx не сопоставлен. В текущих конфигах nginx и доступных данных Assets нет подходящего слушателя для этой публикации.')
+    visible = candidates[:MAX_CANDIDATES]
+    _enrich_path_assets(db, access, visible)
     return {'configured': connection_ready(cfg), 'device': {'id': device.device_id, 'name': clusters.display_name(db, cfg, device), 'source_name': device.name}, 'publication': pub, 'rule': rule,
             'snapshot': {'id': snap.id, 'snapshot_set_id': snap.snapshot_set_id, 'collected_at': snap.collected_at, 'policy': device.document.get('rules_meta', {}).get('snapshot')},
-            'warnings': warnings + snap.warnings, 'candidates': candidates[:MAX_CANDIDATES], 'candidate_total': len(candidates)}
+            'warnings': warnings + snap.warnings, 'candidates': visible, 'candidate_total': len(candidates)}
 
 
 @router.get('/paths/nginx/{snapshot_id}/{site_index}')
@@ -349,6 +362,7 @@ def nginx_path(snapshot_id: int, site_index: int, db: DB, access: Rights, route_
         candidates = target_candidates(catalog, target, doc['hostname'], tls=transport in ('https', 'grpcs')) if transport in ('http', 'https', 'grpc', 'grpcs') else []
         asset, ambiguous = catalog_asset(assets, target.get('host', '')) if not target.get('dynamic') else (None, False)
         targets.append({**target, 'asset': asset, 'asset_ambiguous': ambiguous, 'candidates': candidates[:MAX_CANDIDATES], 'candidate_total': len(candidates), 'disabled': bool(blocked)})
+    _enrich_path_assets(db, access, targets + [c for t in targets for c in t['candidates']])
     return {'snapshot_id': snapshot.id, 'server_id': snapshot.server_id, 'hostname': doc['hostname'],
             'imported_at': snapshot.imported_at, 'site': {'names': site.get('names', []), 'listen': site.get('listen', [])},
             'routes': [{'match': r['match'], 'destination': r['destination'], 'action': r['action'], 'file': r['file'], 'line': r['line']} for r in routes],

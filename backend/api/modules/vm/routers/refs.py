@@ -16,6 +16,7 @@ from api.db.models import AppUser
 from api.deps import get_current_user
 from api.jobs import UPLOAD_INTERRUPTED
 from api.limits import VM_UPLOAD, check_upload_size
+from api.modules.vm.core.os_lifecycle_archive import MAX_ARCHIVE_BYTES as OS_LIFECYCLE_LIMIT
 from api.modules.vm.core.refs import DOWNLOADABLE_REFS
 from api.modules.vm.routers.import_ import JobStarted
 from api.modules.vm.services.bundle import classify, run_bundle
@@ -49,7 +50,14 @@ def _check_name(name: str) -> None:
 def _reject_if_running(db: Session, name: str) -> None:
     # Архив грузит те же таблицы: справочник в одиночку посреди него перемешал бы два набора.
     lock_job_start(db)
-    running = active_job(db, (f"ref_{name}",) if name in {"trivy", "oval"} else BUNDLE_CONFLICTS)
+    conflicts: tuple[str, ...]
+    if name == "os-lifecycle":
+        conflicts = ("ref_os-lifecycle", "archive_import")
+    elif name in {"trivy", "oval"}:
+        conflicts = (f"ref_{name}",)
+    else:
+        conflicts = BUNDLE_CONFLICTS
+    running = active_job(db, conflicts)
     if running is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"загрузка уже идёт (задача #{running.id})")
 
@@ -184,8 +192,10 @@ async def upload_ref(
 ) -> JobStarted:
     _check_name(name)
     _reject_if_running(db, name)
-    if name in {"trivy", "oval"} and len(files) != 1:
-        raise HTTPException(422, detail="Выберите один ZIP с базой " + ("Trivy" if name == "trivy" else "OVAL"))
+    if name in {"trivy", "oval", "os-lifecycle"} and len(files) != 1:
+        raise HTTPException(422, detail="Выберите один ZIP с базой " + {
+            "trivy": "Trivy", "oval": "OVAL", "os-lifecycle": "сроков поддержки ОС",
+        }[name])
     if not files:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="файлы не переданы")
     if name == "nvd" and any("modified" in (f.filename or "").lower() or "recent" in (f.filename or "").lower() for f in files):
@@ -196,6 +206,7 @@ async def upload_ref(
     paths: list[Path] = []
     written: list[Path] = []
     total = 0
+    limit = OS_LIFECYCLE_LIMIT if name == "os-lifecycle" else VM_UPLOAD
     try:
         for i, f in enumerate(files):
             suffix = Path(f.filename or "").suffix or ".dat"
@@ -207,7 +218,7 @@ async def upload_ref(
                     out.write(chunk)
                     size += len(chunk)
                     total += len(chunk)
-                    check_upload_size(total, VM_UPLOAD)
+                    check_upload_size(total, limit)
             if size == 0:
                 target.unlink(missing_ok=True)
                 continue

@@ -1,4 +1,4 @@
-import { LIST_QUERY_OPTIONS } from '@/api/listCache'
+import { LIST_QUERY_OPTIONS, OS_LIFECYCLE_VIEW_KEYS, refreshAfterWrite } from '@/api/listCache'
 /** Хуки TanStack Query модуля Assets. */
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, buildQuery, ApiRequestError } from '@/api/client'
@@ -65,6 +65,17 @@ function useAssetMutation<V>(fn: (vars: V) => Promise<AssetDetail>) {
 
 export function usePatchAsset(id: number) {
   return useAssetMutation<AssetPatch>((body) => api.patch(`/api/assets/assets/${id}`, body))
+}
+
+export function useVerifyOsSupport(id: number) {
+  const qc = useQueryClient()
+  return useAssetMutation<{ product: string; cycle: string; confirmed: boolean | null; covered_until: string | null }>(
+    async (body) => {
+      const asset = await api.put<AssetDetail>(`/api/assets/assets/${id}/os-support`, body)
+      await refreshAfterWrite(qc, OS_LIFECYCLE_VIEW_KEYS)
+      return asset
+    },
+  )
 }
 
 export function usePinField(id: number) {

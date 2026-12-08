@@ -5,11 +5,12 @@ import { useFiltersPanel } from '@/platform/filters/useFiltersPanel'
 
 const severityOptions: Record<string, string> = { critical: 'Критическая', high: 'Высокая', medium: 'Средняя', low: 'Низкая', clean: 'Без открытых уязвимостей', unknown: 'Нет данных VM' }
 
-export function OverviewFilters({ params, setParam, showSeverity }: { params: URLSearchParams; showSeverity: boolean; setParam: (key: string, value: string) => void }) {
+export function OverviewFilters({ params, setParam, assetsReadable, vmReadable }: { params: URLSearchParams; assetsReadable: boolean; vmReadable: boolean; setParam: (key: string, value: string) => void }) {
   const panel = useFiltersPanel('radar-overview')
-  const fields = overviewFields.filter(([key]) => key !== 'severity_filter' || showSeverity)
+  const fields = overviewFields.filter(([key]) => key !== 'severity_filter' || assetsReadable)
+  const visibleSeverity = vmReadable || params.get('severity_filter') === 'critical' ? params.get('severity_filter') : ''
   const chips = fields.flatMap(([key, label]) => {
-    const value = params.get(key)
+    const value = key === 'severity_filter' ? visibleSeverity : params.get(key)
     return value ? [{ label: label + ' · ' + (key === 'severity_filter' ? severityOptions[value] : value), clear: () => setParam(key, '') }] : []
   })
   return <div className="border-b border-grid bg-surface">
@@ -27,8 +28,9 @@ export function OverviewFilters({ params, setParam, showSeverity }: { params: UR
     </div>
     {panel.open && <div className="grid gap-2 border-t border-grid p-3 sm:grid-cols-2 xl:grid-cols-6">
       {fields.map(([key, label]) => <label key={key} className="grid gap-1 text-xs text-text-secondary">{label}
-        {key === 'severity_filter' ? <select className={FIELD} value={params.get(key) ?? ''} onChange={e => setParam(key, e.target.value)}>
-          <option value="">Все</option>{Object.entries(severityOptions).map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+        {key === 'severity_filter' ? <select className={FIELD} value={visibleSeverity ?? ''} onChange={e => setParam(key, e.target.value)}>
+          <option value="">Все</option>{Object.entries(severityOptions).filter(([v]) => vmReadable || v === 'critical')
+            .map(([v, name]) => <option key={v} value={v}>{name}</option>)}
         </select> : key === 'protocol_filter' ? <select className={FIELD} value={params.get(key) ?? ''} onChange={e => setParam(key, e.target.value)}>
           <option value="">Все</option>{['tcp', 'udp', 'icmp', 'any'].map(v => <option key={v} value={v}>{v.toUpperCase()}</option>)}
         </select> : <input className={FIELD} value={params.get(key) ?? ''} inputMode={key === 'port_filter' ? 'numeric' : 'text'}

@@ -15,8 +15,10 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -132,6 +134,69 @@ class Asset(Base):
     merged_into: Mapped[int | None] = mapped_column(ForeignKey("asset.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class LifecycleIdentity(Base):
+    """Derived from inventory. Filling this table leaves the Assets list index valid."""
+    __tablename__ = "asset_os_lifecycle_identity"
+    __table_args__ = (Index("ix_asset_os_lifecycle", "product", "key"),)
+
+    asset_id: Mapped[int] = mapped_column(ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True)
+    product: Mapped[str] = mapped_column(String(32))
+    key: Mapped[str] = mapped_column(String(96))
+    version_reported: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+
+
+class LifecycleSource(Base):
+    __tablename__ = "asset_os_lifecycle_source"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_url: Mapped[str] = mapped_column(Text)
+    checked_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class LifecycleRelease(Base):
+    __tablename__ = "asset_os_lifecycle_release"
+
+    product: Mapped[str] = mapped_column(String(32), primary_key=True)
+    cycle: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("asset_os_lifecycle_source.id"), index=True)
+    last_seen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    source_url: Mapped[str] = mapped_column(Text)
+    source_note: Mapped[str | None] = mapped_column(Text)
+    build: Mapped[str | None] = mapped_column(String(16))
+    standard_until: Mapped[dt.date | None] = mapped_column(Date)
+    limited_after: Mapped[dt.date | None] = mapped_column(Date)
+    extended_until: Mapped[dt.date | None] = mapped_column(Date)
+    extension: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(16))
+
+
+class LifecycleAlias(Base):
+    __tablename__ = "asset_os_lifecycle_alias"
+    __table_args__ = (ForeignKeyConstraint(["product", "cycle"],
+        ["asset_os_lifecycle_release.product", "asset_os_lifecycle_release.cycle"], ondelete="CASCADE"),)
+
+    product: Mapped[str] = mapped_column(String(32), primary_key=True)
+    key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    cycle: Mapped[str] = mapped_column(String(64))
+
+
+class LifecycleEntitlement(Base):
+    """Analyst's support verification is only valid for this asset and release."""
+
+    __tablename__ = "asset_os_lifecycle_entitlement"
+
+    asset_id: Mapped[int] = mapped_column(ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True)
+    product: Mapped[str] = mapped_column(String(32), primary_key=True)
+    cycle: Mapped[str] = mapped_column(String(64), primary_key=True)
+    confirmed: Mapped[bool] = mapped_column(Boolean)
+    covered_until: Mapped[dt.date | None] = mapped_column(Date)
+    verified_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    verified_by: Mapped[str] = mapped_column(String(255))
 
 
 class AssetObservation(Base):

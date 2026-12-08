@@ -340,6 +340,23 @@ def execute_dataset(name, config, run_dir, progress):
         from vendor_oval_archive import download_archive
 
         return download_archive(output, cache, transport, progress)
+    if name == "os-lifecycle":
+        from os_lifecycle_archive import FETCH_URLS, MAX_SOURCE_BYTES, collect, encode_archive
+
+        def fetch_lifecycle(url):
+            if url not in FETCH_URLS:
+                raise ValueError("Unknown OS lifecycle source URL")
+            return transport.fetch(url, MAX_SOURCE_BYTES, 60)
+
+        catalog = collect(fetch_lifecycle)
+        sources = [{"id": item["id"], "records": len(item["records"]), "error": item["error"]}
+                   for item in catalog["sources"]]
+        failures = sum(bool(item["error"]) for item in sources)
+        if failures == len(sources):
+            return {"status": "error", "sources": sources}
+        output.write_bytes(encode_archive(catalog))
+        return {"status": "partial" if failures else "ok", "archive": output.name,
+                "bytes": output.stat().st_size, "sources": sources, "import_section": "VM / References"}
     if name in ("news", "sigma", "elastic"):
         return intel_archive(
             name, output, transport, config.mode, config.period, now, cache, progress, lang=config.lang

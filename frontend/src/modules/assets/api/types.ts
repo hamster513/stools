@@ -90,7 +90,19 @@ export const CLUSTER_LABELS: Record<ClusterKind, string> = {
   node: 'узел кластера',
 }
 
+export const OS_SUPPORT_LABELS = {
+  eol: 'EoL · поддержка завершена',
+  ending: 'Завершается в течение 90 дней',
+  limited: 'Ограниченная поддержка',
+  supported: 'Поддерживается',
+  unknown: 'Недостаточно данных',
+} as const
+export type OsSupport = keyof typeof OS_SUPPORT_LABELS
+export const OS_SUPPORT_VALUES = Object.keys(OS_SUPPORT_LABELS) as OsSupport[]
+export const OS_VERSION_MISSING_LABEL = 'Источник не передал версию ОС'
+
 export interface AssetItem {
+  os_support?: OsSupport
   linked_groups?: string[]
   endpoint_kind?: 'vip' | 'nat' | null
   address_networks?: { ip: string; role: 'host' | 'vip' | 'nat'; network: { id: number; cidr: string; title: string; zone: string | null } | null }[]
@@ -125,6 +137,7 @@ export type InventoryFilterKey = keyof typeof INVENTORY_FILTERS
 export type InventoryFilters = Partial<Record<InventoryFilterKey, string[]>>
 
 export interface AssetsFacets {
+  os_support?: Record<OsSupport, number>
   inventory: Record<InventoryFilterKey, Record<string, number>>
   source: Record<AssetSource, number>
   /** Активы с расхождением кода под статусами фильтра (без фильтра — учитываемые в подсчётах). */
@@ -170,6 +183,7 @@ export interface AdCellCheck {
 }
 
 export interface AssetsQuery extends InventoryFilters {
+  os_support?: OsSupport[]
   q?: string
   /** Многозначные фасеты уходят повторением ключа (buildQuery): внутри фасета «ИЛИ». */
   source_has?: AssetSource[]
@@ -248,6 +262,13 @@ export interface AssetLinks {
 }
 
 export interface AssetDetail extends AssetItem {
+  os_lifecycle?: {
+    status: OsSupport; product: string | null; cycle: string | null; standard_until: string | null
+    extended_until: string | null; limited_after: string | null; source_url: string | null; source_note: string | null
+    extension: 'none' | 'entitlement' | 'limited' | null; confirmed: boolean | null; covered_until: string | null
+    source_checked_at: string | null; in_current_catalog?: boolean | null; scope_unverified?: boolean; risk_floor?: number
+    risk_score?: number | null; inventory?: { source: 'vm' | 'ad' | 'inventoryfeed'; label: string } | null
+  }
   reported_os?: { source: 'vm' | 'ad' | 'inventoryfeed'; label: string } | null
   host_links?: import('../pages/HostLinks').HostLink[]
   preserved_ips: string[]

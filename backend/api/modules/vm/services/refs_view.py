@@ -26,7 +26,18 @@ TITLES = {
     "ghsa": "GitHub Advisory Database",
     "trivy": "Trivy",
     "oval": "Бюллетени РЕД ОС и Astra Linux",
+    "os-lifecycle": "Сроки поддержки ОС",
 }
+
+
+class LifecycleSource(BaseModel):
+    id: str
+    source_url: str
+    checked_at: dt.datetime | None
+    last_success_at: dt.datetime | None
+    updated_at: dt.datetime | None
+    error: str | None
+    count: int
 
 
 class RefView(BaseModel):
@@ -51,6 +62,31 @@ class RefView(BaseModel):
     partial_window: dict[str, str] | None = None
     last_period_imported_at: dt.datetime | None = None
     pending_rebuild: bool = False
+    lifecycle_sources: list[LifecycleSource] | None = None
+
+
+def _lifecycle_view(db: Session, sync: VmRefSyncState | None, now: dt.datetime) -> RefView:
+    from api.modules.assets.services.os_lifecycle_catalog import catalog_status
+
+    catalog = catalog_status(db)
+    sources = [LifecycleSource.model_validate(item) for item in catalog["sources"]]
+    latest = max((s.last_success_at for s in sources if s.last_success_at), default=None)
+    checkpoint = (sync.checkpoint if sync else None) or {}
+    running = active_job(db, ["ref_os-lifecycle", "archive_import"])
+    job = db.scalar(select(VmJob).where(VmJob.kind == "ref_os-lifecycle").order_by(VmJob.id.desc()).limit(1))
+    error = None
+    if job and job.status == "failed" and job.finished_at:
+        imported = checkpoint.get("imported_at")
+        if not imported or job.finished_at >= dt.datetime.fromisoformat(imported):
+            error = job.error
+    return RefView(
+        name="os-lifecycle", title=TITLES["os-lifecycle"], url="https://endoflife.date/",
+        records=catalog["total"], loaded_at=catalog["updated_at"], detail="",
+        source=checkpoint.get("source"), update_available=True,
+        stale=not sources or any(not s.last_success_at or now - s.last_success_at > dt.timedelta(days=30) for s in sources),
+        last_checked_at=latest, last_mode=sync.last_mode if sync else None,
+        active_job_id=running.id if running else None, last_error=error, lifecycle_sources=sources,
+    )
 
 
 def ref_views(db: Session) -> list[RefView]:
@@ -127,4 +163,5 @@ def ref_views(db: Session) -> list[RefView]:
         last_checked_at=sync.last_checked_at if sync else None, last_mode=sync.last_mode if sync else None,
         last_error=last.error if last and last.status == "failed" else None,
     ))
+    out.insert(2, _lifecycle_view(db, sync_states.get("os-lifecycle"), now))
     return out

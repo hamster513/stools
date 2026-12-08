@@ -5,7 +5,7 @@ export function synchronizationPost(path: string, body?: unknown) {
   let options = (body ?? {}) as Record<string, unknown>
   const connection = /^\/api\/(ad|ksc)\/connections\/([0-9]+)\/collect$/.exec(path)
   const asset = /^\/api\/assets\/(dns|racktables)\/([0-9]+)\/run$/.exec(path)
-  const ref = /^\/api\/vm\/refs\/([a-z_]+)\/download$/.exec(path)
+  const ref = /^\/api\/vm\/refs\/([a-z_-]+)\/download$/.exec(path)
   if (connection) {
     module = connection[1]; kind = 'collect'; target_id = Number(connection[2])
   } else if (asset) {

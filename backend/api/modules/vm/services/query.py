@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, fields
 from typing import Any
 
@@ -558,7 +558,7 @@ def iter_keys(db: Session, f: VulnFilters, chunk: int) -> Iterator[str]:
         last = (rows[-1].host_id, rows[-1].cve_id)
 
 
-def asset_open_risk_scores(ids, levels=None):
+def asset_open_risk_scores(ids: Collection[int] | Select[Any], levels: Levels | None = None) -> Select[Any]:
     # Use the same asset links, confirmed SBOM evidence and open statuses as the VM queue.
     links = asset_risk_host_ids(ids, with_asset=True).cte('vm_links')
     pairs = (base_select([VmHostCve.host_id, VmHostCve.cve_id, VmHostCve.risk], state=True)

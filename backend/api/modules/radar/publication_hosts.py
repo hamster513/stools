@@ -1,12 +1,16 @@
 """Resolve the destination after NAT using local inventory. Subnets never identify a host."""
 from functools import cache
 from ipaddress import ip_address
+from typing import Any
 
-from sqlalchemy import column, select, table, text
+from sqlalchemy import Select, column, select, table, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
-from api.modules.vm.services.query import asset_open_risk_scores, level_of
+from api.modules.assets.services.os_lifecycle import eol_asset_ids
+from api.modules.vm.services.query import level_of
 from api.modules.vm.services.settings import load_settings
+from api.platform.services.host_risk import host_risk_scores
 
 # Restrict array expansion to rows containing a requested address. An IP can have
 # several observations for the same asset, or several distinct assets behind a VIP.
@@ -37,28 +41,52 @@ named_assets AS (
 ),"""
 
 
+def _postgres_sql(statement: Select[Any]) -> str:
+    dialect = postgresql.dialect(paramstyle='named')  # type: ignore[no-untyped-call]
+    return str(statement.compile(dialect=dialect, compile_kwargs={'literal_binds': True}))
+
+
 @cache
-def _sort_scores_sql() -> str:
-    # Only sorting needs the entire publication set. Both the query and its constants are static.
+def _unnamed_eol_sql() -> str:
     assets = table('named_assets', column('id'), column('name'))
-    ids = select(assets.c.id).where(assets.c.name.is_not(None))
-    return str(asset_open_risk_scores(ids).compile(compile_kwargs={'literal_binds': True}))
+    eol = eol_asset_ids().subquery()
+    unnamed = select(assets.c.id).where(assets.c.name.is_(None))
+    return _postgres_sql(select(eol.c.asset_id).where(eol.c.asset_id.in_(unnamed)))
 
 
-def host_ctes(address_query: str, assets_readable: bool, sort_by_risk: bool = False, with_alias: bool = False) -> str:
+@cache
+def _sort_scores_sql(critical: int, include_vm: bool) -> str:
+    # Sorting and filtering run before pagination. Dates remain SQL CURRENT_DATE.
+    assets = table('named_assets', column('id'))
+    return _postgres_sql(host_risk_scores(select(assets.c.id), critical, include_vm=include_vm))
+
+
+def host_ctes(address_query: str, assets_readable: bool, *, critical: int | None = None,
+              include_vm: bool = False, with_alias: bool = False, include_unnamed: bool = False) -> str:
     # address_query is one of the two application-owned SELECTs. Only local
     # nginx bindings are joined for a reader without access to Assets.
     asset_ctes = _ASSETS if assets_readable else ''
-    asset_rows = """SELECT ip,name,alias,id,'asset' AS source,vip FROM named_assets WHERE name IS NOT NULL
-                    UNION ALL""" if assets_readable else ''
-    fallback = 'AND NOT EXISTS (SELECT 1 FROM named_assets a WHERE a.ip=w.ip AND a.name IS NOT NULL)' if assets_readable else ''
+    asset_rows = "SELECT ip,name,alias,id,'asset',vip FROM visible_assets UNION ALL" if assets_readable else ''
+    fallback = 'AND NOT EXISTS (SELECT 1 FROM visible_assets a WHERE a.ip=w.ip)' if assets_readable else ''
     alias_field = " || jsonb_build_object('alias',h.alias)" if with_alias else ''
     scores = score_join = score_field = score_sort = ''
-    if sort_by_risk:
-        scores = f'vm_scores AS ({_sort_scores_sql()}),'
-        score_join = "LEFT JOIN vm_scores v ON h.source='asset' AND v.asset_id=h.id"
-        score_field = " || CASE WHEN v.asset_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('vm_score',v.score) END"
+    if critical is not None and assets_readable:
+        scores = f'host_scores AS ({_sort_scores_sql(critical, include_vm)}),'
+        score_join = "LEFT JOIN host_scores v ON h.source='asset' AND v.asset_id=h.id"
+        score_field = """ || CASE WHEN v.asset_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('host_score',v.score) END
+                          || CASE WHEN v.eol THEN jsonb_build_object('os_eol',true) ELSE '{}'::jsonb END"""
+        if include_vm:
+            score_field += " || CASE WHEN v.has_vm THEN jsonb_build_object('vm_score',v.base_score) ELSE '{}'::jsonb END"
         score_sort = 'max(v.score) AS sort_risk,'
+    visible_assets = ''
+    if assets_readable:
+        # A confirmed EoL asset can be identified only by its IP. Keep the existing
+        # nginx fallback for other publications without a named inventory host.
+        criteria = ''
+        if not include_unnamed:
+            eol_ids = 'SELECT asset_id FROM host_scores WHERE eol' if scores else _unnamed_eol_sql()
+            criteria = f'WHERE name IS NOT NULL OR id IN ({eol_ids})'
+        visible_assets = f'visible_assets AS (SELECT ip,coalesce(name,ip) AS name,alias,id,vip FROM named_assets {criteria}),'
     return f"""
     raw_addresses(raw) AS ({address_query}),
     parsed AS (
@@ -83,6 +111,7 @@ def host_ctes(address_query: str, assets_readable: bool, sort_by_risk: bool = Fa
           AND CASE WHEN socket.endpoint ~ ':[0-9]{{1,5}}$' THEN CAST(split_part(socket.endpoint, ':', 2) AS int) BETWEEN 1 AND 65535
                    ELSE true END
     ),
+    {scores} {visible_assets}
     host_rows(ip,name,alias,id,source,vip) AS (
         {asset_rows}
         SELECT w.ip,s.hostname,s.hostname,s.id,'nginx',false FROM wanted w
@@ -90,7 +119,6 @@ def host_ctes(address_query: str, assets_readable: bool, sort_by_risk: bool = Fa
           AND NOT (CAST(w.ip AS inet) <<= inet '0.0.0.0/8' OR CAST(w.ip AS inet) <<= inet '127.0.0.0/8'
                 OR CAST(w.ip AS inet) <<= inet '224.0.0.0/3') {fallback}
     ),
-    {scores}
     publication_hosts AS (
         SELECT a.raw, min(lower(h.name)) AS sort_name, {score_sort}
                jsonb_agg(jsonb_build_object('name',h.name,'id',h.id,'source',h.source,'vip',h.vip){score_field}{alias_field}
@@ -100,10 +128,10 @@ def host_ctes(address_query: str, assets_readable: bool, sort_by_risk: bool = Fa
     ) """
 
 
-def hosts_by_ip(db: Session, addresses: set[str], assets_readable: bool) -> dict:
+def hosts_by_ip(db: Session, addresses: set[str], assets_readable: bool, *, include_unnamed: bool = False) -> dict:
     if not addresses:
         return {}
-    ctes = host_ctes('SELECT unnest(CAST(:ips AS text[]))', assets_readable)
+    ctes = host_ctes('SELECT unnest(CAST(:ips AS text[]))', assets_readable, include_unnamed=include_unnamed)
     return dict(db.execute(text('WITH ' + ctes + 'SELECT raw,servers FROM publication_hosts'),
                            {'ips': sorted(addresses)}).all())
 
@@ -128,7 +156,8 @@ def destination_hosts(db: Session, endpoints: set[tuple[str, str]], catalog: lis
             ips.add(address)
         except ValueError:
             names.add(address)
-    by_ip = hosts_by_ip(db, ips, assets_readable)
+    # Even a candidate without a hostname can make an IP ambiguous.
+    by_ip = hosts_by_ip(db, ips, assets_readable, include_unnamed=True)
     nginx = {s['hostname'].lower().rstrip('.'): {'source': 'nginx', 'id': s['snapshot_id'],
              'name': s['hostname'], 'vip': False} for s in catalog}
     if names and assets_readable:
@@ -180,9 +209,10 @@ def group_destination_hosts(endpoints, matches):
     grouped = {}
     for address, owner in endpoints:
         hosts, ambiguous = matches[address, owner]
+        # A shared terminal address does not establish which asset received this route.
         for host in hosts or [None]:
-            key = (host['source'], host['id']) if host else ('address', address)
-            item = grouped.setdefault(key, {'server': host, 'addresses': set(), 'ambiguous': False})
+            key = (host['source'], host['id'], ambiguous) if host else ('address', address)
+            item = grouped.setdefault(key, {'server': dict(host) if host else None, 'addresses': set(), 'ambiguous': False})
             item['addresses'].add(address)
             item['ambiguous'] |= ambiguous
     for item in grouped.values():
@@ -190,27 +220,29 @@ def group_destination_hosts(endpoints, matches):
     return list(grouped.values())
 
 
-def enrich_vm_risk(db: Session, page: list[dict], *, prescored: bool, counts: bool = False) -> None:
-    servers = [host for row in page for host in row['servers'] if host['source'] == 'asset']
-    servers.extend(host for row in page for dest in row.get('nginx_destination_hosts', [])
-                   if (host := dest['server']) and host['source'] == 'asset')
+def enrich_host_risk(db: Session, servers: list[dict[str, Any]], *, include_vm: bool,
+                     prescored: bool = False, counts: bool = False) -> None:
+    """Enrich exact asset matches together. Prescored rows use the same host risk SELECT."""
     if not servers:
         return
-    levels = load_settings(db).weights.levels if counts else None
-    if counts:
-        scores = {row.asset_id: row for row in db.execute(asset_open_risk_scores({h['id'] for h in servers}, levels))}
+    levels = load_settings(db).weights.levels
+    with_counts = counts and include_vm
+    if with_counts or not prescored:
+        query = host_risk_scores({h['id'] for h in servers}, levels.critical, include_vm=include_vm,
+                                 counts=levels if with_counts else None)
+        scores = {row.asset_id: row for row in db.execute(query)}
         for host in servers:
             row = scores.get(host['id'])
             if row is not None:
-                host.update(vm_score=row.score, vm_high=row.high, vm_critical=row.critical)
-    elif not prescored:
-        # Name searches and other sorts only need scores for the assets visible on this page.
-        scores = dict(db.execute(asset_open_risk_scores({host['id'] for host in servers})).all())
-        for host in servers:
-            if host['id'] in scores:
-                host['vm_score'] = scores[host['id']]
-    scored = [host for host in servers if host.get('vm_score') is not None]
-    if scored:
-        levels = levels or load_settings(db).weights.levels
-        for host in scored:
+                host['host_score'] = row.score
+                if row.eol:
+                    host['os_eol'] = True
+                if include_vm and row.has_vm:
+                    host['vm_score'] = row.base_score
+                    if with_counts:
+                        host.update(vm_high=row.high, vm_critical=row.critical)
+    for host in servers:
+        if host.get('host_score') is not None:
+            host['host_level'] = level_of(host['host_score'], levels)
+        if host.get('vm_score') is not None:
             host['vm_level'] = level_of(host['vm_score'], levels)

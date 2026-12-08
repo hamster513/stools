@@ -14,7 +14,7 @@ from api.modules.assets.models import Asset, AssetObservation, Network
 from api.modules.assets.models import AssetReadEntry as Entry
 from api.modules.assets.models import AssetReadFinding as Finding
 from api.modules.assets.services import assets as svc
-from api.modules.assets.services import inventory_filters
+from api.modules.assets.services import inventory_filters, os_lifecycle
 from api.modules.assets.services.networks import PLACEMENTS
 from api.platform.findings import service as findings
 from api.platform.findings.core import OPEN, STATUSES
@@ -25,8 +25,11 @@ def _data(generation: str, *, inventory_values: Any, inventory: dict[str, frozen
           source_missing: frozenset[str] | None = None, network_id: frozenset[int] | None = None,
           zone: frozenset[str] | None = None, placement: frozenset[str] | None = None, tag: str | None = None,
           criticality: frozenset[str] | None = None, laps: frozenset[str] | None = None,
+          os_support: frozenset[str] | None = None,
           cluster: frozenset[str] | None = None, ad_keys: frozenset[str] | None = None) -> Any:
     stmt = select(Entry).where(Entry.generation == generation)
+    if os_support:
+        stmt = stmt.where(Entry.asset_id.in_(os_lifecycle.ids_for_status(os_support)))
     stmt = stmt.where(*inventory_filters.predicates(inventory_values, Entry.asset_id, inventory))
     if source_has:
         stmt = stmt.where(Entry.sources.overlap(sorted(source_has)))
@@ -102,6 +105,9 @@ class Query:
     def facets(self) -> tuple[int, dict[str, Any]]:
         p, f = self.passed, self.findings
         counts = [select(literal("total").label("facet"), literal("").label("value"), func.count().label("n")).select_from(p)]
+        lifecycle = os_lifecycle.states_query().subquery()
+        counts.append(select(literal("os_support"), lifecycle.c.status, func.count()).select_from(
+            p.join(lifecycle, lifecycle.c.asset_id == p.c.asset_id)).group_by(lifecycle.c.status))
         for name, col, predicate in (("zone", p.c.zone, p.c.zone != ""), ("placement", p.c.placement, true()),
             ("criticality", p.c.criticality, true()), ("cluster", p.c.cluster, p.c.cluster.is_not(None)),
             ("laps", case((p.c.laps.is_(True), "yes"), else_="no"), p.c.laps.is_not(None))):
@@ -122,6 +128,7 @@ class Query:
             "disc_status": dict.fromkeys(STATUSES, 0), "disc_overdue": 0,
             "laps": dict.fromkeys(svc.LAPS, 0), "cluster": dict.fromkeys(svc.CLUSTER_KINDS, 0)}
         inv = self.inventory
+        facets["os_support"] = dict.fromkeys(os_lifecycle.STATUSES, 0)
         counts.append(select(inv.c.key, inv.c.value, func.count()).select_from(
             inv.join(p, p.c.asset_id == inv.c.asset_id)).group_by(inv.c.key, inv.c.value))
         facets["inventory"] = {key: {} for key in inventory_filters.FIELDS}
@@ -157,6 +164,7 @@ class Query:
         networks = {n.id: n for n in db.scalars(select(Network).where(Network.id.in_(net_ids)))} if net_ids else {}
         zones, settings = svc._zones(db), svc.load_settings(db)
         result = []
+        lifecycle = os_lifecycle.status_by_asset(db, ids)
         for id_ in ids:
             # A concurrent source deletion is caught by the caller's final revision check.
             if id_ not in cards or id_ not in entries:
@@ -165,6 +173,7 @@ class Query:
             net = networks.get(asset.network_id) if asset.network_id is not None else None
             result.append(svc._item(asset, rows[id_], tracked[id_], net, now, int(settings["stale_days"]),
                                     self.counted, entries[id_].cluster, svc._zone_of(net, zones)))
+            result[-1]["os_support"], result[-1]["os_version_missing"] = lifecycle.get(id_, ("unknown", True))
         return result
 
 

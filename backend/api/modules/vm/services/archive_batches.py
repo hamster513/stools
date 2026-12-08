@@ -134,9 +134,10 @@ class _FinishingHandle(JobHandle):
 
 def process(db: Session, handle: JobHandle, batch_id: str, actor: str) -> None:
     from api.modules.siem.hunting.intel import MAX_ZIP, import_bundle
+    from api.modules.vm.core.os_lifecycle_archive import MANIFEST_NAME as OS_LIFECYCLE_MANIFEST
     from api.modules.vm.core.trivy_db_archive import MANIFEST as TRIVY_MANIFEST
     from api.modules.vm.core.vendor_oval_archive import MANIFEST as OVAL_MANIFEST
-    from api.modules.vm.services import trivy_update, vendor_bulletins
+    from api.modules.vm.services import os_lifecycle_reference, trivy_update, vendor_bulletins
     from api.modules.vm.services.bundle import run_bundle
     from api.modules.vm.services.ref_updates import preflight_bundle, rebuild_pending
     from api.modules.vm.services.settings import load_settings
@@ -168,6 +169,13 @@ def process(db: Session, handle: JobHandle, batch_id: str, actor: str) -> None:
                 elif OVAL_MANIFEST in members:
                     entry['kind'] = 'oval'
                     entry.update(vendor_bulletins.install(path, get_settings().data_dir))
+                elif OS_LIFECYCLE_MANIFEST in members:
+                    entry['kind'] = 'os-lifecycle'
+                    lifecycle = os_lifecycle_reference.upload(db, handle, path, source='bundle')
+                    entry['records'] = lifecycle['total']
+                    entry['duplicate'] = lifecycle['status'] == 'unchanged'
+                    if lifecycle['errors']:
+                        entry['warning'] = f"Источников с ошибками: {len(lifecycle['errors'])}"
                 elif members == {'manifest.json', 'items.jsonl'}:
                     if path.stat().st_size > MAX_ZIP:
                         raise ValueError('Архив новостей или правил превышает 64 МиБ')
@@ -244,7 +252,7 @@ def start(db: Session, actor: str, batch_id: str, submit: Submit) -> int | None:
     if metadata['actor'] != actor:
         raise HTTPException(403, 'Пачка принадлежит другому пользователю')
     lock_job_start(db)
-    if active_job(db, (*DATA_KINDS, 'bulk_status')) is not None:
+    if active_job(db, (*DATA_KINDS, 'bulk_status', 'ref_os-lifecycle')) is not None:
         return None
     job_id = start_job(db, 'archive_import', actor, f"Импорт архивов: {len(metadata['files'])}")
     job = db.get(VmJob, job_id)

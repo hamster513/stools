@@ -8,6 +8,7 @@ test('module update buttons share queue identities and preserve reference parame
   })
   assert.deepEqual(synchronizationPost('/api/vm/refs/nvd/download', { years: [2024], mode: 'full' })?.task.options,
     { years: [2024], mode: 'full' })
+  assert.equal(synchronizationPost('/api/vm/refs/os-lifecycle/download')?.task.kind, 'ref_os-lifecycle')
   assert.equal(synchronizationPost('/api/assets/racktables/5/run')?.task.kind, 'rt')
   assert.equal(synchronizationPost('/api/siem/logons/run')?.task.kind, 'logons')
   assert.deepEqual(synchronizationPost('/api/vm/trends/sync/full')?.task.options, { reset: true })

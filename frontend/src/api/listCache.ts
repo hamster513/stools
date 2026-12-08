@@ -8,6 +8,8 @@ export const LIST_QUERY_OPTIONS = {
   refetchOnWindowFocus: false,
 } as const
 
+export const OS_LIFECYCLE_VIEW_KEYS = ['assets-list', 'assets-asset', 'radar', 'radar-domain-applications', 'search-dossier'] as const
+
 const DAY = 24 * 60 * 60 * 1000
 export const VM_LIST_QUERY_OPTIONS = {
   ...LIST_QUERY_OPTIONS,

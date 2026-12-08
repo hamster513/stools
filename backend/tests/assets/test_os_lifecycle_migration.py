@@ -1,0 +1,60 @@
+from alembic import command
+from sqlalchemy import inspect, text
+from sqlalchemy.orm import Session
+
+from api.modules.assets.models import Asset, AssetObservation
+from api.timeutil import utcnow
+from tests.findings.test_migration_siem import scratch  # noqa: F401
+
+
+def test_upgrade_preserves_registry_and_existing_schedules(scratch):  # noqa: F811
+    engine, cfg = scratch
+    before, after = "2af86db9c701", "48c6a39ed710"
+    command.upgrade(cfg, before)
+    for online in (False, True):
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM platform_schedule WHERE module = 'vm'"))
+            conn.execute(text("""INSERT INTO platform_schedule (module,kind,target_id,interval_hours,enabled)
+                                 VALUES ('vm','ref_nvd',0,12,:online)"""), {"online": online})
+        command.upgrade(cfg, after)
+        with engine.connect() as conn:
+            assert conn.execute(text("""SELECT enabled, interval_hours, next_run_at IS NOT NULL FROM platform_schedule
+                                       WHERE module='vm' AND kind='ref_os-lifecycle' LIMIT 1""")).one() == (online, 24, online)
+            assert inspect(conn).has_table("asset_os_lifecycle_alias")
+        command.downgrade(cfg, before)
+        with engine.connect() as conn:
+            assert not inspect(conn).has_table("asset_os_lifecycle_identity")
+            assert conn.execute(text("""SELECT kind, interval_hours FROM platform_schedule
+                                       WHERE module='vm' LIMIT 2""")).all() == [("ref_nvd", 12)]
+
+
+def test_missing_version_bootstraps_legacy_assets_without_catalog(scratch):  # noqa: F811
+    engine, cfg = scratch
+    before, after = "48c6a39ed710", "7e85036c9a42"
+    command.upgrade(cfg, before)
+    with Session(engine) as db:
+        present, blank, old = Asset(name="unmapped"), Asset(name="blank"), Asset(name="merged")
+        db.add_all([present, blank, old])
+        db.flush()
+        old.merged_into = blank.id
+        now = utcnow()
+        db.add_all([
+            AssetObservation(asset_id=present.id, source="vm", source_key="unmapped", os="Linux", seen_at=now,
+                             extra={"os_name": "ExampleOS", "os_version": "17.3"}),
+            AssetObservation(asset_id=blank.id, source="ad", source_key="retired", os="Debian 12",
+                             seen_at=now, gone_at=now),
+        ])
+        ids = present.id, blank.id, old.id
+        db.execute(text("""INSERT INTO asset_os_lifecycle_identity(asset_id,product,key)
+                         VALUES (:present,'',''), (:merged,'','')"""), {"present": present.id, "merged": old.id})
+        db.commit()
+    command.upgrade(cfg, after)
+    with engine.connect() as conn:
+        rows = dict(conn.execute(text("""SELECT asset_id, version_reported FROM asset_os_lifecycle_identity
+                                        ORDER BY asset_id LIMIT 4""")).tuples().all())
+        assert rows == {ids[0]: True, ids[1]: False, ids[2]: False}
+        assert conn.scalar(text("SELECT count(*) FROM asset_os_lifecycle_release")) == 0
+    command.downgrade(cfg, before)
+    with engine.connect() as conn:
+        assert "version_reported" not in {column["name"] for column in inspect(conn).get_columns("asset_os_lifecycle_identity")}
+        assert conn.scalar(text("SELECT count(*) FROM asset_observation")) == 2

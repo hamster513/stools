@@ -15,6 +15,12 @@ On the connected machine select `trivy`. Transfer the resulting ZIP and `update-
 
 The OVAL dataset contains seven vendor feeds covering RED OS 7.3 and 8, Astra Linux 1.7 and 1.8 for x86-64, 4.7 and 4.8 for ARM, and 3.8 for s390x. Both modes transfer a complete snapshot. The downloader checks Astra's published SHA-256 and retrieves RED XML directly over HTTPS. The server verifies each profile, digest and release date before activating the package index. [RED OS](https://redos.red-soft.ru/base/update/changelogs-redos/changelog-8-cert/) · [Astra Linux](https://dl.astralinux.ru/astra/oval/oval_meta.json)
 
+## Сроки поддержки ОС / OS support lifecycle
+
+На компьютере с интернетом выполните `sh download-stools.sh --datasets os-lifecycle --mode full` или `.\download-stools.ps1 -Datasets os-lifecycle -Mode Full`. Перенесите `os-lifecycle-full.zip` в **Настройки → VM → Справочники → Загрузить архивы**. Набор также входит в `all`. При частичной выгрузке откройте `report.json`, чтобы узнать, какие источники требуют повторной проверки.
+
+Select `os-lifecycle` or `all` on a connected machine. Both modes package a snapshot with the last check and result for each source. Upload the ZIP in **Settings → VM → References**. If a source fails, STools keeps its previously imported dates.
+
 ## Меню / Menu
 
 Linux:
@@ -44,7 +50,7 @@ sh download-stools.sh --datasets all --mode full --output ./transfer --lang en -
 .\download-stools.ps1 -Datasets all -Mode Full -Output D:\Transfer -Lang en -Quiet
 ```
 
-Данные / Datasets: `all`, `nvd`, `ghsa`, `epss`, `kev`, `exploitdb`, `msf`, `attack` (CVE→ATT&CK/CTID), `news` (RSS/Atom + Telegram), `sigma`, `elastic`, `trivy` (база Trivy для SBOM), `oval` (бюллетени РЕД ОС и Astra Linux).
+Данные / Datasets: `all`, `nvd`, `ghsa`, `epss`, `kev`, `exploitdb`, `msf`, `attack` (CVE→ATT&CK/CTID), `news` (RSS/Atom + Telegram), `sigma`, `elastic`, `trivy` (база Trivy для SBOM), `oval` (бюллетени РЕД ОС и Astra Linux), `os-lifecycle` (сроки поддержки ОС).
 
 Периоды / Periods: `Nd` — произвольное положительное целое число дней/days, `Nm` — календарных месяцев/calendar months. Примеры: `14d`, `45d`, `1m`, `2m`; прежние `1d`, `7d`, `3m` также работают. В меню введите количество, затем выберите `1` — дни или `2` — месяцы; можно сразу ввести `14d` или `2m`.
 Enter a quantity and choose days/months in the menu, or pass `--period 14d` / `-Period 2m` in unattended mode.

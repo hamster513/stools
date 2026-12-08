@@ -11,7 +11,7 @@ from api.modules.assets.core.external_dns import fqdn
 from api.modules.assets.models import AssetExternalDomain
 from api.modules.radar.catalog import nginx_catalog
 from api.modules.radar.destinations import DestinationIndex
-from api.modules.radar.publication_hosts import enrich_vm_risk, exact_destination_assets
+from api.modules.radar.publication_hosts import enrich_host_risk, exact_destination_assets
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
 
@@ -181,6 +181,5 @@ def domain_applications(name: str, db: Annotated[Session, Depends(get_db)],
     for row in result['paths']:
         if row['status'] in ('local', 'backend'):
             row['asset_ambiguous'], row['asset'] = assets.get(row['owner'] or row['address'], (False, None))
-    if allows(access, 'vm', 'read'):
-        enrich_vm_risk(db, [{'servers': [asset for _, asset in assets.values() if asset]}], prescored=False, counts=True)
+    enrich_host_risk(db, [asset for _, asset in assets.values() if asset], include_vm=allows(access, 'vm', 'read'), counts=True)
     return {**result, 'warnings': warnings}

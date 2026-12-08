@@ -32,6 +32,7 @@ from api.modules.assets.core.discrepancies import CODES
 from api.modules.assets.findings_adapter import MODULE, SCOPE
 from api.modules.assets.findings_adapter import reconcile as reconcile_findings
 from api.modules.assets.models import AssetJob
+from api.modules.assets.services import os_lifecycle
 from api.modules.assets.services.ad_cells import assets_check
 from api.modules.assets.services.assets import (
     ANY_CODE,
@@ -125,9 +126,9 @@ class MergeIn(BaseModel):
     preserve_ips: bool = True
 
 
-def _errors(fn: Any, *args: Any) -> Any:
+def _errors(fn: Any, *args: Any, **kwargs: Any) -> Any:
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except AssetNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
     except AssetConflict as exc:
@@ -173,6 +174,7 @@ def _filters(
     placement: QueryList = None,
     tag: str | None = None,
     criticality: QueryList = None,
+    os_support: QueryList = None,
     laps: QueryList = None,
     cluster: QueryList = None,
     inventory_cie_build: QueryList = None,
@@ -195,11 +197,12 @@ def _filters(
     `ad_snapshot` + `ad_cell` — компьютеры ячейки сводки AD (`services.ad_cells`)."""
     picked = {"source_has": multi(source_has), "source_missing": multi(source_missing), "code": multi(code),
               "zone": multi(zone), "placement": multi(placement), "criticality": multi(criticality), "laps": multi(laps),
-              "cluster": multi(cluster)}
+              "cluster": multi(cluster), "os_support": multi(os_support)}
     _check(picked["source_has"], SOURCES)
     _check(picked["source_missing"], SOURCES)
     _check(picked["code"], (*CODES, ANY_CODE))
     _check(picked["criticality"], (*CRITICALITY, "none", ""))
+    _check(picked["os_support"], os_lifecycle.STATUSES)
     _check(picked["placement"], PLACEMENTS)
     _check(picked["laps"], LAPS)
     _check(picked["cluster"], CLUSTER_KINDS)
@@ -343,8 +346,9 @@ def get_merge_suggestions(
 
 
 @router.get("/assets/{asset_id}")
-def get_asset(asset_id: int, db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user)) -> dict[str, Any]:
-    return dict(_errors(asset_detail, db, asset_id))
+def get_asset(asset_id: int, db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user),
+              access: dict[str, str] = Depends(current_access)) -> dict[str, Any]:
+    return dict(_errors(asset_detail, db, asset_id, include_vm_risk=access.get("vm", "deny") != "deny"))
 
 
 @router.patch("/assets/{asset_id}")
@@ -356,6 +360,24 @@ def patch_asset(asset_id: int, payload: AssetPatch, db: Session = Depends(get_db
     if payload.model_fields_set & {"network_id", "network_manual"}:
         reconcile_findings(db, f"сеть актива #{asset_id} изменена вручную")
     return dict(asset_detail(db, asset_id))
+
+
+class OsSupportIn(BaseModel):
+    product: str = Field(min_length=1, max_length=32)
+    cycle: str = Field(min_length=1, max_length=64)
+    confirmed: bool | None
+    covered_until: dt.date | None = None
+
+
+@router.put("/assets/{asset_id}/os-support")
+def verify_os_support(asset_id: int, payload: OsSupportIn, request: Request, db: Session = Depends(get_db),
+                      user: AppUser = Depends(get_current_user), access: dict[str, str] = Depends(current_access)) -> dict[str, Any]:
+    _errors(os_lifecycle.set_entitlement, db, asset_id, payload.product, payload.cycle, payload.confirmed,
+            payload.covered_until, user.login)
+    decision = {True: "подтверждена", False: "отсутствует", None: "не проверена"}[payload.confirmed]
+    request.state.audit_summary = f"Поддержка ОС актива #{asset_id}, {payload.product} {payload.cycle}: {decision}"
+    db.commit()
+    return dict(asset_detail(db, asset_id, include_vm_risk=access.get("vm", "deny") != "deny"))
 
 
 @router.post("/assets/bulk-delete")

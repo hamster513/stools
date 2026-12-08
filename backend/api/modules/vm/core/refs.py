@@ -22,8 +22,8 @@ from typing import IO, Any, cast
 from api.modules.vm.core.sources import CVE_RE
 
 REF_NAMES = ("epss", "nvd", "exploitdb", "msf", "attack", "kev", "ghsa")
-# Trivy updates the scanner database on disk, outside the scoring catalogs.
-DOWNLOADABLE_REFS = ("trivy", "oval", *REF_NAMES)
+# Separate host references do not require a rebuild of the CVE risk tables.
+DOWNLOADABLE_REFS = ("trivy", "oval", "os-lifecycle", *REF_NAMES)
 
 
 def open_maybe_gzip(path: Path) -> IO[bytes]:

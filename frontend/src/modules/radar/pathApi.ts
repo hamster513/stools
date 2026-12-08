@@ -3,11 +3,12 @@ import type { PathRequest } from './nettraceApi'
 import type { Directive, Target } from './api'
 
 export const PATHS = '/api/radar/paths'
-export interface AssetLink { id: number; name: string; ip: string; updated_at: string }
+export interface HostRiskFields { os_eol?: boolean; host_score?: number | null; host_level?: RiskLevel }
+export interface AssetLink extends HostRiskFields { id: number; name: string; ip: string; updated_at: string }
 export interface Candidate { snapshot_id: number; server_id: number; hostname: string; site: number; port: number; listen: string; domains: string[]; evidence: string; asset: AssetLink | null; imported_at: string; public_port?: number | null }
 export interface PathTarget extends Target { asset: AssetLink | null; asset_ambiguous: boolean; candidates: Candidate[]; candidate_total: number; disabled: boolean }
 export interface NginxPath { snapshot_id: number; server_id: number; hostname: string; imported_at: string; site: { names: string[]; listen: string[] }; routes: { match: string; destination: string; action: string; file: string; line: number }[]; route_index: number; route: { match: string; destination: string; action: string; file: string; line: number; settings: Directive[]; parents: string[] }; targets: PathTarget[]; target_total: number; warnings: string[] }
-export interface PublicationServer { id: number; name: string; source: 'asset' | 'nginx'; vip: boolean; vm_score?: number | null; vm_level?: RiskLevel; vm_high?: number; vm_critical?: number }
+export interface PublicationServer extends HostRiskFields { id: number; name: string; source: 'asset' | 'nginx'; vip: boolean; vm_score?: number | null; vm_level?: RiskLevel; vm_high?: number; vm_critical?: number }
 export interface DestinationHost { server: PublicationServer | null; addresses: string[]; ambiguous: boolean }
 export interface DestinationReason {
   code: 'variable' | 'invalid_target' | 'no_targets' | 'unknown_handler' | 'internal_route' | 'listener_protocol' | 'address_hint' | 'nat_port' | 'cycle' | 'catalog_limit'

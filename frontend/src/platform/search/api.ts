@@ -10,7 +10,7 @@ interface LookupGroup {
 }
 export type Kind = 'auto' | 'ip' | 'host' | 'domain' | 'cve' | 'user' | 'group'
 export interface GraphRisk {
-  source: 'VM' | 'AD'
+  source: 'VM' | 'AD' | 'Assets' | 'Assets + VM'
   state: 'open' | 'clear' | 'unknown'
   level: 'critical' | 'high' | 'medium' | 'low' | 'info' | null
   reason: string

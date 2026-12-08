@@ -82,12 +82,12 @@ def needed(method: str, path: str) -> tuple[str, str] | None:
             return parts[2], "read"
         line = f"{method} {path}"
         return parts[2], "admin" if any(p.fullmatch(line) for p in MODULE_ADMIN_WRITES) else "write"
-    sync = re.fullmatch(r"/api/settings/schedules/(ad|ksc|assets|vm|siem|attack|radar)/[a-z_]+/[0-9]+", path)
+    sync = re.fullmatch(r"/api/settings/schedules/(ad|ksc|assets|vm|siem|attack|radar)/[a-z_-]+/[0-9]+", path)
     if sync:
         return sync[1], "read" if read else "admin"
     if path == "/api/settings/sync-tasks" or re.fullmatch(r"/api/settings/sync-runs(?:/[0-9]+(?:/(?:cancel|retry))?)?", path):
         return None  # The queue checks every target and dependency itself.
-    if re.fullmatch(r"/api/settings/schedules/(?:ad|ksc|assets|vm|siem|attack|radar|platform)/[a-z_]+/[0-9]+/dependencies", path):
+    if re.fullmatch(r"/api/settings/schedules/(?:ad|ksc|assets|vm|siem|attack|radar|platform)/[a-z_-]+/[0-9]+/dependencies", path):
         return None  # Per-target administrator and dependency permissions in the handler.
     if path.startswith("/api/settings/attack"):
         # Состояние базы ATT&CK показывают страницы всех модулей; меняет его администратор модуля ATT&CK.

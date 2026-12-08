@@ -78,7 +78,7 @@ def _summarize(key, rows):
             servers.setdefault((host['source'], host['id']), host)
         for dest in row['nginx_destination_hosts']:
             host = dest['server']
-            identity = (host['source'], host['id']) if host else ('address', tuple(dest['addresses']))
+            identity = (host['source'], host['id'], dest['ambiguous']) if host else ('address', tuple(dest['addresses']))
             entry = destinations.setdefault(identity, {'server': host, 'addresses': set(), 'ambiguous': False})
             entry['addresses'].update(dest['addresses'])
             entry['ambiguous'] |= dest['ambiguous']

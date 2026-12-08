@@ -1,4 +1,4 @@
-import { refreshAfterWrite, VM_LIST_QUERY_OPTIONS } from '@/api/listCache'
+import { OS_LIFECYCLE_VIEW_KEYS, refreshAfterWrite, VM_LIST_QUERY_OPTIONS } from '@/api/listCache'
 import { useRef } from 'react'
 /** Хуки TanStack Query модуля VM. Ключи запросов держим здесь же. */
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -214,9 +214,18 @@ export function useUploadImport() {
 }
 
 export function useRefs() {
+  const qc = useQueryClient()
   return useQuery<RefState[], ApiRequestError>({
     queryKey: ['vm-refs'],
-    queryFn: () => api.get('/api/vm/refs'),
+    queryFn: async ({ queryKey, signal }) => {
+      const refs = await api.get<RefState[]>('/api/vm/refs', { signal })
+      const updated = refs.find(ref => ref.name === 'os-lifecycle')?.loaded_at
+      const previous = qc.getQueryData<RefState[]>(queryKey)?.find(ref => ref.name === 'os-lifecycle')
+      if (!signal.aborted && updated && updated !== previous?.loaded_at) {
+        void refreshAfterWrite(qc, OS_LIFECYCLE_VIEW_KEYS)
+      }
+      return refs
+    },
     refetchInterval: (q) => (q.state.data?.some((r) => r.active_job_id !== null) ? 2000 : false),
   })
 }

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, defer
 
 from api.modules.assets.core.discrepancies import CODES, Discrepancy, discrepancies, finding_key
 from api.modules.assets.core.host_os import reported_os
+from api.modules.assets.core.lifecycle_identity import inventory_identity
 from api.modules.assets.core.matching import (
     FIELDS,
     Candidate,
@@ -32,6 +33,7 @@ from api.modules.assets.core.matching import (
     tokens,
 )
 from api.modules.assets.models import Asset, AssetObservation, AssetSettings, AssetZone, Network
+from api.modules.assets.services import os_lifecycle
 from api.modules.assets.services.host_merge import move_host_relations
 from api.modules.assets.services.networks import PLACEMENTS, NetworkList, network_for_ip
 from api.platform.filters import Values, is_all, matches, multi
@@ -235,6 +237,8 @@ def _observations(db: Session, asset_id: int) -> list[AssetObservation]:
 def recompute(db: Session, asset: Asset, networks: NetworkList | None = None) -> None:
     """Каноническая карточка из наблюдений; ручные поля и закреплённые значения не трогаются."""
     rows = _observations(db, asset.id)
+    product, key, report = inventory_identity(observed(r) for r in rows if r.source in ("vm", "ad", "inventoryfeed"))
+    os_lifecycle.save_identity(db, asset.id, product, key, version_reported=report is not None)
     card = canonical([observed(r, extra={}) for r in rows], dict(asset.pinned or {}), {f: getattr(asset, f) for f in FIELDS})
     for name in FIELDS:
         setattr(asset, name, card[name])
@@ -702,6 +706,7 @@ def _pick(
     placement: frozenset[str] | None = None,
     tag: str | None = None,
     criticality: frozenset[str] | None = None,
+    os_support: frozenset[str] | None = None,
     laps: frozenset[str] | None = None,
     cluster: frozenset[str] | None = None,
     ad_keys: frozenset[str] | None = None,
@@ -718,6 +723,8 @@ def _pick(
     need_observed = with_found
     from api.modules.assets.services import inventory_filters
     stmt = select(Asset).where(Asset.merged_into.is_(None))
+    if os_support:
+        stmt = stmt.where(Asset.id.in_(os_lifecycle.ids_for_status(os_support)))
     if inventory:
         stmt = stmt.where(*inventory_filters.predicates(inventory_filters.current(), Asset.id, inventory))
     assets = list(db.scalars(stmt))
@@ -866,6 +873,7 @@ def _legacy_list_assets(
     facets: dict[str, Any] = {
         "source": dict.fromkeys(SOURCES, 0), "code": dict.fromkeys((*CODES, ANY_CODE), 0), "zone": {},
         "criticality": dict.fromkeys([*CRITICALITY, "none"], 0),
+        "os_support": dict.fromkeys(os_lifecycle.STATUSES, 0),
         "placement": dict.fromkeys(PLACEMENTS, 0),
         "disc_status": dict.fromkeys(STATUSES, 0), "disc_overdue": 0, "laps": dict.fromkeys(LAPS, 0),
         "cluster": dict.fromkeys(CLUSTER_KINDS, 0),
@@ -899,12 +907,16 @@ def _legacy_list_assets(
 
     from api.modules.assets.services import inventory_filters
     facets["inventory"] = inventory_filters.facets(db, [asset.id for asset, _, _ in picked])
+    lifecycle = os_lifecycle.status_by_asset(db, [a.id for a, _, _ in picked])
+    for state, _ in lifecycle.values():
+        facets["os_support"][state] += 1
     picked.sort(key=lambda t: (t[0].name_key or normalize_fqdn(t[0].fqdn) or "~", t[0].ip, t[0].id))
     stale_days = int(settings["stale_days"])
     page = []
     for asset, rows, tracked in picked[offset : offset + limit]:
         net = networks.get(asset.network_id) if asset.network_id is not None else None
         page.append(_item(asset, rows, tracked, net, now, stale_days, counted, clusters.get(asset.id), _zone_of(net, zones)))
+        page[-1]["os_support"], page[-1]["os_version_missing"] = lifecycle.get(asset.id, ("unknown", True))
     return page, len(picked), facets
 
 
@@ -972,7 +984,7 @@ def _links(db: Session, asset_id: int, rows: list[AssetObservation]) -> dict[str
     return links
 
 
-def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None) -> dict[str, Any]:
+def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None, *, include_vm_risk: bool = False) -> dict[str, Any]:
     """Карточка: каноническое, наблюдения с подсветкой ячеек, расхождения, ссылки в модули,
     пользователи хоста (`services.user_views.host_users`)."""
     # Импорт здесь: services.users (его берёт user_views) сам импортирует этот модуль.
@@ -995,11 +1007,20 @@ def asset_detail(db: Session, asset_id: int, now: dt.datetime | None = None) -> 
     groups = groups_for_asset(db, asset.id)
     from api.modules.assets.services.inventory_xlsx import view_extra
     cluster = next((str(r.extra["cluster"]) for r in rows if r.source == "ad" and r.gone_at is None and (r.extra or {}).get("cluster")), None)
+    support = os_lifecycle.lifecycle_detail(db, asset_id)
+    support["inventory"] = inventory_identity(observations)[2]
+    if support["status"] == "eol":
+        from api.platform.services.host_risk import eol_risk_floor, host_risk_scores
+        support["risk_floor"] = eol_risk_floor(db)
+        if include_vm_risk:
+            risk = host_risk_scores([asset_id], support["risk_floor"], include_vm=True).subquery()
+            support["risk_score"] = db.scalar(select(risk.c.score))
     return {
         **_item(asset, rows, tracked, network, now, int(settings["stale_days"]), counted, cluster,
                 db.get(AssetZone, network.zone) if network is not None and network.zone else None),
         "network_manual": asset.network_manual, "note": asset.note, "merged_into": asset.merged_into,
         "preserved_ips": list(asset.preserved_ips or []), "reported_os": reported_os(observations),
+        "os_lifecycle": support, "os_support": support["status"],
         "docker_networks": docker,
         "host_links": groups, "address_networks": address_networks(db, asset, rows, docker, groups),
         "created_at": _iso(asset.created_at), "updated_at": _iso(asset.updated_at),

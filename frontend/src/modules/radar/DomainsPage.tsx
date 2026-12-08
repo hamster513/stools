@@ -8,6 +8,7 @@ import { Link } from '@/lib/router'
 import { LEVEL_LABELS } from '@/modules/vm/api/types'
 import { LEVEL_TEXT } from '@/modules/vm/components/RiskBadge'
 import { dateText } from './api'
+import { EolNotice } from './EolNotice'
 import type { PublicationServer } from './pathApi'
 
 type Source = { snapshot_id: number; hostname: string }
@@ -21,14 +22,16 @@ type Details = { paths: Route[]; warnings: string[]; missing_sources: Source[]; 
 
 function Endpoint({ row, vm }: { row: Route; vm: boolean }) {
   const asset = row.asset
+  const level = asset?.host_level ?? (vm ? asset?.vm_level : undefined)
   const address = row.address && (row.port ? `${row.address.includes(':') ? '[' + row.address + ']' : row.address}:${row.port}` : row.address)
   return <div className="space-y-1">
     <div>{statuses[row.status]} {address && <code className="break-all">{address}</code>}</div>
     {row.ambiguous && <p className="text-xs text-kind-2">Возможный маршрут · несколько вариантов</p>}
     {row.asset_ambiguous && <p className="text-xs text-kind-2">Несколько активов соответствуют адресу или имени</p>}
-    {asset && <Link className="break-all text-primary underline" to={`/assets/list?asset=${asset.id}`}>{asset.name}</Link>}
+    {asset && <Link className={`break-all underline ${asset.os_eol ? 'text-risk-critical' : 'text-primary'}`} to={`/assets/list?asset=${asset.id}`}>{asset.name}</Link>}
+    <EolNotice host={asset} />
+    {level && <div className={`text-xs font-medium ${LEVEL_TEXT[level]}`}>Риск хоста · {LEVEL_LABELS[level]}{asset?.host_score != null && ` · ${vm ? '' : '≥ '}${asset.host_score}`}</div>}
     {vm && asset && <div className="text-xs">
-      {asset.vm_level && <div className={`font-medium ${LEVEL_TEXT[asset.vm_level]}`}>Максимальная критичность · {LEVEL_LABELS[asset.vm_level]}</div>}
       {asset.vm_critical !== undefined && asset.vm_high !== undefined
         ? <Link className="text-primary underline" to={`/vm/vulns?asset_id=${asset.id}`}>Открытые находки · Critical {asset.vm_critical} · High {asset.vm_high}</Link>
         : <span className="text-text-secondary">Нет данных VM</span>}

@@ -301,6 +301,7 @@ export const JOB_KIND_LABELS: Record<string, string> = {
   ref_kev: 'Справочник KEV',
   ref_trivy: 'База Trivy',
   ref_oval: 'Бюллетени РЕД ОС и Astra Linux',
+  'ref_os-lifecycle': 'Сроки поддержки ОС',
   ref_bundle: 'Архив справочников',
   recalculate: 'Пересчёт риска',
   bulk_status: 'Массовая смена статусов',
@@ -364,6 +365,14 @@ export interface RefState {
   pending_rebuild: boolean
   partial_window?: { since: string; until: string } | null
   last_period_imported_at?: string | null
+  lifecycle_sources?: {
+    id: string
+    source_url: string
+    last_success_at: string | null
+    checked_at: string | null
+    error: string | null
+    count: number
+  }[] | null
 }
 
 // ---- Образы контейнеров (Harbor) -------------------------------------------------

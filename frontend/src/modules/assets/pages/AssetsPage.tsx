@@ -15,6 +15,8 @@ import {
   CRITICALITY_LABELS,
   LAPS_LABELS,
   LAPS_VALUES,
+  OS_SUPPORT_LABELS,
+  OS_SUPPORT_VALUES,
   PLACEMENT_LABELS,
   PLACEMENTS,
   SOURCE_LABELS,
@@ -109,7 +111,7 @@ function snapshotFrom(params: URLSearchParams): number | undefined {
   return Number.isInteger(id) && id > 0 ? id : undefined
 }
 
-type MultiKey = InventoryFilterKey | 'code' | 'source_has' | 'source_missing' | 'criticality' | 'laps' | 'cluster' | 'zone' | 'placement' | 'network_id'
+type MultiKey = InventoryFilterKey | 'code' | 'source_has' | 'source_missing' | 'criticality' | 'os_support' | 'laps' | 'cluster' | 'zone' | 'placement' | 'network_id'
 
 const has = <T extends string | number>(list: readonly T[] | undefined, value: T) => list?.includes(value) ?? false
 
@@ -241,6 +243,11 @@ function FacetPanel({ facets, zones, inventory, networkCards, filters, onToggle,
           <FacetRow key={s} active={has(filters.source_missing, s)} count={facets ? total - facets.source[s] : undefined} onClick={() => pick('source_missing', s)}>{SOURCE_LABELS[s]}</FacetRow>
         ))}
       </FacetSection>
+      <FacetSection title="Поддержка ОС">
+        {OS_SUPPORT_VALUES.map((v) => (
+          <FacetRow key={v} active={has(filters.os_support, v)} count={facets?.os_support?.[v]} onClick={() => pick('os_support', v)}>{OS_SUPPORT_LABELS[v]}</FacetRow>
+        ))}
+      </FacetSection>
       <FacetSection title="Критичность">
         {([...CRITICALITIES, 'none'] as const).map((c) => (
           <FacetRow key={c} active={has(filters.criticality, c)} count={facets?.criticality[c]} onClick={() => pick('criticality', c)}>{CRITICALITY_LABELS[c]}</FacetRow>
@@ -357,7 +364,10 @@ function AssetsTable({ rememberKey, items, selectedIndex, onSelectIndex, onOpen,
               </div>
               <div className="min-w-0 truncate px-2 font-mono text-text-secondary" title={ips.join(', ')}>{(ips.length ? ips : [a.ip || '—']).slice(0, 2).map((ip, index) => <div key={ip}>{ip}{index === 1 && ips.length > 2 && <span className="ml-1 text-[10px]">+{ips.length - 2}</span>}</div>)}</div>
               <div className="min-w-0 truncate px-2 text-text-secondary" title={networks.join('\n')}>{networks.length ? networks.slice(0, 2).map(n => <div className="truncate" key={n}>{n}</div>) : '—'}</div>
-              <div className="min-w-0 truncate px-2 text-text-secondary" title={a.os}>{a.os || '—'}</div>
+              <div className="min-w-0 px-2 text-text-secondary" title={[a.os, a.os_support && OS_SUPPORT_LABELS[a.os_support]].filter(Boolean).join(' · ')}>
+                <div className="truncate">{a.os || '—'}</div>
+                {a.os_support && <div className={cn('truncate text-[10px]', a.os_support === 'eol' && 'font-semibold text-risk-critical')}>{OS_SUPPORT_LABELS[a.os_support]}</div>}
+              </div>
               <div className="min-w-0 overflow-hidden px-2"><SourceBadges item={a} /></div>
               <div className="min-w-0 truncate px-2 text-text-secondary">{day(a.last_seen)}</div>
               <div className={cn('min-w-0 truncate px-2 text-right font-mono tabular-nums', a.discrepancy_count > 0 ? 'text-risk-high' : 'text-text-secondary')} title={a.codes.map((c) => CODE_LABELS[c]).join(', ')}>
@@ -501,6 +511,7 @@ export function AssetsPage() {
     zone: fromWire(listFrom(params, 'zone')),
     placement: fromWire(listFrom(params, 'placement'))?.filter((p) => (PLACEMENTS as string[]).includes(p)) as Placement[] | undefined,
     criticality: listFrom<Criticality | 'none'>(params, 'criticality', [...CRITICALITIES, 'none']),
+    os_support: listFrom(params, 'os_support', OS_SUPPORT_VALUES),
     laps: listFrom<LapsFilter>(params, 'laps', LAPS_VALUES),
     cluster: listFrom<ClusterKind>(params, 'cluster', CLUSTER_KINDS),
     network_id: networkIdsFrom(params),
@@ -596,6 +607,7 @@ export function AssetsPage() {
     ...valueChips('Источник есть', filters.source_has, (s) => SOURCE_LABELS[s], (v) => toggle('source_has', v)),
     ...valueChips('Источника нет', filters.source_missing, (s) => SOURCE_LABELS[s], (v) => toggle('source_missing', v)),
     ...valueChips('Критичность', filters.criticality, (c) => CRITICALITY_LABELS[c], (v) => toggle('criticality', v)),
+    ...valueChips('Поддержка ОС', filters.os_support, (v) => OS_SUPPORT_LABELS[v], (v) => toggle('os_support', v)),
     ...valueChips('LAPS', filters.laps, (v) => LAPS_LABELS[v], (v) => toggle('laps', v)),
     ...valueChips('Кластер', filters.cluster, (v) => CLUSTER_LABELS[v], (v) => toggle('cluster', v)),
     ...valueChips('Расположение', filters.placement, (p) => PLACEMENT_LABELS[p as Placement] ?? p, (v) => toggle('placement', v)),

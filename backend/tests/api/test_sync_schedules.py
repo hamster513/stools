@@ -4,7 +4,7 @@ import pytest
 
 from api import collector_routes
 from api.modules.assets.models import AssetDns
-from api.modules.vm.core.refs import REF_NAMES
+from api.modules.vm.core.refs import DOWNLOADABLE_REFS
 from api.modules.vm.models import VmJob
 from api.platform.scheduler import next_calendar_run, tick
 
@@ -46,7 +46,7 @@ def test_existing_schedule_changes_in_place(auth_client, db_session):
 
 def test_feeds_run_through_scheduler(auth_client, db_session, monkeypatch):
     items = auth_client.get(URL).json()["items"]
-    assert {i["kind"][4:] for i in items if i["kind"].startswith("ref_")} == set(REF_NAMES) | {"trivy", "oval"}
+    assert {i["kind"][4:] for i in items if i["kind"].startswith("ref_")} == set(DOWNLOADABLE_REFS)
     queued = []
     monkeypatch.setattr(collector_routes, "spawn", queued.append)
     saved = auth_client.put(f"{URL}/vm/ref_epss/0", json=WEEK).json()

@@ -172,6 +172,9 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
         const tertiary = node.category?.objectKind === 'software' ? `Находок: ${node.category.findingCount}${node.category.hasMore ? '+' : ''}`
           : caption && risk ? riskCaption(risk) : risk && roleCount ? roleCount : ''
         const riskColor = risk?.state === 'open' && risk.level && risk.level !== 'info' ? `var(--color-risk-${risk.level})` : undefined
+        const title = [node.title, node.entity?.domain,
+          node.category && `показано ${node.category.visible} из ${node.category.count}${node.category.hasMore ? '+' : ''}`,
+          caption || roleCount, risk && riskDescription(risk)].filter(Boolean).join(' · ')
         return <g key={node.id} data-node-id={node.id} data-node-kind={node.kind} data-risk-state={risk?.state} data-risk-level={risk?.level ?? undefined} role="button" tabIndex={0} aria-label={`${LABELS[node.kind]}: ${node.title}${node.category ? ` (${node.category.count}${node.category.hasMore ? '+' : ''})` : ''}${caption || roleCount ? ` · ${caption || roleCount}` : ''}${risk ? ` · ${riskDescription(risk)}` : ''}`} aria-pressed={active} aria-haspopup="menu"
           transform={`translate(${p.x},${p.y})`} className={`cursor-grab outline-none focus-visible:[&>.node-focus]:opacity-100 ${tones[iconKind]}`} onClick={e => { if (e.detail === 0) onSelect(node.id) }}
           onContextMenu={e => { e.preventDefault(); onMenu(node, { x: e.clientX, y: e.clientY }, e.currentTarget) }}
@@ -181,7 +184,7 @@ export const GraphCanvas = forwardRef<CanvasHandle, Props>(function GraphCanvas(
             const delta: Record<string, Point> = { ArrowLeft: { x: -15, y: 0 }, ArrowRight: { x: 15, y: 0 }, ArrowUp: { x: 0, y: -15 }, ArrowDown: { x: 0, y: 15 } }
             if (delta[e.key]) { e.preventDefault(); setPlaced(m => ({ ...m, points: { ...m.points, [node.id]: { x: p.x + delta[e.key].x, y: p.y + delta[e.key].y } } })) }
           }}>
-          <title>{node.title}{node.entity?.domain ? ` · ${node.entity.domain}` : ''}{node.category ? ` · показано ${node.category.visible} из ${node.category.count}${node.category.hasMore ? '+' : ''}` : ''}{caption || roleCount ? ` · ${caption || roleCount}` : ''}{risk ? ` · ${riskDescription(risk)}` : ''}</title>
+          <title>{title}</title>
           <circle r={active || node.id === graph.rootId ? 49 : 42} fill={`url(#${marker}-halo-${iconKind})`} pointerEvents="none" />
           <circle r={active || node.id === graph.rootId ? 35 : 29} fill="currentColor" opacity={active ? .2 : .08} />
           <circle r="25" className="node-outline fill-surface" stroke={riskColor ?? (risk ? 'var(--color-border)' : 'currentColor')} strokeDasharray={node.category ? '4 3' : undefined} strokeWidth={risk?.state === 'open' ? 3.5 : 1.6} />

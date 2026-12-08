@@ -36,8 +36,8 @@ export function ArchiveBatchUpload() {
       <summary className="cursor-pointer text-text-secondary">Как подготовить архивы</summary>
       <div className="mt-2 space-y-2 text-text-secondary">
         <p>Распакуйте комплект на компьютере с интернетом. Нужен Python 3.11+, для обновлений GHSA и правил — Git. Запуск без параметров открывает меню: полный сбор или обновления за указанное вами число дней или месяцев (максимум три календарных месяца).</p>
-        <code className="block overflow-x-auto rounded bg-app-bg p-2">sh download-stools.sh --datasets nvd,ghsa,news,trivy,oval --mode updates --period 14d --lang ru --quiet</code>
-        <code className="block overflow-x-auto rounded bg-app-bg p-2">.\download-stools.ps1 -Datasets nvd,ghsa,news,trivy,oval -Mode Updates -Period 14d -Lang ru -Quiet</code>
+        <code className="block overflow-x-auto rounded bg-app-bg p-2">sh download-stools.sh --datasets nvd,ghsa,news,trivy,oval,os-lifecycle --mode updates --period 14d --lang ru --quiet</code>
+        <code className="block overflow-x-auto rounded bg-app-bg p-2">.\download-stools.ps1 -Datasets nvd,ghsa,news,trivy,oval,os-lifecycle -Mode Updates -Period 14d -Lang ru -Quiet</code>
         <p>Для проверки SBOM выберите наборы trivy и oval. После обновления баз STools перепроверяет хосты автоматически.</p>
         <p>Проверьте давность справочников: импорт периода не подтверждает полноту всей базы. Файлы report.json и журналы переносить в STools не нужно.</p>
       </div>
@@ -64,6 +64,7 @@ export function ArchiveBatchUpload() {
               {file.warning && <p className="mt-1 text-risk-medium">{file.warning}</p>}
               {file.kind === 'trivy' && file.db_updated_at && <p className="mt-1 text-text-secondary">База Trivy от {new Date(file.db_updated_at).toLocaleString('ru-RU')}</p>}
               {file.kind === 'oval' && file.db_updated_at && <p className="mt-1 text-text-secondary">Бюллетени OVAL до {new Date(file.db_updated_at).toLocaleDateString('ru-RU')}</p>}
+              {file.kind === 'os-lifecycle' && file.records !== undefined && <p className="mt-1 text-text-secondary">Выпусков ОС в справочнике: {file.records}</p>}
               {file.duplicate ? <p className="mt-1 text-text-secondary">{file.kind === 'trivy' ? 'Эта версия базы уже используется' : file.kind === 'oval' ? 'В архиве нет более новых бюллетеней' : 'Архив уже был импортирован'}</p> : file.added !== undefined && <p className="mt-1 text-text-secondary">Материалов добавлено: {file.added}; обновлено: {file.updated ?? 0}</p>}
             </li>)}
           </ol>

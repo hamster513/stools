@@ -217,7 +217,7 @@ try {
                     if ($uri.Scheme -eq 'https' -and $next.Scheme -ne 'https') {
                         Stop-Transport 'unsafe_redirect'
                     }
-                    if ($uri.Host -in @('dl.astralinux.ru', 'redos.red-soft.ru') -and $uri.Authority -ne $next.Authority) {
+                    if ($uri.Host -in @('dl.astralinux.ru', 'redos.red-soft.ru', 'endoflife.date', 'astra.ru', 'git.launchpad.net') -and $uri.Authority -ne $next.Authority) {
                         Stop-Transport 'unsafe_redirect'
                     }
                     if ($next.GetLeftPart([UriPartial]::Authority) -ne $uri.GetLeftPart([UriPartial]::Authority)) {

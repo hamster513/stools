@@ -385,6 +385,10 @@ def rebuild_after_ref(db: Session, handle: JobHandle, name: str, weights: Weight
 
 def run_ref_file(db: Session, handle: JobHandle, name: str, paths: list[Path], weights: Weights) -> None:
     try:
+        if name == "os-lifecycle":
+            from api.modules.vm.services import os_lifecycle_reference
+            os_lifecycle_reference.upload(db, handle, paths[0])
+            return
         if name == "trivy":
             from api.modules.vm.services import trivy_reference
             trivy_reference.upload(db, handle, paths[0])
@@ -434,6 +438,10 @@ def run_ref_download(
 
     if mode not in {"auto", "updates", "full"}:
         raise ValueError("Invalid reference download mode")
+    if name == "os-lifecycle":
+        from api.modules.vm.services import os_lifecycle_reference
+        os_lifecycle_reference.download(db, handle, http_factory)
+        return
     if name == "trivy":
         from api.modules.vm.services import trivy_reference
         trivy_reference.download(db, handle, mode, http_factory)
