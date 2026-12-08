@@ -19,7 +19,12 @@ from api.modules.vm.core.harbor import is_cve
 from api.modules.vm.core.priority import AssetContext, priority_score
 from api.modules.vm.core.weights import Levels
 from api.modules.vm.models import VmCve, VmImage, VmRefState
-from api.modules.vm.routers.host_containers import list_host_containers
+from api.modules.vm.routers.host_containers import (
+    host_container_counts,
+    host_container_rows,
+    list_host_containers,
+)
+from api.modules.vm.routers.list_pages import ListFacets, RowPage
 from api.modules.vm.services import images_query as q
 from api.modules.vm.services.ghsa_mapping import equivalents, is_ghsa
 from api.modules.vm.services.harbor_sync import last_sync
@@ -80,6 +85,34 @@ class ImagesResponse(BaseModel):
     facets: dict[str, dict[str, int]] | None = None
 
 
+def _list_image_facets(db: Session, f: q.ImageFilters) -> ListFacets:
+    return ListFacets(total=q.count_images(db, f), facets=q.image_facets(db, f))
+
+
+@router.get("/images/rows")
+def image_rows(
+    f: q.ImageFilters = Depends(_image_filters),
+    sort: str = Query(default="risk_desc"),
+    limit: int = Query(default=200, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    _user: AppUser = Depends(get_current_user),
+) -> RowPage:
+    _check_sort(sort, q.IMAGE_SORTS)
+    return RowPage.from_items(q.page_images(db, f, sort, limit + 1, offset), limit)
+
+
+@router.get("/images/facets")
+def image_facets(
+    f: q.ImageFilters = Depends(_image_filters),
+    sort: str = Query(default="risk_desc"),
+    db: Session = Depends(get_db),
+    _user: AppUser = Depends(get_current_user),
+) -> ListFacets:
+    _check_sort(sort, q.IMAGE_SORTS)
+    return _list_image_facets(db, f)
+
+
 @router.get("/images", response_model=ImagesResponse)
 def list_images(
     f: q.ImageFilters = Depends(_image_filters),
@@ -93,7 +126,8 @@ def list_images(
     items = q.page_images(db, f, sort, limit, offset)
     if offset > 0:
         return ImagesResponse(total=None, items=items, facets=None)
-    return ImagesResponse(total=q.count_images(db, f), items=items, facets=q.image_facets(db, f))
+    counts = _list_image_facets(db, f)
+    return ImagesResponse(total=counts.total, items=items, facets=counts.facets)
 
 
 EXPORT_COLUMNS = [
@@ -137,6 +171,8 @@ def export_images(
 
 
 router.add_api_route("/images/by-host", list_host_containers, methods=["GET"])
+router.add_api_route("/images/by-host/rows", host_container_rows, methods=["GET"])
+router.add_api_route("/images/by-host/facets", host_container_counts, methods=["GET"])
 
 
 @router.get("/images/{image_id}")
@@ -188,6 +224,36 @@ class VulnsResponse(BaseModel):
     facets: dict[str, dict[str, int]] | None = None
 
 
+def _list_vuln_facets(db: Session, f: q.VulnFilters) -> ListFacets:
+    return ListFacets(total=q.count_vulns(db, f), facets=q.vuln_facets(db, f))
+
+
+@router.get("/images/{image_id}/vulns/rows")
+def image_vuln_rows(
+    f: q.VulnFilters = Depends(_vuln_filters),
+    sort: str = Query(default="risk_desc"),
+    limit: int = Query(default=200, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    _user: AppUser = Depends(get_current_user),
+) -> RowPage:
+    _check_sort(sort, q.VULN_SORTS)
+    _image(db, f.image_id)
+    return RowPage.from_items(q.page_vulns(db, f, sort, limit + 1, offset), limit)
+
+
+@router.get("/images/{image_id}/vulns/facets")
+def image_vuln_facets(
+    f: q.VulnFilters = Depends(_vuln_filters),
+    sort: str = Query(default="risk_desc"),
+    db: Session = Depends(get_db),
+    _user: AppUser = Depends(get_current_user),
+) -> ListFacets:
+    _check_sort(sort, q.VULN_SORTS)
+    _image(db, f.image_id)
+    return _list_vuln_facets(db, f)
+
+
 @router.get("/images/{image_id}/vulns", response_model=VulnsResponse)
 def image_vulns(
     f: q.VulnFilters = Depends(_vuln_filters),
@@ -202,7 +268,8 @@ def image_vulns(
     items = q.page_vulns(db, f, sort, limit, offset)
     if offset > 0:
         return VulnsResponse(total=None, items=items, facets=None)
-    return VulnsResponse(total=q.count_vulns(db, f), items=items, facets=q.vuln_facets(db, f))
+    counts = _list_vuln_facets(db, f)
+    return VulnsResponse(total=counts.total, items=items, facets=counts.facets)
 
 
 @router.get("/images/{image_id}/vulns/{cve_id}")

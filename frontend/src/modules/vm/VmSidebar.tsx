@@ -1,6 +1,9 @@
 import { Container, LayoutDashboard, ListChecks, ShieldAlert, Search } from 'lucide-react'
 import { Link, useRouter } from '@/lib/router'
 import { cn } from '@/lib/cn'
+import { useLayoutEffect } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { readViewState, viewOwner, writeViewState } from '@/api/listCache'
 
 const NAV_ITEMS = [
   { to: '/vm', label: 'Обзор', icon: LayoutDashboard, exact: true },
@@ -16,7 +19,14 @@ const LINK =
 
 /** Второй уровень навигации: разделы модуля VM. */
 export function VmSidebar() {
-  const { path } = useRouter()
+  const { path, search } = useRouter()
+  const client = useQueryClient()
+  const owner = viewOwner(client)
+  useLayoutEffect(() => {
+    if (['/vm/vulns', '/vm/cve', '/vm/trends', '/vm/images'].includes(path)) {
+      writeViewState(client, 'vm-sidebar:' + path, owner, search)
+    }
+  }, [client, owner, path, search])
   const isActive = (to: string, exact: boolean) => (exact ? path === to : path === to || path.startsWith(`${to}/`))
 
   return (
@@ -31,7 +41,7 @@ export function VmSidebar() {
           return (
             <Link
               key={to}
-              to={to}
+              to={to + (path === to ? search : readViewState<string>(client, 'vm-sidebar:' + to) ?? '')}
               className={cn(LINK, active ? 'bg-row-selected text-text' : 'text-text-secondary hover:bg-row-hover hover:text-text')}
               aria-current={active ? 'page' : undefined}
             >

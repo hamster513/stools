@@ -26,6 +26,7 @@ from api.modules.vm.models import (
 )
 from api.modules.vm.risk_models import RiskHost as VmHost
 from api.modules.vm.risk_models import RiskHostCve as VmHostCve
+from api.modules.vm.routers.list_pages import ListFacets, RowPage
 from api.modules.vm.services.query import (
     ROW_COLUMNS,
     SORTS,
@@ -101,31 +102,55 @@ class VulnsResponse(BaseModel):
     facets: dict[str, dict[str, int]] | None = None
 
 
+def _sort(sort: str = Query(default="risk_desc")) -> str:
+    if sort not in SORTS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="неизвестная сортировка")
+    return sort
+
+
+def _list_facets(db: Session, f: VulnFilters) -> ListFacets:
+    # Без фильтров используем кэш пересчёта, а состояния пар учитываем при выдаче.
+    cached = load_stats(db).get("facets") if f.data_empty() else None
+    fac = data_facets(db, f, cached)
+    total_all = sum(cached["risk"].values()) if cached and "risk" in cached else None
+    fac.update(status_facets(db, f, total_all))
+    return ListFacets(total=sum(fac["level"].values()), facets=fac)
+
+
+@router.get("/vulns/rows")
+def vuln_rows(
+    f: VulnFilters = Depends(_filters),
+    sort: str = Depends(_sort),
+    limit: int = Query(default=200, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> RowPage:
+    items = page_items(db, f, sort, limit + 1, offset)
+    page = RowPage.from_items(items, limit)
+    _with_names(db, page.items)
+    return page
+
+
+@router.get("/vulns/facets")
+def vuln_facets(
+    f: VulnFilters = Depends(_filters), _sort_order: str = Depends(_sort), db: Session = Depends(get_db),
+) -> ListFacets:
+    return _list_facets(db, f)
+
+
 @router.get("/vulns", response_model=VulnsResponse)
 def list_vulns(
     f: VulnFilters = Depends(_filters),
-    sort: str = Query(default="risk_desc"),
+    sort: str = Depends(_sort),
     limit: int = Query(default=200, ge=1, le=MAX_LIMIT),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _user: AppUser = Depends(get_current_user),
 ) -> VulnsResponse:
-    if sort not in SORTS:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="неизвестная сортировка")
-    # Фасеты и total только с первой страницей: при прокрутке они не меняются,
-    # а считать их на каждую догрузку — лишняя работа на миллионах строк
-    # (count по миллионам пар — секунда на каждой следующей странице).
-    # Без фильтров они берутся из кэша пересчёта, total — сумма по шкале:
-    # отдельный count по миллионам пар не нужен.
     if offset > 0:
         return VulnsResponse(total=None, items=_with_names(db, page_items(db, f, sort, limit, offset)), facets=None)
-    # Статусы: по умолчанию показываются открытые; кэш годится, пока фильтр статуса пропускает
-    # пары без решений, — из него вычитаются пары с решением, не прошедшие фильтр (`data_facets`).
-    cached = load_stats(db).get("facets") if f.data_empty() else None
-    fac = data_facets(db, f, cached)
-    total_all = sum(cached["risk"].values()) if cached and "risk" in cached else None
-    fac.update(status_facets(db, f, total_all))
-    return VulnsResponse(total=sum(fac["level"].values()), items=_with_names(db, page_items(db, f, sort, limit, 0)), facets=fac)
+    counts = _list_facets(db, f)
+    return VulnsResponse(total=counts.total, items=_with_names(db, page_items(db, f, sort, limit, 0)), facets=counts.facets)
 
 
 @router.get("/vulns/{host_id}/{cve_id}")

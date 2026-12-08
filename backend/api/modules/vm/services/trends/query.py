@@ -1,5 +1,5 @@
 import datetime as dt
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import Text, and_, case, func, or_, select
 from sqlalchemy.orm import Session
@@ -64,12 +64,17 @@ def period_card_view(card: Any, evidence: Any, now: Any, period: str, tz: str, d
 
 
 def list_cards(db: Session, view: Any="matched", q: Any="", active: Any=True, limit: Any=50, offset: Any=0, region: Any="", language: Any="", reason: Any="", publisher: Any="", status: Any="", sort: Any="priority",
-               period: str = "7d", tz: str = "Europe/Moscow", date_from: str = "", date_to: str = "", source_id: str = "", product: str = "", poc_state: str = "", from_archive: bool = False, *, _fast: bool = True, _candidate_ids=None, _now=None, _context=None) -> Any:
+               period: str = "7d", tz: str = "Europe/Moscow", date_from: str = "", date_to: str = "", source_id: str = "", product: str = "", poc_state: str = "", from_archive: bool = False, *, part: Literal["all", "rows", "count"] = "all", _fast: bool = True, _candidate_ids=None, _now=None, _context=None) -> Any:
     now = _now or dt.datetime.now(dt.UTC)
     period_bounds(period, tz, date_from, date_to, now)
     state = db.get(VmTrendIngestState, 1)
     if not state or not state.active_generation:
-        return {"items": [], "total": 0, "received_at": None, "period": period, "tz": tz}
+        if part == "count":
+            return {"total": 0}
+        empty = {"items": [], "total": 0, "received_at": None, "period": period, "tz": tz}
+        if part == "rows":
+            empty["has_more"] = False
+        return empty
     generation = state.active_generation
     publication = select(VmTrendEvidence.card_id).join(VmTrendPublication).where(
         VmTrendPublication.generation == generation, *publication_period_conditions(period, tz, date_from, date_to, now))
@@ -99,7 +104,7 @@ def list_cards(db: Session, view: Any="matched", q: Any="", active: Any=True, li
         conditions.append(or_(VmTrendCard.title.ilike(needle),func.concat("cve:",VmTrendCard.id).in_(metadata)))
     if _candidate_ids is not None:
         conditions.append(VmTrendCard.id.in_(_candidate_ids))
-    if _fast and view == "mentions" and sort in ("date", "identifier") and not reason and not poc_state:
+    if _fast and view == "mentions" and (sort in ("date", "identifier") or part == "count") and not reason and not poc_state:
         from .list_page import mentions_page
         options = {
             'view': view,
@@ -122,7 +127,7 @@ def list_cards(db: Session, view: Any="matched", q: Any="", active: Any=True, li
             'poc_state': poc_state,
             'from_archive': from_archive,
         }
-        return mentions_page(db, conditions, generation, now, options, state)
+        return mentions_page(db, conditions, generation, now, options, state, part)
     cards = list(db.scalars(select(VmTrendCard).where(*conditions)))
     selected = {}
     context = (_context or evidence_context(db, generation)) if cards else None
@@ -151,6 +156,8 @@ def list_cards(db: Session, view: Any="matched", q: Any="", active: Any=True, li
                     ("region", region), ("language", language), ("publisher_id", publisher), ("source_id", source_id))) for entry in current):
                 continue
             selected[card.id] = result
+    if part == "count" and view != "matched":
+        return {"total": len(selected)}
     def order(item: Any) -> Any:
         timestamp = date(item["last_event_at"]).timestamp() if date(item["last_event_at"]) else 0
         primary = {"date": -timestamp, "identifier": item["id"],
@@ -173,10 +180,15 @@ def list_cards(db: Session, view: Any="matched", q: Any="", active: Any=True, li
         for card_id, host_count, image_count, risk in rows:
             selected[card_id].update(hosts=host_count, images=image_count, risk=risk or 0)
     items = [item for item in selected.values() if view != "matched" or item["hosts"] or item["images"]]
+    if part == "count":
+        return {"total": len(items)}
     items.sort(key=order)
     page = items[offset:offset+limit]
     severities = card_severities(db, [item["id"] for item in page], generation)
-    return {"items": [{**item, **severities[item["id"]]} for item in page], "total": len(items), "received_at": state.received_at, "period": period, "tz": tz}
+    result = {"items": [{**item, **severities[item["id"]]} for item in page], "total": len(items), "received_at": state.received_at, "period": period, "tz": tz}
+    if part == "rows":
+        result["has_more"] = offset + len(page) < len(items)
+    return result
 
 
 def detail(db: Session, card_id: Any, period: str = "7d", tz: str = "Europe/Moscow", date_from: str = "", date_to: str = "") -> Any:

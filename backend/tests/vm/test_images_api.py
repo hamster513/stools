@@ -129,12 +129,39 @@ def test_list_bad_sort_422(auth_client: TestClient, seeded: dict[str, int]) -> N
     assert auth_client.get("/api/vm/images?limit=1001").status_code == 422
 
 
+@pytest.mark.parametrize("kind", ["images", "vulns"])
+def test_image_rows_and_counts_are_independent(
+    auth_client: TestClient, seeded: dict[str, int], monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    from api.modules.vm.services import images_query
+
+    if kind == "images":
+        url, filters, facet_fn = "/api/vm/images", {"project": "stools", "sort": "name"}, "image_facets"
+    else:
+        url, filters, facet_fn = f"/api/vm/images/{seeded['web']}/vulns", {"severity": "high"}, "vuln_facets"
+    expected = auth_client.get(url, params=filters).json()
+    assert expected["total"] == 2
+    with monkeypatch.context() as mp:
+        for name in (f"count_{kind}", facet_fn):
+            mp.setattr(images_query, name, lambda *_: pytest.fail("Запрос строк вычислил счётчики"))
+        for offset in range(3):
+            page = auth_client.get(f"{url}/rows", params={**filters, "limit": 1, "offset": offset})
+            assert page.status_code == 200
+            assert page.json() == {"items": expected["items"][offset:offset + 1], "has_more": offset == 0}
+    monkeypatch.setattr(images_query, f"page_{kind}", lambda *_: pytest.fail("Запрос счётчиков загрузил строки"))
+    assert auth_client.get(f"{url}/facets", params=filters).json() == {"total": 2, "facets": expected["facets"]}
+    assert auth_client.get(f"{url}/rows?sort=bogus").status_code == 422
+    assert auth_client.get(f"{url}/rows?offset=-1").status_code == 422
+
+
 def test_image_detail(auth_client: TestClient, seeded: dict[str, int]) -> None:
     body = auth_client.get(f"/api/vm/images/{seeded['api']}").json()
     assert body["name"] == "stools/api" and body["platform"] == "linux/amd64, linux/arm64"
     assert "last_sync_at" in body and body["last_sync_at"] is None
     assert auth_client.get("/api/vm/images/999999").status_code == 404
     assert auth_client.get("/api/vm/images/999999/vulns").status_code == 404
+    for path in ("rows", "facets"):
+        assert auth_client.get(f"/api/vm/images/999999/vulns/{path}").status_code == 404
 
 
 def test_image_vulns_filters_and_card(auth_client: TestClient, seeded: dict[str, int]) -> None:
@@ -221,3 +248,7 @@ def test_read_level_allowed(client_as: Callable[[Any], TestClient], seeded: dict
     assert reader.get("/api/vm/images/export").status_code == 200
     stranger = client_as({"ad": "read"})
     assert stranger.get("/api/vm/images").status_code == 403
+    for url in ("/api/vm/vulns", "/api/vm/images", f"/api/vm/images/{web}/vulns"):
+        for path in ("rows", "facets"):
+            assert reader.get(f"{url}/{path}").status_code == 200
+            assert stranger.get(f"{url}/{path}").status_code == 403

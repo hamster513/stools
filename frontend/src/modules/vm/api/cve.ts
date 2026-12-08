@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api, buildQuery } from '@/api/client'
+import { VM_LIST_QUERY_OPTIONS } from '@/api/listCache'
 
 export const CVE_BASE = '/api/vm/cve'
 export interface RiskProfile { score: number; criticality: string; internet: boolean; confidential: boolean }
@@ -18,18 +19,23 @@ export interface CveDetail {
   matches: HostMatches; software_matches: SoftwareMatches
 }
 export function useCveSearch(q: string, offset: number) {
-  return useQuery({ queryKey: ['vm-cve', 'search', q, offset], queryFn: () => api.get<{ items: { id: string; sources: string[] }[]; has_more: boolean }>(CVE_BASE + buildQuery({ q, offset, limit: 20 })), enabled: Boolean(q) })
+  return useQuery({
+    ...VM_LIST_QUERY_OPTIONS, queryKey: ['vm-cve', 'search', q, offset], enabled: Boolean(q),
+    queryFn: ({ signal }) => api.get<{ items: { id: string; sources: string[] }[]; has_more: boolean }>(
+      CVE_BASE + buildQuery({ q, offset, limit: 20 }), { signal, cache: 'no-store' },
+    ),
+  })
 }
 export function useCve(id: string) {
   return useQuery({ queryKey: ['vm-cve', id], queryFn: () => api.get<CveDetail>(`${CVE_BASE}/${encodeURIComponent(id)}`), enabled: Boolean(id) })
 }
 export function useCveHosts(id: string, offset: number) {
-  return useQuery({ queryKey: ['vm-cve', id, 'hosts', offset], queryFn: () => api.get<HostMatches>(`${CVE_BASE}/${id}/hosts` + buildQuery({ offset, limit: 50 })), enabled: offset > 0 })
+  return useQuery({ ...VM_LIST_QUERY_OPTIONS, queryKey: ['vm-cve', id, 'hosts', offset], queryFn: ({ signal }) => api.get<HostMatches>(`${CVE_BASE}/${id}/hosts` + buildQuery({ offset, limit: 50 }), { signal, cache: 'no-store' }), enabled: offset > 0 })
 }
 export function useCveSoftware(id: string, offset: number) {
-  return useQuery({ queryKey: ['vm-cve', id, 'software', offset], queryFn: () => api.get<SoftwareMatches>(`${CVE_BASE}/${id}/software` + buildQuery({ offset, limit: 50 })), enabled: offset > 0 })
+  return useQuery({ ...VM_LIST_QUERY_OPTIONS, queryKey: ['vm-cve', id, 'software', offset], queryFn: ({ signal }) => api.get<SoftwareMatches>(`${CVE_BASE}/${id}/software` + buildQuery({ offset, limit: 50 }), { signal, cache: 'no-store' }), enabled: offset > 0 })
 }
 
 export function useCveImages(id: string, offset: number) {
-  return useQuery({ queryKey: ['vm-cve', id, 'images', offset], queryFn: () => api.get<ImageMatches>(`${CVE_BASE}/${id}/images` + buildQuery({ offset, limit: 50 })), enabled: offset > 0 })
+  return useQuery({ ...VM_LIST_QUERY_OPTIONS, queryKey: ['vm-cve', id, 'images', offset], queryFn: ({ signal }) => api.get<ImageMatches>(`${CVE_BASE}/${id}/images` + buildQuery({ offset, limit: 50 }), { signal, cache: 'no-store' }), enabled: offset > 0 })
 }

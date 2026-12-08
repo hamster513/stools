@@ -1,11 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
 import { Download, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { useCan } from '@/lib/can'
 import { STATUS } from '@/platform/syncQueue/types'
-import { invalidateData } from '../../api/queries'
 import { activeBatch, useArchiveBatches, useCancelArchiveBatch, useUploadArchives } from '../../api/archiveBatches'
 
 const FILE_STATUS: Record<string, string> = {
@@ -19,16 +17,6 @@ export function ArchiveBatchUpload() {
   const history = useArchiveBatches(), upload = useUploadArchives(), cancel = useCancelArchiveBatch()
   const input = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
-  const qc = useQueryClient()
-  const completed = history.data?.items.filter(batch => !activeBatch(batch.status))
-    .map(batch => `${batch.run_id}:${batch.status}:${batch.finished_at}`).join('|') ?? ''
-  useEffect(() => {
-    if (!completed) return
-    invalidateData(qc)
-    for (const key of ['vm-jobs', 'vm-trends', 'vm-news-imports', 'th-intel']) {
-      qc.invalidateQueries({ queryKey: [key] })
-    }
-  }, [completed, qc])
 
   function select(files: FileList | null) {
     if (!files?.length) return

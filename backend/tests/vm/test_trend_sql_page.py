@@ -1,10 +1,13 @@
 import datetime as dt
-from sqlalchemy import select
-from api.modules.vm.services.trends import query, analyze
+
+import pytest
+from sqlalchemy import event, select
+
+from api.modules.vm.services.trends import analyze, query
 from api.modules.vm.services.trends.ingest import apply_page
-from api.modules.vm.trend_models import VmTrendPublication, VmTrendPolicy
-from tests.vm.test_trends_api import news_page
+from api.modules.vm.trend_models import VmTrendPolicy, VmTrendPublication
 from tests.vm.test_trend_list_performance import seed
+from tests.vm.test_trends_api import news_page
 
 
 def test_mentions_reads_bodies_only_for_page(db_session, monkeypatch):
@@ -20,6 +23,52 @@ def test_mentions_reads_bodies_only_for_page(db_session, monkeypatch):
     result = query.list_cards(db_session, view="mentions", sort="date", limit=10, offset=100)
     assert result["total"] == 125 and len(result["items"]) == 10
     assert len(loaded) <= 10
+
+
+@pytest.mark.parametrize("sort", ["date", "identifier"])
+def test_split_sql_rows_never_count_and_paginate_like_existing_api(auth_client, db_session, sort):
+    seed(db_session, 5)
+    endpoint = "/api/vm/trends"
+    params = {"view": "mentions", "sort": sort, "limit": 2, "period": "all"}
+    statements = []
+    engine = db_session.get_bind()
+
+    def capture(conn, cursor, statement, *args):
+        statements.append(" ".join(statement.lower().split()))
+
+    for offset, more, known_total in [(0, True, None), (2, True, None), (4, False, 5), (8, False, None)]:
+        page = {**params, "offset": offset}
+        legacy = auth_client.get(endpoint, params=page).json()
+        statements.clear()
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            response = auth_client.get(endpoint, params={**page, "part": "rows"})
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert response.status_code == 200
+        assert response.json() == {**legacy, "has_more": more, "total": known_total}
+        ranked = [sql for sql in statements if "list_ranks" in sql]
+        assert len(ranked) == 1
+        assert "count(*) over" not in ranked[0]
+    assert auth_client.get(endpoint, params={**params, "part": "count"}).json() == {"total": 5}
+    empty = auth_client.get(endpoint, params={**params, "part": "rows", "q": "missing"}).json()
+    assert (empty["total"], empty["has_more"], empty["items"]) == (0, False, [])
+
+
+def test_general_rows_include_exact_count_during_one_evidence_pass(db_session, monkeypatch):
+    seed(db_session, 7)
+    options = {"view": "mentions", "sort": "priority", "limit": 2, "offset": 2, "period": "all"}
+    legacy = query.list_cards(db_session, **options)
+    loaded = []
+    original = query.evidence_for
+
+    def capture(db, ids, *args, **kwargs):
+        loaded.extend(ids)
+        return original(db, ids, *args, **kwargs)
+
+    monkeypatch.setattr(query, "evidence_for", capture)
+    assert query.list_cards(db_session, **options, part="rows") == {**legacy, "has_more": True}
+    assert len(loaded) == len(set(loaded)) == legacy["total"] == 7
 
 
 def test_sql_page_matches_exact_period_and_legacy(db_session):
@@ -77,6 +126,7 @@ def test_sql_page_preserves_exclusions_and_publication_decisions(auth_client, db
     assert query.list_cards(db_session, **options) == query.list_cards(
         db_session, **options, _fast=False
     )
+    assert query.list_cards(db_session, **options, part="count") == {"total": 61}
 
 
 def test_sql_page_filter_and_timezone_parity(db_session):
@@ -145,9 +195,12 @@ def test_sql_page_filter_and_timezone_parity(db_session):
     ]
     for filters in cases:
         opts = {**dict(view="mentions", sort="date", period="all", limit=4, _now=now), **filters}
-        assert query.list_cards(db_session, **opts) == query.list_cards(
-            db_session, **opts, _fast=False
-        ), filters
+        exact = query.list_cards(db_session, **opts, _fast=False)
+        assert query.list_cards(db_session, **opts) == exact, filters
+        rows = query.list_cards(db_session, **opts, part="rows")
+        assert rows["items"] == exact["items"], filters
+        assert rows["has_more"] == (opts.get("offset", 0) + len(rows["items"]) < exact["total"]), filters
+        assert query.list_cards(db_session, **opts, part="count") == {"total": exact["total"]}, filters
 
 
 def test_pending_edit_without_identifier_uses_exact_evaluation(db_session):

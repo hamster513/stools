@@ -8,6 +8,13 @@ export const LIST_QUERY_OPTIONS = {
   refetchOnWindowFocus: false,
 } as const
 
+const DAY = 24 * 60 * 60 * 1000
+export const VM_LIST_QUERY_OPTIONS = {
+  ...LIST_QUERY_OPTIONS,
+  staleTime: DAY,
+  gcTime: DAY,
+} as const
+
 interface Identity { login: string; auth_source?: string; access: Record<string, string> }
 export function sessionKey(me: Identity | null | undefined): string {
   return me ? JSON.stringify([me.login, me.auth_source, Object.entries(me.access).sort(([a], [b]) => a.localeCompare(b))]) : ''
@@ -22,11 +29,20 @@ export function viewOwner(client: QueryClient): string {
   return memory?.owner ? `${memory.generation}:${memory.owner}` : ''
 }
 
+/** Первый ответ мог начать читать старый снимок до записи. Снимаем и его перед перечитыванием. */
+export async function refreshAfterWrite(client: QueryClient, prefixes: readonly string[]): Promise<void> {
+  const owner = viewOwner(client)
+  const matching = { predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => prefixes.includes(String(queryKey[0])) }
+  await client.cancelQueries(matching)
+  if (viewOwner(client) === owner) await client.invalidateQueries(matching)
+}
+
 export function readViewState<T>(client: QueryClient, key: string): T | undefined {
   const memory = memories.get(client)
   const entry = memory?.views.get(key)
   if (!entry) return undefined
-  if (Date.now() - entry.at > LIST_QUERY_OPTIONS.gcTime) {
+  const maxAge = /^(?:scroll:)?vm-/.test(key) ? VM_LIST_QUERY_OPTIONS.gcTime : LIST_QUERY_OPTIONS.gcTime
+  if (Date.now() - entry.at >= maxAge) {
     memory?.views.delete(key)
     return undefined
   }
@@ -46,7 +62,6 @@ export function writeViewState(client: QueryClient, key: string, owner: string, 
 export function createAppQueryClient(): QueryClient {
   const memory: Memory = { owner: '', generation: 0, views: new Map() }
   const mutationOwners = new WeakMap<object, number>()
-  let client: QueryClient
   const authError = (error: unknown, query?: { queryKey: readonly unknown[] }) => {
     if (!(error instanceof ApiRequestError)) return
     if (error.status === 401) {
@@ -59,7 +74,7 @@ export function createAppQueryClient(): QueryClient {
     }
   }
   const queryCache = new QueryCache({ onError: authError })
-  client = new QueryClient({
+  const client: QueryClient = new QueryClient({
     queryCache,
     mutationCache: new MutationCache({
       onMutate: (_variables, mutation) => { mutationOwners.set(mutation, memory.generation) },

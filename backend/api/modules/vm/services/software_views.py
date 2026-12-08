@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import Select, String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from api.modules.assets.models import AssetObservation
@@ -55,7 +56,7 @@ def asset_software(db: Session, asset_id: int, q: str, limit: int, offset: int) 
     return {"items": items, "total": total, "inventories": inventories, "nvd_ready": nvd_ready(db)}
 
 
-def ksc_vulns(db: Session, q: str, state: str | None, asset_id: int | None, limit: int, offset: int) -> dict:
+def ksc_vuln_query(q: str, state: str | None, asset_id: int | None) -> Select[Any]:
     query = select(VmKscCve, KscSoftware, KscSoftwareInventory, KscSnapshot, AssetObservation.asset_id,
         func.coalesce(VmRefNvd.cvss_v3, VmRefNvd.cvss_v2), VmRefEpss.epss, VmRefKev.cve_id).join(
         KscSoftware, VmKscCve.software_id == KscSoftware.id).join(KscSoftwareInventory,
@@ -72,13 +73,20 @@ def ksc_vulns(db: Session, q: str, state: str | None, asset_id: int | None, limi
     if q.strip():
         query = query.where(_search(q, (KscSoftware.name, KscSoftware.version, KscSoftware.publisher,
                                        KscSoftwareInventory.host_name, VmKscCve.cve_id)))
-    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    return query
+
+
+def ksc_vuln_counts(db: Session, query: Select[Any]) -> dict[str, int | bool]:
+    return {"total": db.scalar(select(func.count()).select_from(query.subquery())) or 0,
+            "nvd_ready": nvd_ready(db)}
+
+
+def ksc_vuln_rows(db: Session, query: Select[Any], limit: int, offset: int) -> list[dict[str, Any]]:
     page = db.execute(query.order_by(func.coalesce(VmRefNvd.cvss_v3, VmRefNvd.cvss_v2).desc().nulls_last(),
                                     VmKscCve.id).limit(limit).offset(offset))
-    items = [{"id": finding.id, "software_id": s.id, "asset_id": aid, "source": "ksc",
+    return [{"id": finding.id, "software_id": s.id, "asset_id": aid, "source": "ksc",
         "server_id": snap.server_id, "snapshot_id": snap.id, "host_id": inv.host_id, "host_name": inv.host_name,
         "name": s.name, "version": s.version, "publisher": s.publisher, "cve_id": finding.cve_id,
         "cvss": cvss, "epss": epss, "kev": kev is not None, "state": finding.state, "reason": finding.reason,
         "evidence": json.loads(finding.evidence_json), "collected_at": snap.collected_at,
         "checked_at": finding.checked_at} for finding, s, inv, snap, aid, cvss, epss, kev in page]
-    return {"items": items, "total": total, "nvd_ready": nvd_ready(db)}

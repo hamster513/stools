@@ -1,19 +1,22 @@
 import { useListState } from '@/hooks/useListState'
-import { Activity, useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { FilterX, Search, X } from 'lucide-react'
-import { ApiRequestError } from '@/api/client'
+import { ApiRequestError, type QueryValue } from '@/api/client'
+import { readViewState, viewOwner, writeViewState } from '@/api/listCache'
+import { listLocation } from '../listLocation'
 import { useMe } from '@/api/auth'
 import { useCancelJob, useHost, useJob, useVulns } from '@/modules/vm/api/queries'
 import { AssetLink } from '@/modules/assets/AssetLink'
 import { CVSS_SOURCE_LABELS, LEVEL_LABELS, LEVELS, type CvssSource, type RiskLevel, type VulnItem, type VulnSort, type VulnsQuery } from '@/modules/vm/api/types'
 import { ExportButton } from '@/platform/filters/ExportButton'
+import { ListCount } from '@/modules/vm/components/ListCount'
 import { exportHref } from '@/platform/filters/exportHref'
 import { facetValues, useRememberedFacets } from '@/platform/filters/useRememberedFacets'
 import { FiltersButton, FilterChips, type FilterChip } from '@/platform/filters/FiltersBar'
 import { useFiltersPanel } from '@/platform/filters/useFiltersPanel'
 import { BulkBar } from '@/platform/findings/BulkBar'
-import { findingFacetChips, fromWire, listFrom, toWire, valueChips } from '@/platform/findings/facets'
+import { findingFacetChips, findingFacetParams, fromWire, listFrom, toWire, valueChips } from '@/platform/findings/facets'
 import { useUsersDirectory } from '@/platform/findings/queries'
 import { STATUSES, type FindingStatus } from '@/platform/findings/types'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
@@ -56,29 +59,34 @@ export function VulnsPage() {
   const params = useSearchParams()
   const { search } = useRouter()
   const ksc = params.get('source') === 'ksc'
-  const scannerSearch = useRef(ksc ? '' : search)
-  useEffect(() => { if (!ksc) scannerSearch.current = search }, [ksc, search])
+  const client = useQueryClient()
+  const owner = viewOwner(client)
+  const scannerSearch = ksc ? readViewState<string>(client, 'vm-vulns:scanner-link') ?? '' : search
+  const kscSearch = ksc ? search : readViewState<string>(client, 'vm-vulns:ksc-link') ?? '?source=ksc'
+  useLayoutEffect(() => {
+    writeViewState(client, ksc ? 'vm-vulns:ksc-link' : 'vm-vulns:scanner-link', owner, search)
+  }, [client, ksc, owner, search])
   const sourceClass = 'rounded px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring'
   return <div className="flex h-full min-h-0 flex-col">
     <nav aria-label="Источник уязвимостей" className="flex shrink-0 items-center gap-2 border-b border-grid bg-surface px-4 py-1">
       <span className="text-xs text-text-secondary">Источник</span>
-      <Link to={ksc ? `/vm/vulns${scannerSearch.current}` : `/vm/vulns${search}`} aria-current={!ksc ? 'page' : undefined} className={`${sourceClass} ${!ksc ? 'bg-row-selected text-text' : 'text-text-secondary hover:bg-row-hover'}`}>MaxPatrol VM и SBOM</Link>
-      <Link to="/vm/vulns?source=ksc" aria-current={ksc ? 'page' : undefined} className={`${sourceClass} ${ksc ? 'bg-row-selected text-text' : 'text-text-secondary hover:bg-row-hover'}`}>KSC · установленное ПО</Link>
+      <Link to={`/vm/vulns${scannerSearch}`} aria-current={!ksc ? 'page' : undefined} className={`${sourceClass} ${!ksc ? 'bg-row-selected text-text' : 'text-text-secondary hover:bg-row-hover'}`}>MaxPatrol VM и SBOM</Link>
+      <Link to={`/vm/vulns${kscSearch}`} aria-current={ksc ? 'page' : undefined} className={`${sourceClass} ${ksc ? 'bg-row-selected text-text' : 'text-text-secondary hover:bg-row-hover'}`}>KSC · установленное ПО</Link>
     </nav>
     <div className="min-h-0 flex-1">
-      <Activity mode={ksc ? 'hidden' : 'visible'}><ScannerVulnsPage /></Activity>
-      {ksc && <KscVulns key={`${params.get('asset_id') ?? ''}:${params.get('state') ?? ''}`} />}
+      <Activity mode={ksc ? 'hidden' : 'visible'}><ScannerVulnsPage search={scannerSearch} active={!ksc} /></Activity>
+      {ksc && <KscVulns />}
     </div>
   </div>
 }
 
-function ScannerVulnsPage() {
-  const params = useSearchParams()
+function ScannerVulnsPage({ search, active }: { search: string; active: boolean }) {
+  const params = useMemo(() => new URLSearchParams(search), [search])
   const { navigate } = useRouter()
-  const linked = splitKey(params.get('key'))
+  const linked = useMemo(() => splitKey(params.get('key')), [params])
   const minRisk = params.get('min_risk')
   // Адрес задаёт начальные фильтры: сюда ведут ссылки с обзора и из карточки.
-  const [filters, setFilters] = useListState<VulnFilters>('vm-vulns:filters', () => ({
+  const filters = useMemo<VulnFilters>(() => ({
     level: listFrom<RiskLevel>(params, 'level', LEVELS),
     min_risk: minRisk && /^\d{1,3}$/.test(minRisk) && Number(minRisk) <= 100 ? Number(minRisk) : undefined,
     // `-` в адресе — «не задано» (пустое значение фасета).
@@ -87,25 +95,26 @@ function ScannerVulnsPage() {
     os: fromWire(listFrom(params, 'os')),
     cvss_source: listFrom<CvssSource>(params, 'cvss_source', Object.keys(CVSS_SOURCE_LABELS) as CvssSource[]),
     exploits: params.get('exploits') === 'true' ? true : undefined,
+    msf: params.get('msf') === 'true' || undefined,
     // Сюда ведёт счётчик KEV с обзора.
     kev: params.get('kev') === 'true' ? true : undefined,
     // Пару по ссылке ищут при любом статусе: она могла быть закрыта.
-    status: linked ? [...STATUSES] : statusesFrom(params),
+    status: statusesFrom(params) ?? (linked ? [...STATUSES] : undefined),
     assignee: listFrom(params, 'assignee'),
     overdue: params.get('overdue') === 'true' || undefined,
     risk_expiring: params.get('risk_expiring') === 'true' || undefined,
-  }), params.size === 0)
+  }), [params, minRisk, linked])
   const cveParam = params.get('cve') ?? linked?.cve ?? undefined
   const hostIdParam = params.get('host_id') ? Number(params.get('host_id')) : undefined
   const assetIdParam = params.get('asset_id') ? Number(params.get('asset_id')) : undefined
-  const [sort, setSort] = useListState<VulnSort>('vm-vulns:sort', () => {
-    const s = params.get('sort') as VulnSort | null
-    return s && SORTS.includes(s) ? s : 'risk_desc'
-  }, params.size === 0)
-  const [searchInput, setSearchInput] = useListState('vm-vulns:searchInput', linked?.hostname ?? '', params.size === 0)
-  const q = useDebouncedValue(searchInput, 250)
+  const incomingSort = params.get('sort') as VulnSort
+  const sort = SORTS.includes(incomingSort) ? incomingSort : 'risk_desc'
+  const searchInput = params.get('q') ?? linked?.hostname ?? ''
+  const settled = useDebouncedValue(searchInput, 250)
   const [selectedIndex, setSelectedIndex] = useListState('vm-vulns:selectedIndex', 0, params.size === 0)
-  const [openKey, setOpenKey] = useState<string | null>(() => params.get('key'))
+  const linkedKey = params.get('key')
+  const [openKey, setOpenKey] = useState(linkedKey)
+  useEffect(() => { setOpenKey(linkedKey) }, [linkedKey])
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
   const [anchor, setAnchor] = useState<number | null>(null)
   const [allByFilter, setAllByFilter] = useState(false)
@@ -116,7 +125,6 @@ function ScannerVulnsPage() {
   const me = useMe()
   const directory = useUsersDirectory('vm', write)
   const names = useMemo(() => new Map((directory.data ?? []).map((u) => [u.login, u.display_name || u.login])), [directory.data])
-  const qc = useQueryClient()
   const job = useJob(jobId)
   const cancelJob = useCancelJob()
 
@@ -126,17 +134,16 @@ function ScannerVulnsPage() {
     const { status, assignee, overdue, risk_expiring, ...data } = filters
     return {
       ...data, status, assignee, overdue: overdue || undefined, risk_expiring: risk_expiring || undefined,
-      q: q || undefined, cve: cveParam, host_id: hostIdParam, asset_id: assetIdParam,
+      q: searchInput || undefined, cve: cveParam, host_id: hostIdParam, asset_id: assetIdParam,
     }
-  }, [filters, q, cveParam, hostIdParam, assetIdParam])
+  }, [filters, searchInput, cveParam, hostIdParam, assetIdParam])
   // В адрес списка и выгрузки «не задано» уходит маркером `-`; массовая смена получает listFilter как есть — JSON-список с ''.
   const queryArgs = useMemo(() => ({
     ...listFilter, criticality: toWire(listFilter.criticality), zone: toWire(listFilter.zone), os: toWire(listFilter.os), sort,
   }), [listFilter, sort])
-  const query = useVulns(queryArgs)
+  const { rows: query, counts } = useVulns(queryArgs, active && searchInput === settled)
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data])
-  const facets = query.data?.pages[0]?.facets ?? undefined
-  const total = query.data?.pages[0]?.total ?? 0
+  const { facets, total } = counts.isError ? {} : counts.data ?? {}
   // Память фасетов — на странице, а не в панели: панель по умолчанию закрыта и при закрытии забывала бы значения.
   const remembered = useRememberedFacets(facets ? {
     zone: facetValues(facets.zone), os: facetValues(facets.os), assignee: facetValues(facets.assignee),
@@ -148,7 +155,7 @@ function ScannerVulnsPage() {
     if (previousQuery.current === queryArgs) return
     previousQuery.current = queryArgs
     setSelectedIndex(0); setChecked(new Set()); setAnchor(null); setAllByFilter(false)
-  }, [queryArgs])
+  }, [queryArgs, setSelectedIndex])
   // Массовая смена закончилась — список и карточки уже другие (useJob обновляет данные модуля).
   const jobStatus = job.data?.status
   useEffect(() => {
@@ -158,13 +165,15 @@ function ScannerVulnsPage() {
   const selected: VulnItem | null = items[selectedIndex] ?? null
   const openItem = items.find((i) => i.key === openKey) ?? null
 
+  function update(changes: Record<string, QueryValue>) {
+    // Составной фильтр может изменить статус и флаг одним нажатием.
+    navigate(listLocation('/vm/vulns', new URLSearchParams(window.location.search), changes), { replace: true })
+  }
   function toggle<K extends keyof VulnFilters>(key: K, value: VulnFilters[K]) {
-    setFilters((prev) => ({ ...prev, [key]: value }))
+    update({ [key]: ['criticality', 'os', 'zone'].includes(key) && Array.isArray(value) ? toWire(value) : value })
   }
   function clearAll() {
-    setFilters({})
-    setSearchInput('')
-    if (cveParam || hostIdParam || assetIdParam || linked) navigate('/vm/vulns', { replace: true })
+    navigate(listLocation('/vm/vulns', new URLSearchParams(), { sort: sort === 'risk_desc' ? undefined : sort }), { replace: true })
   }
   function check(i: number, shift: boolean) {
     const on = !checked.has(items[i].key)
@@ -178,13 +187,12 @@ function ScannerVulnsPage() {
     setAnchor(i)
     setAllByFilter(false)
   }
-  function changed() {
+  function clearSelection() {
     setChecked(new Set()); setAnchor(null); setAllByFilter(false)
-    for (const key of ['vm-vulns', 'vm-overview']) qc.invalidateQueries({ queryKey: [key] })
   }
   // Что выбрано, пока панель свёрнута: фильтр из ссылки не должен действовать незаметно.
   // Чип на каждое значение; пустая строка — тоже значение фильтра («не задана», «без зоны»).
-  const chips: FilterChip[] = findingFacetChips(filters, (next) => setFilters((prev) => ({ ...prev, ...next })), names)
+  const chips: FilterChip[] = findingFacetChips(filters, (next) => update(findingFacetParams(next)), names)
   chips.push(...valueChips('Риск', filters.level, (l) => LEVEL_LABELS[l], (v) => toggle('level', v)))
   if (filters.min_risk !== undefined) chips.push({ label: `Риск ≥ ${filters.min_risk}`, clear: () => toggle('min_risk', undefined) })
   chips.push(...valueChips('Критичность', filters.criticality, (c) => c || 'не задана', (v) => toggle('criticality', v)))
@@ -210,9 +218,9 @@ function ScannerVulnsPage() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [items.length, selected, openKey])
+  }, [items.length, selected, openKey, setSelectedIndex])
 
-  const hasFilters = Object.values(filters).some((v) => v !== undefined) || q !== '' || !!cveParam || hostIdParam !== undefined || assetIdParam !== undefined
+  const hasFilters = Object.values(filters).some((v) => v !== undefined) || searchInput !== '' || !!cveParam || hostIdParam !== undefined || assetIdParam !== undefined
   const running = job.data?.status === 'running' ? job.data : null
   const errorMessage = query.error instanceof ApiRequestError ? query.error.message : query.isError ? 'Не удалось загрузить уязвимости' : null
 
@@ -221,23 +229,23 @@ function ScannerVulnsPage() {
       <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-grid bg-surface px-4 py-2.5">
         <h1 className="text-sm font-semibold text-text">Уязвимости</h1>
         <FiltersButton open={filtersPanel.open} onToggle={filtersPanel.toggle} count={chips.length} />
-        <ExportButton href={exportHref('/api/vm/export', queryArgs)} total={query.data?.pages[0]?.total} disabled={query.isLoading} />
+        <ExportButton href={exportHref('/api/vm/export', queryArgs)} total={total} disabled={query.isPending} />
         {cveParam && (
           <span className="inline-flex items-center gap-1 rounded border border-grid px-2 py-0.5 font-mono text-xs text-text">
             {cveParam}
-            <button type="button" onClick={() => navigate('/vm/vulns')} aria-label="Снять фильтр по CVE" className="text-text-secondary hover:text-text"><X size={11} aria-hidden /></button>
+            <button type="button" onClick={() => update({ cve: undefined, key: undefined })} aria-label="Снять фильтр по CVE" className="text-text-secondary hover:text-text"><X size={11} aria-hidden /></button>
           </span>
         )}
         {hostIdParam !== undefined && (
           <span className="inline-flex items-center gap-1 rounded border border-grid px-2 py-0.5 font-mono text-xs text-text">
             {host.data?.host.hostname ?? `хост #${hostIdParam}`}
-            <button type="button" onClick={() => navigate('/vm/vulns')} aria-label="Снять фильтр по хосту" className="text-text-secondary hover:text-text"><X size={11} aria-hidden /></button>
+            <button type="button" onClick={() => update({ host_id: undefined })} aria-label="Снять фильтр по хосту" className="text-text-secondary hover:text-text"><X size={11} aria-hidden /></button>
           </span>
         )}
         {assetIdParam !== undefined && (
           <span className="inline-flex items-center gap-1 rounded border border-grid px-2 py-0.5 text-xs text-text">
             <Link to={`/assets/list?asset=${assetIdParam}`}>Актив #{assetIdParam}</Link>
-            <button type="button" onClick={() => navigate('/vm/vulns')} aria-label="Снять фильтр по активу" className="text-text-secondary hover:text-text"><X size={11} aria-hidden /></button>
+            <button type="button" onClick={() => update({ asset_id: undefined })} aria-label="Снять фильтр по активу" className="text-text-secondary hover:text-text"><X size={11} aria-hidden /></button>
           </span>
         )}
         {host.data && (host.data.host.id < 0
@@ -248,7 +256,7 @@ function ScannerVulnsPage() {
           <input
             ref={searchRef}
             value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
+            onChange={(e) => update({ q: e.target.value, key: undefined, cve: cveParam })}
             placeholder="Хост, IP или CVE… (/)"
             className="w-full rounded border border-border bg-app-bg py-1.5 pr-3 pl-8 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           />
@@ -258,9 +266,7 @@ function ScannerVulnsPage() {
             <FilterX size={13} aria-hidden /> Сбросить
           </button>
         )}
-        <div className="font-mono text-xs tabular-nums text-text-secondary">
-          {query.data ? (items.length < total ? `${items.length.toLocaleString('ru-RU')} из ${total.toLocaleString('ru-RU')}` : total.toLocaleString('ru-RU')) : '…'}
-        </div>
+        <ListCount loaded={query.data ? items.length : undefined} total={total} failed={counts.isError} onRetry={() => counts.refetch()} />
         {!filtersPanel.open && <FilterChips chips={chips} />}
       </header>
 
@@ -286,15 +292,15 @@ function ScannerVulnsPage() {
       {write && !running && (
         <BulkBar module="vm" scopeId={0} keys={[...checked]} total={total}
           onSelectAll={() => setAllByFilter(true)} filter={allByFilter ? listFilter : undefined}
-          onJob={setJobId} onDone={changed} onClear={() => { setChecked(new Set()); setAllByFilter(false) }} />
+          onJob={setJobId} onDone={clearSelection} onClear={clearSelection} />
       )}
 
       <div className="flex min-h-0 flex-1">
         {filtersPanel.open && <FacetPanel facets={facets} remembered={remembered} filters={filters} onToggle={toggle} total={total} myLogin={me.data?.login} names={names} />}
         <div className="min-w-0 flex-1 bg-app-bg">
-          {query.isLoading && <FullPageSpinner />}
+          {query.isPending && <FullPageSpinner />}
           {errorMessage && <div className="p-6"><ErrorState message={errorMessage} onRetry={() => query.refetch()} /></div>}
-          {!query.isLoading && !errorMessage && items.length === 0 && (
+          {!query.isPending && !errorMessage && items.length === 0 && (
             <div className="p-6">
               <EmptyState
                 icon={FilterX}
@@ -303,13 +309,13 @@ function ScannerVulnsPage() {
               />
             </div>
           )}
-          {!query.isLoading && !errorMessage && items.length > 0 && (
+          {!query.isPending && !errorMessage && items.length > 0 && (
             <VulnsTable
               rememberKey={`vm-vulns:${JSON.stringify(queryArgs)}`}
               items={items}
               selectedIndex={selectedIndex}
               sort={sort}
-              onSort={setSort}
+              onSort={(next) => update({ sort: next === 'risk_desc' ? undefined : next })}
               onSelectIndex={setSelectedIndex}
               onOpen={(i) => setOpenKey(items[i].key)}
               onReachEnd={() => {
@@ -321,7 +327,7 @@ function ScannerVulnsPage() {
         </div>
       </div>
 
-      <RiskDrawer item={openItem} onClose={() => setOpenKey(null)} onChanged={() => { for (const key of ['vm-vulns', 'vm-overview']) qc.invalidateQueries({ queryKey: [key] }) }} />
+      <RiskDrawer item={openItem} onClose={() => setOpenKey(null)} />
     </div>
   )
 }

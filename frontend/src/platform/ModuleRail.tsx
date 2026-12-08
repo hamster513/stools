@@ -1,6 +1,8 @@
-import type { Ref } from 'react'
+import { useEffect, type Ref } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { ListChecks, Settings2, Search, History } from 'lucide-react'
 import { useMe } from '@/api/auth'
+import { readViewState, viewOwner, writeViewState } from '@/api/listCache'
 import { Link, useRouter } from '@/lib/router'
 import { cn } from '@/lib/cn'
 import { useCan } from '@/lib/can'
@@ -12,6 +14,7 @@ import { UserMenu } from './UserMenu'
 
 const FOCUS =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-inset'
+const VM_LAST_LIST = 'vm-navigation:last-list'
 
 /**
  * Рейка модулей — первый уровень навигации. Узкая, но не иконочная: под
@@ -27,9 +30,16 @@ export function ModuleRail({
   onHelp: () => void
   helpButtonRef: Ref<HTMLButtonElement>
 }) {
-  const { path } = useRouter()
+  const { path, search } = useRouter()
+  const client = useQueryClient()
   const { data: me } = useMe()
   const can = useCan()
+  const insideVm = path === '/vm' || path.startsWith('/vm/')
+  const owner = viewOwner(client)
+  useEffect(() => {
+    if (insideVm) writeViewState(client, VM_LAST_LIST, owner, path === '/vm/jobs' ? '/vm' : path + search)
+  }, [client, insideVm, owner, path, search])
+  const vmEntry = insideVm ? '/vm' : readViewState<string>(client, VM_LAST_LIST) ?? '/vm'
   // Модули, закрытые группам пользователя, в рейке не показываются.
   // Заглушки «в разработке» прав не имеют — их видят все.
   const modules = MODULES.filter((m) => m.status === 'planned' || (me && atLeast(me.access, m.id as Area, 'read')))
@@ -63,7 +73,7 @@ export function ModuleRail({
           return (
             <li key={m.id}>
               <Link
-                to={`/${m.id}`}
+                to={m.id === 'vm' ? vmEntry : `/${m.id}`}
                 title={planned ? `${m.title} — в разработке` : m.title}
                 aria-current={active ? 'page' : undefined}
                 className={cn(

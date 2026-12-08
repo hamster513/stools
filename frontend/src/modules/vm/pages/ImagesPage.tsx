@@ -1,7 +1,8 @@
 import { useListState } from '@/hooks/useListState'
 import { useEffect, useMemo, useRef } from 'react'
 import { Container, FilterX, RefreshCw, Search } from 'lucide-react'
-import { buildQuery, errorText } from '@/api/client'
+import { errorText } from '@/api/client'
+import { listLocation } from '../listLocation'
 import { useHarbor, useImages } from '@/modules/vm/api/queries'
 import { ContainerImageViews } from '@/modules/assets/pages/container-images/HostContainers'
 import {
@@ -9,6 +10,7 @@ import {
   type ImageItem, type ImageLevel, type ImageScanStatus, type ImageSort,
 } from '@/modules/vm/api/types'
 import { ExportButton } from '@/platform/filters/ExportButton'
+import { ListCount } from '@/modules/vm/components/ListCount'
 import { exportHref } from '@/platform/filters/exportHref'
 import { facetValues, useRememberedFacets } from '@/platform/filters/useRememberedFacets'
 import { FiltersButton, FilterChips, type FilterChip } from '@/platform/filters/FiltersBar'
@@ -46,21 +48,18 @@ export function ImagesPage() {
 
 function HarborCatalog() {
   const params = useSearchParams()
-  const { search, navigate } = useRouter()
-  const [filters, setFilters] = useListState<ImageFilters>('vm-images:filters', () => ({
+  const { path, navigate } = useRouter()
+  const filters = useMemo<ImageFilters>(() => ({
     artifact_kind: listFrom(params, 'artifact_kind', ARTIFACT_KINDS),
     project: listFrom(params, 'project'),
     scan_status: listFrom<ImageScanStatus>(params, 'scan_status', SCAN_STATUSES),
     level: listFrom<ImageLevel>(params, 'level', IMAGE_LEVELS),
     trivy: listFrom(params, 'trivy', TRIVY_FLAGS),
     running_only: ['true', '1'].includes(params.get('running_only') ?? '') || undefined,
-  }), params.size === 0)
-  const [sort, setSort] = useListState<ImageSort>('vm-images:sort', () => {
-    const s = params.get('sort') as ImageSort | null
-    return s && SORTS.includes(s) ? s : DEFAULT_SORT
-  }, params.size === 0)
-  const [searchInput, setSearchInput] = useListState('vm-images:searchInput', () => params.get('q') ?? '', params.size === 0)
-  const q = useDebouncedValue(searchInput, 250)
+  }), [params])
+  const sort = SORTS.find(s => s === params.get('sort')) ?? DEFAULT_SORT
+  const q = params.get('q') ?? ''
+  const settled = useDebouncedValue(q, 250)
   const [selectedIndex, setSelectedIndex] = useListState('vm-images:selectedIndex', 0, params.size === 0)
   const searchRef = useRef<HTMLInputElement>(null)
   const filtersPanel = useFiltersPanel('vm-images')
@@ -69,36 +68,28 @@ function HarborCatalog() {
   const harborSync = useHarborSync()
 
   const queryArgs = useMemo(() => ({ ...filters, q: q || undefined, sort }), [filters, q, sort])
-  const query = useImages(queryArgs)
+  const { rows: query, counts } = useImages(queryArgs, q === settled)
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data])
-  const facets = query.data?.pages[0]?.facets ?? undefined
-  const total = query.data?.pages[0]?.total ?? 0
+  const { facets, total } = counts.isError ? {} : counts.data ?? {}
   // Память фасетов — на странице: панель по умолчанию закрыта и при закрытии забывала бы значения.
   const remembered = useRememberedFacets(facets ? {
     project: facetValues(facets.project), scan_status: facetValues(facets.scan_status),
   } : undefined)
 
-  // Отбор — в адрес без новой записи истории; сортировка по умолчанию не пишется.
-  useEffect(() => {
-    const next = buildQuery({ ...queryArgs, sort: sort === DEFAULT_SORT ? undefined : sort })
-    if (next !== search) navigate(`/vm/images${next}`, { replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryArgs])
   const previousQuery = useRef(queryArgs)
   useEffect(() => {
     if (previousQuery.current === queryArgs) return
     previousQuery.current = queryArgs
     setSelectedIndex(0)
-  }, [queryArgs])
+  }, [queryArgs, setSelectedIndex])
 
   const selected: ImageItem | null = items[selectedIndex] ?? null
 
   function toggle<K extends keyof ImageFilters>(key: K, value: ImageFilters[K]) {
-    setFilters((prev) => ({ ...prev, [key]: value }))
+    navigate(listLocation(path, params, { [key]: value }), { replace: true })
   }
   function clearAll() {
-    setFilters({})
-    setSearchInput('')
+    navigate(listLocation(path, new URLSearchParams(), { sort: sort === DEFAULT_SORT ? undefined : sort }), { replace: true })
   }
 
   // Что выбрано, пока панель свёрнута: фильтр из ссылки не должен действовать незаметно.
@@ -127,12 +118,12 @@ function HarborCatalog() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [items.length, selected, navigate])
+  }, [items.length, selected, navigate, setSelectedIndex])
 
   const hasFilters = Object.values(filters).some((v) => v !== undefined) || q !== ''
   const configured = harbor.data?.configured ?? false
   // Пустой список ждёт и подключения: от него зависит, какое пустое состояние показать.
-  const loading = query.isLoading || (items.length === 0 && harbor.isLoading)
+  const loading = query.isPending || (items.length === 0 && harbor.isLoading)
   // Без списка и без настроек подключения пустое состояние было бы ложным: показываем ошибку.
   const harborFailed = items.length === 0 && !query.isError && harbor.isError
   const errorMessage = query.isError
@@ -144,13 +135,13 @@ function HarborCatalog() {
     <div role="tabpanel" aria-label="По образам" className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-grid bg-surface px-4 py-2.5">
         <FiltersButton open={filtersPanel.open} onToggle={filtersPanel.toggle} count={chips.length} />
-        <ExportButton href={exportHref('/api/vm/images/export', queryArgs)} total={query.data?.pages[0]?.total} disabled={query.isLoading} />
+        <ExportButton href={exportHref('/api/vm/images/export', queryArgs)} total={total} disabled={query.isPending} />
         <div className="relative max-w-sm flex-1">
           <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-secondary" aria-hidden />
           <input
             ref={searchRef}
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
+            value={q}
+            onChange={(e) => navigate(listLocation(path, params, { q: e.target.value }), { replace: true })}
             placeholder="Образ или тег… (/)"
             aria-label="Поиск по образу и тегу"
             className="w-full rounded border border-border bg-app-bg py-1.5 pr-3 pl-8 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
@@ -161,9 +152,7 @@ function HarborCatalog() {
             <FilterX size={13} aria-hidden /> Сбросить
           </button>
         )}
-        <div className="font-mono text-xs tabular-nums text-text-secondary">
-          {query.data ? (items.length < total ? `${items.length.toLocaleString('ru-RU')} из ${total.toLocaleString('ru-RU')}` : total.toLocaleString('ru-RU')) : '…'}
-        </div>
+        <ListCount loaded={query.data ? items.length : undefined} total={total} failed={counts.isError} onRetry={() => counts.refetch()} />
         {write && configured && (
           <Button className="ml-auto px-2 py-1 text-xs" onClick={harborSync.start} loading={harborSync.sync.isPending} disabled={harborSync.busy}>
             {!harborSync.sync.isPending && <RefreshCw size={13} className={harborSync.busy ? 'animate-spin' : undefined} aria-hidden />}
@@ -212,7 +201,7 @@ function HarborCatalog() {
               items={items}
               selectedIndex={selectedIndex}
               sort={sort}
-              onSort={setSort}
+              onSort={s => navigate(listLocation(path, params, { sort: s === DEFAULT_SORT ? undefined : s }), { replace: true })}
               onSelectIndex={setSelectedIndex}
               onOpen={(i) => navigate(`/vm/images/${items[i].id}`)}
               onReachEnd={() => {

@@ -2,6 +2,7 @@ import { netRulesSearch } from './netRulesQuery'
 /** Хуки TanStack Query модуля KSC. */
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, buildQuery, ApiRequestError } from '@/api/client'
+import { refreshAfterWrite } from '@/api/listCache'
 import { nextPageOffset } from '@/platform/collector/paging'
 import { makeConnectionScheduleHooks } from '@/platform/collector/queries'
 import type {
@@ -53,6 +54,7 @@ function invalidateAll(qc: ReturnType<typeof useQueryClient>) {
     'ksc-exclusions', 'ksc-net-rules', 'ksc-net-rule-sections', 'ksc-net-rule-summary', 'ksc-changes', 'ksc']) {
     qc.invalidateQueries({ queryKey: [key] })
   }
+  void refreshAfterWrite(qc, ['vm-ksc-vulns', 'vm-cve'])
 }
 
 export function useServers() {
@@ -391,9 +393,10 @@ export function useJob(jobId: number | undefined) {
   const qc = useQueryClient()
   return useQuery<Job, ApiRequestError>({
     queryKey: ['ksc-job', jobId],
-    queryFn: async () => {
-      const job = await api.get<Job>(`/api/ksc/jobs/${jobId}`)
-      if (job.status !== 'running') invalidateAll(qc)
+    queryFn: async ({ queryKey, signal }) => {
+      const job = await api.get<Job>(`/api/ksc/jobs/${jobId}`, { signal })
+      const previous = qc.getQueryData<Job>(queryKey)
+      if (!signal.aborted && job.status !== 'running' && (!previous || previous.status === 'running')) invalidateAll(qc)
       return job
     },
     enabled: jobId !== undefined,
