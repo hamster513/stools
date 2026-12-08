@@ -24,7 +24,7 @@ export function BulkBar({ module, scopeId, keys, total, onSelectAll, filter, onJ
   module: string
   scopeId: number
   keys: string[]
-  total: number
+  total: number | undefined
   onSelectAll?: () => void
   filter?: Record<string, unknown>
   onJob?: (jobId: number) => void
@@ -52,7 +52,7 @@ export function BulkBar({ module, scopeId, keys, total, onSelectAll, filter, onJ
   if (status === 'risk_accepted' && riskUntil) change.risk_until = riskUntil
   if (comment.trim()) change.comment = comment.trim()
   const needsReason = status !== '' && NEEDS_REASON.includes(status)
-  const blocked = Object.keys(change).length === 0 || (needsReason && !change.comment)
+  const blocked = Object.keys(change).length === 0 || (needsReason && !change.comment) || (filter !== undefined && total === undefined)
 
   function apply() {
     bulk.mutate({ module, scope_id: scopeId, ...(filter ? { filter } : { keys }), change }, {
@@ -67,9 +67,9 @@ export function BulkBar({ module, scopeId, keys, total, onSelectAll, filter, onJ
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-grid bg-row-selected px-4 py-2 text-xs">
       {filter
-        ? <span className="text-text">Выбрано всё по фильтру: <span className="font-mono tabular-nums">{total}</span></span>
-        : <span className="text-text">Выбрано <span className="font-mono tabular-nums">{keys.length}</span> из <span className="font-mono tabular-nums">{total}</span></span>}
-      {onSelectAll && !filter && keys.length < total && <Button variant="ghost" className="px-2 py-1 text-xs" onClick={onSelectAll}>выбрать всё по фильтру</Button>}
+        ? <span className="text-text">Выбрано всё по фильтру: <span className="font-mono tabular-nums">{total ?? '…'}</span></span>
+        : <span className="text-text">Выбрано <span className="font-mono tabular-nums">{keys.length}</span>{total !== undefined && <> из <span className="font-mono tabular-nums">{total}</span></>}</span>}
+      {onSelectAll && !filter && total !== undefined && keys.length < total && <Button variant="ghost" className="px-2 py-1 text-xs" onClick={onSelectAll}>выбрать всё по фильтру</Button>}
       <select aria-label="Статус" className={SMALL} value={status} onChange={(e) => setStatus(e.target.value as FindingStatus | '')}>
         <option value="">статус: не менять</option>
         {MANUAL_STATUSES.map((s) => <option key={s} value={s}>{STATUS_TITLES[s]}</option>)}

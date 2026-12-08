@@ -50,7 +50,11 @@ export function ExportButton({ href, total, disabled, title = 'Выгрузит�
           <a role="menuitem" href={href('csv')} download className={ITEM} onClick={() => setOpen(false)}>CSV</a>
           <a role="menuitem" href={href('xlsx')} download className={ITEM} onClick={() => setOpen(false)}>
             XLSX
-            {capped && <span className="mt-0.5 block text-[11px] text-text-secondary">будут выгружены первые 100 000 строк</span>}
+            {(total == null || capped) && (
+              <span className="mt-0.5 block text-[11px] text-text-secondary">
+                {capped ? 'будут выгружены первые 100 000 строк' : 'до 100 000 строк'}
+              </span>
+            )}
           </a>
         </div>
       )}

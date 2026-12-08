@@ -68,6 +68,27 @@ def test_vulns_filters(loaded: TestClient) -> None:
     assert [i["cve_id"] for i in by_cve] == sorted(i["cve_id"] for i in by_cve)
 
 
+def test_vuln_rows_and_counts_are_independent(loaded: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.modules.vm.routers import vulns
+
+    url = "/api/vm/vulns"
+    filters = {"zone": "DMZ", "sort": "cve_asc"}
+    expected = loaded.get(url, params=filters).json()
+    assert expected["total"] == 3
+    with monkeypatch.context() as mp:
+        for name in ("data_facets", "status_facets", "load_stats"):
+            mp.setattr(vulns, name, lambda *_: pytest.fail("Запрос строк вычислил счётчики"))
+        for offset in range(4):
+            page = loaded.get(f"{url}/rows", params={**filters, "limit": 1, "offset": offset})
+            assert page.status_code == 200
+            assert page.json() == {"items": expected["items"][offset:offset + 1], "has_more": offset < 2}
+    monkeypatch.setattr(vulns, "page_items", lambda *_: pytest.fail("Запрос счётчиков загрузил строки"))
+    assert loaded.get(f"{url}/facets", params=filters).json() == {"total": 3, "facets": expected["facets"]}
+    assert loaded.get(f"{url}/rows?sort=bogus").status_code == 422
+    assert loaded.get(f"{url}/rows?limit=1001").status_code == 422
+    assert loaded.get(f"{url}/facets?status=bogus").status_code == 422
+
+
 def test_risk_card(loaded: TestClient) -> None:
     item = loaded.get("/api/vm/vulns?cve=CVE-2021-44228").json()["items"][0]
     card = loaded.get(f"/api/vm/vulns/{item['host_id']}/cve-2021-44228").json()

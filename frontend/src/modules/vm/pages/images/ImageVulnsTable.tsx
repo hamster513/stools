@@ -1,7 +1,6 @@
 import { useTrendBadges } from '../../api/trends'
 import { TrendBadge } from '../../components/TrendBadge'
-import { useEffect, useRef } from 'react'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { useVirtualRows } from '@/hooks/useVirtualRows'
 import { Check, ChevronRight } from 'lucide-react'
 import { clickableRow, ROW_FOCUS } from '@/components/ui/clickableRow'
 import type { ImageVulnItem, ImageVulnSort } from '@/modules/vm/api/types'
@@ -31,6 +30,7 @@ const SORT_KEYS: Partial<Record<string, ImageVulnSort>> = {
 const ASCENDING: ImageVulnSort[] = ['cve', 'package']
 
 interface Props {
+  rememberKey: string
   items: ImageVulnItem[]
   /** Ключ строки: тройка (идентификатор, пакет, версия) — см. `vulnKey` в ImagePage. */
   rowKey: (item: ImageVulnItem) => string
@@ -43,21 +43,9 @@ interface Props {
 }
 
 /** Находки образа: строка открывает дровер расчёта риска; j/k и Enter — на странице. */
-export function ImageVulnsTable({ items, rowKey, selectedIndex, sort, onSort, onSelectIndex, onOpen, onReachEnd }: Props) {
+export function ImageVulnsTable({ items, rowKey, selectedIndex, sort, onSort, onSelectIndex, onOpen, onReachEnd, rememberKey }: Props) {
   const trends = useTrendBadges(items.map(item => item.cve_id))
-  const parentRef = useRef<HTMLDivElement>(null)
-  const virtualizer = useVirtualizer({ count: items.length, getScrollElement: () => parentRef.current, estimateSize: () => ROW_HEIGHT, overscan: 12 })
-
-  useEffect(() => {
-    if (selectedIndex >= 0 && selectedIndex < items.length) virtualizer.scrollToIndex(selectedIndex, { align: 'auto' })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedIndex])
-
-  const virtualRows = virtualizer.getVirtualItems()
-  const lastVisible = virtualRows.length ? virtualRows[virtualRows.length - 1].index : 0
-  useEffect(() => {
-    if (onReachEnd && items.length > 0 && lastVisible >= items.length - 20) onReachEnd()
-  }, [lastVisible, items.length, onReachEnd])
+  const { parentRef, rows: virtualRows, totalSize } = useVirtualRows(items.length, ROW_HEIGHT, selectedIndex, onReachEnd, rememberKey)
 
   const cols = useColumnWidths('vm-image-vulns-columns', COLUMNS)
 
@@ -67,7 +55,7 @@ export function ImageVulnsTable({ items, rowKey, selectedIndex, sort, onSort, on
         {cols.columns.map((c) => <SortableTh key={c.key} cols={cols} col={c} sortKey={SORT_KEYS[c.key]} sort={sort} onSort={onSort} ascending={ASCENDING.includes(SORT_KEYS[c.key] as ImageVulnSort)}>{c.label}</SortableTh>)}
       </div>
 
-      <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+      <div style={{ height: totalSize, position: 'relative' }}>
         {virtualRows.map((v) => {
           const item = items[v.index]
           const selected = v.index === selectedIndex

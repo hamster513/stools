@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type ApiRequestError } from '@/api/client'
 import { QUEUE_ACCEPTED } from '@/platform/syncQueue/client'
+import { invalidateData } from './queries'
 
 export interface ArchiveFile {
   name: string; size: number; status: string; kind?: 'references' | 'news' | 'trivy' | 'oval'; db_updated_at?: string
@@ -14,8 +15,20 @@ const URL = '/api/vm/refs/batches'
 export const activeBatch = (status: string) => status === 'queued' || status === 'running'
 
 export function useArchiveBatches() {
+  const qc = useQueryClient()
   return useQuery<{ items: ArchiveBatch[] }, ApiRequestError>({
-    queryKey: ['vm-archive-batches'], queryFn: () => api.get(URL),
+    queryKey: ['vm-archive-batches'],
+    queryFn: async ({ queryKey, signal }) => {
+      const history = await api.get<{ items: ArchiveBatch[] }>(URL, { signal })
+      const previous = qc.getQueryData<typeof history>(queryKey)
+      if (previous && !signal.aborted) {
+        const finished = new Set(previous.items.filter(batch => !activeBatch(batch.status)).map(batch => batch.run_id))
+        if (history.items.some(batch => !activeBatch(batch.status) && !finished.has(batch.run_id))) {
+          invalidateData(qc, ['vm-jobs', 'vm-trends', 'vm-news-imports', 'th-intel'])
+        }
+      }
+      return history
+    },
     refetchInterval: query => query.state.data?.items.some(batch => activeBatch(batch.status)) ? 2000 : false,
   })
 }

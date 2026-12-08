@@ -1,8 +1,9 @@
 import type { PocItem } from '../pages/trends/PocEvidence'
 import type { Enrichment, Applicability } from '../pages/trends/ApplicabilityPanel'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { FindingStatus } from '@/platform/findings/types'
-import { api, buildQuery } from '@/api/client'
+import { api, buildQuery } from '../../../api/client.ts'
+import { refreshAfterWrite, VM_LIST_QUERY_OPTIONS } from '../../../api/listCache.ts'
 
 export const TREND_BASE = '/api/vm/trends'
 export const reasons: Record<string, string> = { confirmed_exploitation: 'Эксплуатация подтверждена', independent_reports: 'Независимое освещение', needs_review: 'Обсуждение / на проверку' }
@@ -60,20 +61,37 @@ export interface TrendDetail extends Trend {
 }
 
 export function useTrends(params: Record<string, string | number | boolean | undefined>, enabled = true) {
-  return useQuery({ queryKey: ['vm-trends', 'list', params], queryFn: () => api.get<{ items: Trend[]; total: number; received_at: string | null }>(TREND_BASE + buildQuery(params)), enabled, staleTime: 60_000, placeholderData: keepPreviousData })
+  const rows = useQuery({
+    ...VM_LIST_QUERY_OPTIONS, queryKey: ['vm-trends', 'list', params], enabled,
+    queryFn: ({ signal }) => api.get<{ items: Trend[]; total: number | null; has_more: boolean; received_at: string | null }>(
+      TREND_BASE + buildQuery({ ...params, part: 'rows' }), { signal, cache: 'no-store' },
+    ),
+  })
+  const filters = { ...params }
+  delete filters.limit
+  delete filters.offset
+  delete filters.sort
+  const counts = useQuery({
+    ...VM_LIST_QUERY_OPTIONS, queryKey: ['vm-trends', 'count', filters],
+    enabled: enabled && rows.data?.total === null,
+    queryFn: ({ signal }) => api.get<{ total: number }>(
+      TREND_BASE + buildQuery({ ...filters, part: 'count' }), { signal, cache: 'no-store' },
+    ),
+  })
+  return { rows, counts }
 }
 export function useTrend(id: string, scope: TrendScope = DEFAULT_TREND_SCOPE) {
   return useQuery({ queryKey: ['vm-trends', 'detail', id, scope], queryFn: () => api.get<TrendDetail>(TREND_BASE + '/' + encodeURIComponent(id) + buildQuery({ ...scope })), enabled: Boolean(id) })
 }
 export function useTrendMutation<T>(action: (value: T) => Promise<unknown>) {
   const queryClient = useQueryClient()
-  return useMutation({ mutationFn: action, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['vm-trends'] }) })
+  return useMutation({ mutationFn: action, onSuccess: () => refreshAfterWrite(queryClient, ['vm-trends']) })
 }
 export function useTrendBadges(ids: string[]) {
   const unique = [...new Set(ids)].sort()
-  return useQuery({ queryKey: ['vm-trends', 'badges', unique], queryFn: async () => {
+  return useQuery({ ...VM_LIST_QUERY_OPTIONS, queryKey: ['vm-trends', 'badges', unique], queryFn: async ({ signal }) => {
     const result: Record<string, { id: string; reason: string }> = {}
-    for (let start = 0; start < unique.length; start += 100) Object.assign(result, await api.get(TREND_BASE + '/badges' + buildQuery({ ids: unique.slice(start, start + 100).join(',') })))
+    for (let start = 0; start < unique.length; start += 100) Object.assign(result, await api.get(TREND_BASE + '/badges' + buildQuery({ ids: unique.slice(start, start + 100).join(',') }), { signal, cache: 'no-store' }))
     return result
-  }, enabled: unique.length > 0, staleTime: 60_000 })
+  }, enabled: unique.length > 0 })
 }

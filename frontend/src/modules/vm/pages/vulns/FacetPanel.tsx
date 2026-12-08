@@ -48,7 +48,7 @@ interface Props {
   remembered: Partial<Record<'zone' | 'os' | 'assignee' | 'criticality', FacetValue[]>>
   filters: VulnFilters
   onToggle: <K extends keyof VulnFilters>(key: K, value: VulnFilters[K]) => void
-  total: number
+  total: number | undefined
   myLogin: string | undefined
   names: Map<string, string>
 }
@@ -74,7 +74,7 @@ export function FacetPanel({ facets, remembered, filters, onToggle, total, myLog
   return (
     <div className="flex h-full w-64 shrink-0 flex-col overflow-y-auto border-r border-grid bg-surface">
       <div className="border-b border-grid px-4 py-3 text-xs text-text-secondary">
-        Пар хост–CVE <span className="font-mono tabular-nums text-text">{total.toLocaleString('ru-RU')}</span>
+        Пар хост–CVE <span className="font-mono tabular-nums text-text">{total?.toLocaleString('ru-RU') ?? '…'}</span>
       </div>
 
       <Section title="Статус" hint={filters.status ? undefined : filters.risk_expiring ? 'не выбран — показан принятый риск: среди открытых срока риска нет' : 'не выбран — показаны открытые: новая, в работе, исправлено, переоткрыта'}>
@@ -89,7 +89,7 @@ export function FacetPanel({ facets, remembered, filters, onToggle, total, myLog
         <Row active={has(filters.assignee, 'me')} count={myLogin ? facets?.assignee[myLogin] : undefined} onClick={() => pick('assignee', 'me')}>{ASSIGNEE_SPECIAL.me}</Row>
         <Row active={has(filters.assignee, 'none')} count={facets?.assignee.none} onClick={() => pick('assignee', 'none')}>{ASSIGNEE_SPECIAL.none}</Row>
         {assignees.map(({ value: login, count }) => (
-          <Row key={login} active={has(filters.assignee, login)} count={count} onClick={() => pick('assignee', login)}>{names.get(login) ?? login}</Row>
+          <Row key={login} active={has(filters.assignee, login)} count={facets && count} onClick={() => pick('assignee', login)}>{names.get(login) ?? login}</Row>
         ))}
       </Section>
 
@@ -116,7 +116,7 @@ export function FacetPanel({ facets, remembered, filters, onToggle, total, myLog
 
       <Section title="Зона">
         {zones.map(({ value: z, count }) => (
-          <Row key={z || 'empty'} active={has(filters.zone, z)} count={count} onClick={() => pick('zone', z)}>
+          <Row key={z || 'empty'} active={has(filters.zone, z)} count={facets && count} onClick={() => pick('zone', z)}>
             {z || <span className="italic">без зоны</span>}
           </Row>
         ))}
@@ -144,7 +144,7 @@ export function FacetPanel({ facets, remembered, filters, onToggle, total, myLog
 
       <Section title="ОС">
         {oses.map(({ value: os, count }) => (
-          <Row key={os || 'empty'} active={has(filters.os, os)} count={count} onClick={() => pick('os', os)}>
+          <Row key={os || 'empty'} active={has(filters.os, os)} count={facets && count} onClick={() => pick('os', os)}>
             {os || <span className="italic">не определена</span>}
           </Row>
         ))}

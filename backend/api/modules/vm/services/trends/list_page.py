@@ -64,7 +64,7 @@ def published_timestamp(raw):
     )
 
 
-def mentions_page(db, conditions, generation, now, options, state):
+def mentions_page(db, conditions, generation, now, options, state, part="all"):
     from . import query as original
 
     context = original.evidence_context(db, generation)
@@ -163,16 +163,20 @@ def mentions_page(db, conditions, generation, now, options, state):
         )
     )
     overrides = {}
+    exceptional_total = 0
     if exceptional:
         legacy = original.list_cards(
             db,
             **{**options, "limit": len(exceptional), "offset": 0},
+            part="count" if part == "count" else "all",
             _fast=False,
             _candidate_ids=exceptional,
             _now=now,
             _context=context,
         )
-        overrides = {item["id"]: item for item in legacy["items"]}
+        exceptional_total = legacy["total"]
+        if part != "count":
+            overrides = {item["id"]: item for item in legacy["items"]}
 
     published = metadata.c.published
     start, end = period_bounds(
@@ -226,6 +230,9 @@ def mentions_page(db, conditions, generation, now, options, state):
         grouped = grouped.having(
             func.bool_or(and_(*[fields[k] == options[k] for k in fields if options[k]]))
         )
+    if part == "count":
+        ordinary_total = db.scalar(select(func.count()).select_from(grouped.subquery()))
+        return {"total": ordinary_total + exceptional_total}
     if overrides:
         override_rows = [
             (item["id"], date(item["last_event_at"]), item["reason"] == "confirmed_exploitation")
@@ -239,51 +246,53 @@ def mentions_page(db, conditions, generation, now, options, state):
         ).data(override_rows)
         grouped = union_all(grouped, select(custom.c.id, custom.c.published, custom.c.confirmed))
     ranks = grouped.cte("list_ranks")
-    date_order = [ranks.c.published.desc(), ranks.c.confirmed.desc()]
-    # group_start keeps complete boundary ties before risk-based ordering.
-    group_order = [ranks.c.id] if options["sort"] == "identifier" else date_order
-    window = (
-        select(
-            ranks,
-            func.count().over().label("total"),
-            func.rank().over(order_by=group_order).label("group_start"),
-        )
-        .cte("ranked_page")
-        .prefix_with("MATERIALIZED")
-    )
-    order_window = (
-        [window.c.id]
-        if options["sort"] == "identifier"
-        else [window.c.published.desc(), window.c.confirmed.desc(), window.c.id]
-    )
+    by_id = options["sort"] == "identifier"
+    limit, offset = options["limit"], options["offset"]
+    window = ranks
+    if not by_id or part == "all":
+        # A date page needs complete ties for its risk tie-breaker. IDs are unique.
+        group_order = [ranks.c.id] if by_id else [ranks.c.published.desc(), ranks.c.confirmed.desc()]
+        ranked = select(ranks, func.rank().over(order_by=group_order).label("group_start"))
+        if part == "all":
+            ranked = ranked.add_columns(func.count().over().label("total"))
+        window = ranked.cte("ranked_page").prefix_with("MATERIALIZED")
+
+    def ordered_page(source):
+        if by_id:
+            return select(source).order_by(source.c.id)
+        return select(source).order_by(source.c.published.desc(), source.c.confirmed.desc(), source.c.id)
+
     boundary = (
-        select(window)
-        .order_by(*order_window)
-        .offset(options["offset"])
-        .limit(options["limit"])
+        ordered_page(window)
+        .offset(offset)
+        .limit(limit + 1 if part == "rows" else limit)
         .cte("page_boundary")
     )
-    if options["sort"] == "identifier":
-        selected_groups = select(boundary)
+    page = boundary
+    if part == "rows":
+        # Keep the lookahead row out of the expensive match and evidence lookups,
+        # including the entire next date group when it starts just past the page.
+        page = ordered_page(boundary).limit(limit).cte("page_rows")
+    if by_id:
+        selected_groups = select(page)
     else:
         selected_groups = select(window).where(
             tuple_(window.c.published, window.c.confirmed).in_(
-                select(boundary.c.published, boundary.c.confirmed)
+                select(page.c.published, page.c.confirmed)
             )
         )
-    # Both references reuse ranked_page within this one statement. Re-running
-    # ranks in a second SELECT would decode all matching publications again.
+    if part == "rows":
+        selected_groups = selected_groups.add_columns(
+            select(boundary.c.id).offset(limit).exists().label("has_more")
+        )
     group_rows = db.execute(selected_groups).mappings().all()
+    result = {"items": [], "received_at": state.received_at, "period": options["period"], "tz": options["tz"]}
     if not group_rows:
-        total = db.scalar(select(func.count()).select_from(ranks))
-        return {
-            "items": [],
-            "total": total,
-            "received_at": state.received_at,
-            "period": options["period"],
-            "tz": options["tz"],
-        }
-    total = group_rows[0]["total"]
+        if part == "all":
+            result["total"] = db.scalar(select(func.count()).select_from(ranks))
+        else:
+            result.update(has_more=False, total=0 if offset == 0 else None)
+        return result
     ids = [row["id"] for row in group_rows]
     # This joins only boundary groups, rather than all CVEs with local findings.
     hosts, images = original.match_aggregates(ids)
@@ -312,8 +321,8 @@ def mentions_page(db, conditions, generation, now, options, state):
             )
         ),
     )
-    relative = options["offset"] - (min(row["group_start"] for row in group_rows) - 1)
-    ids = [row["id"] for row in ordered[relative : relative + options["limit"]]]
+    relative = 0 if by_id else offset - (min(row["group_start"] for row in group_rows) - 1)
+    ids = [row["id"] for row in ordered[relative : relative + limit]]
     cards = {
         card.id: card for card in db.scalars(select(VmTrendCard).where(VmTrendCard.id.in_(ids)))
     }
@@ -355,10 +364,10 @@ def mentions_page(db, conditions, generation, now, options, state):
         item.update(zip(("hosts", "images", "risk"), matches[identifier]))
         items.append(item)
     severities = original.card_severities(db, ids, generation)
-    return {
-        "items": [{**item, **severities[item["id"]]} for item in items],
-        "total": total,
-        "received_at": state.received_at,
-        "period": options["period"],
-        "tz": options["tz"],
-    }
+    result["items"] = [{**item, **severities[item["id"]]} for item in items]
+    if part == "all":
+        result["total"] = group_rows[0]["total"]
+    else:
+        has_more = group_rows[0]["has_more"]
+        result.update(has_more=has_more, total=None if has_more else offset + len(items))
+    return result

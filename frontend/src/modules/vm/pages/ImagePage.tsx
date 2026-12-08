@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, FilterX, Search, ShieldCheck } from 'lucide-react'
-import { ApiRequestError, buildQuery } from '@/api/client'
+import { ApiRequestError } from '@/api/client'
+import { readViewState } from '@/api/listCache'
+import { listLocation } from '../listLocation'
 import { useImage, useImageVulns } from '@/modules/vm/api/queries'
 import {
   ARTIFACT_LABELS, IMAGE_LEVEL_LABELS, IMAGE_LEVELS, NO_RISK_TITLE, SCAN_STATUS_LABELS, TRIVY_SEVERITIES, TRIVY_SEVERITY_LABELS,
@@ -8,6 +11,7 @@ import {
 } from '@/modules/vm/api/types'
 import { RiskBadge } from '@/modules/vm/components/RiskBadge'
 import { ExportButton } from '@/platform/filters/ExportButton'
+import { ListCount } from '@/modules/vm/components/ListCount'
 import { exportHref } from '@/platform/filters/exportHref'
 import { FiltersButton, FilterChips, type FilterChip } from '@/platform/filters/FiltersBar'
 import { useFiltersPanel } from '@/platform/filters/useFiltersPanel'
@@ -140,21 +144,19 @@ function ImageHeader({ image }: { image: ImageDetail }) {
  */
 export function ImagePage({ id }: { id: number }) {
   const params = useSearchParams()
-  const { search, navigate } = useRouter()
-  const [filters, setFilters] = useState<ImageVulnFilters>(() => {
+  const { path, navigate } = useRouter()
+  const client = useQueryClient()
+  const filters = useMemo<ImageVulnFilters>(() => {
     const fixed = params.get('fixed')
     return {
       severity: listFrom(params, 'severity', TRIVY_SEVERITIES),
       level: listFrom(params, 'level', IMAGE_LEVELS),
       fixed: fixed === 'yes' || fixed === 'no' ? fixed : undefined,
     }
-  })
-  const [sort, setSort] = useState<ImageVulnSort>(() => {
-    const s = params.get('sort') as ImageVulnSort | null
-    return s && SORTS.includes(s) ? s : DEFAULT_SORT
-  })
-  const [searchInput, setSearchInput] = useState(() => params.get('q') ?? '')
-  const q = useDebouncedValue(searchInput, 250)
+  }, [params])
+  const sort = SORTS.find(s => s === params.get('sort')) ?? DEFAULT_SORT
+  const q = params.get('q') ?? ''
+  const settled = useDebouncedValue(q, 250)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [openKey, setOpenKey] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -162,28 +164,20 @@ export function ImagePage({ id }: { id: number }) {
 
   const image = useImage(id)
   const vulnQuery = useMemo(() => ({ ...filters, q: q || undefined, sort }), [filters, q, sort])
-  const query = useImageVulns(id, vulnQuery)
+  const { rows: query, counts } = useImageVulns(id, vulnQuery, q === settled)
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data])
-  const facets = query.data?.pages[0]?.facets ?? undefined
-  const total = query.data?.pages[0]?.total ?? 0
+  const { facets, total } = counts.isError ? {} : counts.data ?? {}
 
-  // Отбор — в адрес без новой записи истории; сортировка по умолчанию не пишется.
-  useEffect(() => {
-    const next = buildQuery({ ...vulnQuery, sort: sort === DEFAULT_SORT ? undefined : sort })
-    if (next !== search) navigate(`/vm/images/${id}${next}`, { replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vulnQuery])
   useEffect(() => { setSelectedIndex(0); setOpenKey(null) }, [vulnQuery, id])
 
   const selected: ImageVulnItem | null = items[selectedIndex] ?? null
   const openItem = openKey === null ? null : items.find((i) => vulnKey(i) === openKey) ?? null
 
   function toggle<K extends keyof ImageVulnFilters>(key: K, value: ImageVulnFilters[K]) {
-    setFilters((prev) => ({ ...prev, [key]: value }))
+    navigate(listLocation(path, params, { [key]: value }), { replace: true })
   }
   function clearAll() {
-    setFilters({})
-    setSearchInput('')
+    navigate(listLocation(path, new URLSearchParams(), { sort: sort === DEFAULT_SORT ? undefined : sort }), { replace: true })
   }
 
   // Что выбрано, пока панель свёрнута: фильтр из ссылки не должен действовать незаметно.
@@ -217,7 +211,7 @@ export function ImagePage({ id }: { id: number }) {
   const errorMessage = query.error instanceof ApiRequestError ? query.error.message : query.isError ? 'Не удалось загрузить находки образа' : null
   const crumbs = (
     <nav aria-label="Навигация" className="flex min-w-0 items-center gap-1.5 text-xs text-text-secondary">
-      <Link to="/vm/images" className="shrink-0 underline underline-offset-2 hover:text-text">Образы контейнеров</Link>
+      <Link to={'/vm/images' + (readViewState<string>(client, 'vm-sidebar:/vm/images') ?? '')} className="shrink-0 underline underline-offset-2 hover:text-text">Образы контейнеров</Link>
       <span aria-hidden>›</span>
       <span className="min-w-0 truncate font-mono text-text" aria-current="page">{image.data?.name ?? `образ #${id}`}</span>
     </nav>
@@ -248,8 +242,8 @@ export function ImagePage({ id }: { id: number }) {
           <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-secondary" aria-hidden />
           <input
             ref={searchRef}
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
+            value={q}
+            onChange={(e) => navigate(listLocation(path, params, { q: e.target.value }), { replace: true })}
             placeholder="CVE или пакет… (/)"
             aria-label="Поиск по CVE и пакету"
             className="w-full rounded border border-border bg-app-bg py-1.5 pr-3 pl-8 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
@@ -260,18 +254,16 @@ export function ImagePage({ id }: { id: number }) {
             <FilterX size={13} aria-hidden /> Сбросить
           </button>
         )}
-        <div className="font-mono text-xs tabular-nums text-text-secondary">
-          {query.data ? (items.length < total ? `${items.length.toLocaleString('ru-RU')} из ${total.toLocaleString('ru-RU')}` : total.toLocaleString('ru-RU')) : '…'}
-        </div>
+        <ListCount loaded={query.data ? items.length : undefined} total={total} failed={counts.isError} onRetry={() => counts.refetch()} />
         {!filtersPanel.open && <FilterChips chips={chips} />}
       </div>
 
       <div className="flex min-h-0 flex-1">
         {filtersPanel.open && <ImageVulnsFacetPanel facets={facets} filters={filters} onToggle={toggle} total={total} />}
         <div className="min-w-0 flex-1 bg-app-bg">
-          {query.isLoading && <FullPageSpinner />}
+          {query.isPending && <FullPageSpinner />}
           {errorMessage && <div className="p-6"><ErrorState message={errorMessage} onRetry={() => query.refetch()} /></div>}
-          {!query.isLoading && !errorMessage && items.length === 0 && (
+          {!query.isPending && !errorMessage && items.length === 0 && (
             <div className="p-6">
               {hasFilters ? (
                 <EmptyState icon={FilterX} title="Ничего не найдено" description="Ни одна находка не подходит под фильтры. Сбросьте их или измените запрос." />
@@ -288,11 +280,12 @@ export function ImagePage({ id }: { id: number }) {
           )}
           {!query.isLoading && !errorMessage && items.length > 0 && (
             <ImageVulnsTable
+              rememberKey={`vm-image-vulns:${id}:${JSON.stringify(vulnQuery)}`}
               items={items}
               rowKey={vulnKey}
               selectedIndex={selectedIndex}
               sort={sort}
-              onSort={setSort}
+              onSort={s => navigate(listLocation(path, params, { sort: s === DEFAULT_SORT ? undefined : s }), { replace: true })}
               onSelectIndex={setSelectedIndex}
               onOpen={(i) => setOpenKey(vulnKey(items[i]))}
               onReachEnd={() => {

@@ -1,6 +1,7 @@
-/** Хуки TanStack Query статусов находок. Списки модулей обновляет их `onChanged`/`onDone`. */
+/** Хуки TanStack Query статусов находок. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, buildQuery, ApiRequestError } from '@/api/client'
+import { refreshAfterWrite } from '@/api/listCache'
 import type {
   BulkChangeRequest,
   DirectoryUser,
@@ -25,8 +26,9 @@ export function useFindingState(ref: FindingRef | undefined) {
 export const FINDING_SUMMARY_KEY = 'finding-summary'
 export const FINDINGS_MINE_KEY = 'findings-mine'
 
-function invalidateDerived(qc: ReturnType<typeof useQueryClient>) {
+function invalidateDerived(qc: ReturnType<typeof useQueryClient>, module?: string) {
   for (const key of [FINDING_SUMMARY_KEY, FINDINGS_MINE_KEY, 'rule-rewrite']) qc.invalidateQueries({ queryKey: [key] })
+  if (module === 'vm') void refreshAfterWrite(qc, ['vm-vulns', 'vm-overview'])
 }
 
 export function useChangeFinding() {
@@ -36,7 +38,7 @@ export function useChangeFinding() {
     mutationFn: (body) => api.put('/api/findings/state', body),
     onSuccess: (state) => {
       qc.setQueryData(['finding-state', state.module, state.scope_id, state.key], state)
-      invalidateDerived(qc)
+      invalidateDerived(qc, state.module)
     },
   })
 }
@@ -48,9 +50,10 @@ export function useBulkChange() {
   const qc = useQueryClient()
   return useMutation<BulkChangeResult, ApiRequestError, BulkChangeRequest>({
     mutationFn: (body) => api.post('/api/findings/bulk', body),
-    onSuccess: () => {
+    onSuccess: (result, request) => {
       qc.invalidateQueries({ queryKey: ['finding-state'] })
-      invalidateDerived(qc)
+      // Задача по фильтру обновляет списки при завершении. Смена по ключам уже записана.
+      invalidateDerived(qc, 'changed' in result ? request.module : undefined)
     },
   })
 }

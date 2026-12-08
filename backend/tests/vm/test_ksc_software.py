@@ -3,6 +3,7 @@ import datetime as dt
 import json
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import select
 
 from api.modules.ksc.models import KscServer, KscSnapshot
@@ -66,6 +67,9 @@ def test_store_matches_version_and_latest_snapshot_hides_old_results(db_session,
     assert data["items"][0]["installed_on"] == "2026-10-01"
     assert vm.get(f"/api/assets/assets/{asset.id}/software").status_code == 403
     assert assets.get("/api/vm/ksc-vulns").status_code == 403
+    for path in ("rows", "facets"):
+        assert assets.get(f"/api/vm/ksc-vulns/{path}", params={"asset_id": asset.id}).status_code == 403
+        assert vm.get(f"/api/vm/ksc-vulns/{path}?state=bogus").status_code == 422
     second = snapshot(db, server, now + dt.timedelta(days=1)); store(db, second, entry("2.0"))
     assert vm.get("/api/vm/ksc-vulns").json()["total"] == 0
     assert assets.get(f"/api/assets/assets/{asset.id}/software").json()["items"][0]["version"] == "2.0"
@@ -121,7 +125,9 @@ def test_readiness_tracks_legacy_rows_and_empty_applicability(db_session):
     assert nvd_ready(db)
 
 
-def test_same_guid_on_two_servers_and_filters(db_session, client_as):
+def test_same_guid_on_two_servers_and_filters(db_session, client_as, monkeypatch):
+    from api.modules.vm.routers import software
+
     db = db_session; first = seed(db); now = dt.datetime.now(dt.UTC)
     second = KscServer(name="second-inventory-test"); db.add(second); db.flush()
     store(db, snapshot(db, first, now), entry())
@@ -135,6 +141,22 @@ def test_same_guid_on_two_servers_and_filters(db_session, client_as):
     assert client.get("/api/vm/ksc-vulns?q=%25").json()["total"] == 0
     assert client.get("/api/vm/ksc-vulns?state=unknown").json()["total"] == 0
     assert client.get("/api/vm/ksc-vulns?limit=9999").status_code == 422
+    url = "/api/vm/ksc-vulns"
+    for filters in ({"state": "affected"}, {"q": "1.8"}, {"state": "unknown"}):
+        expected = client.get(url, params=filters).json()
+        counts = client.get(f"{url}/facets", params=filters).json()
+        assert counts == {"total": expected["total"], "nvd_ready": expected["nvd_ready"]}
+        assert counts["nvd_ready"] is expected["nvd_ready"]
+        for offset in range(expected["total"] + 1):
+            page = client.get(f"{url}/rows", params={**filters, "limit": 1, "offset": offset})
+            assert page.status_code == 200
+            assert page.json() == {"items": expected["items"][offset:offset + 1],
+                                   "has_more": offset + 1 < expected["total"]}
+    with monkeypatch.context() as mp:
+        mp.setattr(software, "ksc_vuln_counts", lambda *_: pytest.fail("Запрос строк вычислил счётчики"))
+        assert client.get(f"{url}/rows").status_code == 200
+    monkeypatch.setattr(software, "ksc_vuln_rows", lambda *_: pytest.fail("Запрос счётчиков загрузил строки"))
+    assert client.get(f"{url}/facets").status_code == 200
 
 
 def test_nvd_failure_rolls_back_previous_batches_and_findings(db_session, tmp_path, monkeypatch):

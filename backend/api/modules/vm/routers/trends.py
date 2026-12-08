@@ -277,9 +277,9 @@ def listing(view: Literal["matched", "review", "all", "mentions", "archive"] = "
             limit: int = 50, offset: int = 0, region: str = "", language: str = "", reason: str = "", publisher: str = "", status: str = "", sort: Literal["priority", "date", "identifier", "impact"] = "priority",
             period: Literal["today", "24h", "3d", "7d", "30d", "90d", "custom", "all"] = "7d", tz: str = "Europe/Moscow", date_from: str = "", date_to: str = "",
             source_id: str = "", product: str = "", poc_state: Literal["", "candidate", "likely", "confirmed", "rejected"] = "", from_archive: bool = False,
-            db: Session = Depends(get_db)) -> Any:
+            db: Session = Depends(get_db), part: Literal["all", "rows", "count"] = "all") -> Any:
     try:
-        return query.list_cards(db, view, q[:200], active, min(max(limit, 1), 100), max(offset, 0), region, language, reason, publisher, status, sort, period, tz, date_from, date_to, source_id, product[:200], poc_state, from_archive)
+        return query.list_cards(db, view, q[:200], active, min(max(limit, 1), 100), max(offset, 0), region, language, reason, publisher, status, sort, period, tz, date_from, date_to, source_id, product[:200], poc_state, from_archive, part=part)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

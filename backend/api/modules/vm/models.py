@@ -102,7 +102,10 @@ class VmCve(Base):
 
 class VmHostCve(Base):
     __tablename__ = "vm_host_cve"
-    __table_args__ = (Index("ix_vm_host_cve_risk", "risk"),)
+    __table_args__ = (
+        Index("ix_vm_host_cve_risk", "risk"),
+        Index("ix_vm_host_cve_risk_risk_raw", "risk", "risk_raw"),
+    )
 
     host_id: Mapped[int] = mapped_column(
         ForeignKey("vm_host.id", ondelete="CASCADE"), primary_key=True

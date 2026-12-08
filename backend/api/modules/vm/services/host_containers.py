@@ -1,13 +1,10 @@
 """Containers observed by MaxPatrol, enriched by verified Harbor image IDs."""
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-
-# Count, page and snapshot metadata belong to one PostgreSQL statement so a
-# concurrent snapshot replacement cannot mix two inventories in one response.
-_LIST = text("""
+_FILTERED = """
     WITH snapshot AS (
         SELECT collected_at, attempted_at, error FROM vm_docker_snapshot WHERE id = 1
     ), observed AS (
@@ -65,7 +62,9 @@ _LIST = text("""
                    WHERE strpos(lower(concat_ws('/', nullif(value->>'registry', ''), value->>'repo')
                              || coalesce(':' || (value->>'tag'), '')), lower(:q)) > 0
                ))
-    ), page AS (
+    )
+"""
+_PAGE = """, page AS (
         SELECT * FROM filtered
         ORDER BY hostname, ip, container->>'name', container->>'id' LIMIT :limit OFFSET :offset
     ), links AS (
@@ -78,19 +77,29 @@ _LIST = text("""
         SELECT p.*, coalesce(links.images, '[]'::json) AS harbor_images
         FROM page p LEFT JOIN links USING (image_id)
     )
-    SELECT (SELECT count(*) FROM filtered) AS total,
-           coalesce((SELECT json_agg(p ORDER BY hostname, ip, container->>'name', container->>'id')
+"""
+_PAGE_COLUMNS = """coalesce((SELECT json_agg(p ORDER BY hostname, ip, container->>'name', container->>'id')
                      FROM enriched p), '[]'::json) AS items,
-           (SELECT row_to_json(s) FROM snapshot s) AS mp_vm,
-           (SELECT json_build_object('id', id, 'name', name) FROM asset WHERE id = :asset_id) AS asset
-""")
+           (SELECT row_to_json(s) FROM snapshot s) AS mp_vm, """
+_ASSET = "(SELECT json_build_object('id', id, 'name', name) FROM asset WHERE id = :asset_id) AS asset"
+# In the combined endpoint, rows, metadata and total must still refer to the same snapshot.
+_QUERIES = {
+    "all": text(_FILTERED + _PAGE + "SELECT (SELECT count(*) FROM filtered) AS total, " + _PAGE_COLUMNS + _ASSET),
+    "rows": text(_FILTERED + _PAGE + "SELECT " + _PAGE_COLUMNS + _ASSET),
+    "facets": text(_FILTERED + "SELECT count(*) AS total, " + _ASSET + " FROM filtered"),
+}
 
 
 def by_host(
     db: Session, *, asset_id: int | None, q: str, running_only: bool, unmatched_only: bool,
-    limit: int, offset: int, with_assets: bool = True,
+    limit: int = 50, offset: int = 0, with_assets: bool = True, part: Literal["all", "rows", "facets"] = "all",
 ) -> dict[str, Any]:
-    row = db.execute(_LIST, {"asset_id": asset_id, "q": q.strip(), "running_only": running_only,
-                            "unmatched_only": unmatched_only, "limit": limit, "offset": offset,
-                            "with_assets": with_assets}).mappings().one()
-    return dict(row)
+    row = db.execute(_QUERIES[part], {
+        "asset_id": asset_id, "q": q.strip(), "running_only": running_only, "unmatched_only": unmatched_only,
+        "limit": limit + 1 if part == "rows" else limit, "offset": offset, "with_assets": with_assets,
+    }).mappings().one()
+    result = dict(row)
+    if part == "rows":
+        items = result["items"]
+        result.update(items=items[:limit], has_more=len(items) > limit)
+    return result

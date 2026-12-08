@@ -85,6 +85,21 @@ def test_host_rows_filter_the_container_and_confirm_only_verified_ids(db_session
     assert vm.get(VM_URL, params={"running_only": True, "unmatched_only": True}).json()["total"] == 2
     both = client_as({"vm": "read", "assets": "read"})
     assert both.get(VM_URL, params={"asset_id": asset.id, "running_only": True}).json() == mine
+    for path in ("rows", "facets"):
+        assert client.get(f"{VM_URL}/{path}").status_code == 403
+        assert vm.get(f"{VM_URL}/{path}", params={"asset_id": asset.id}).status_code == 403
+        assert both.get(f"{VM_URL}/{path}?asset_id=987654321").status_code == 404
+    for reader, filters in ((both, {"asset_id": asset.id, "running_only": True}),
+                            (vm, {"running_only": True, "unmatched_only": True}),
+                            (vm, {"q": "no-such-container"})):
+        expected = reader.get(VM_URL, params=filters).json()
+        assert reader.get(f"{VM_URL}/facets", params=filters).json() == {"total": expected["total"]}
+        for offset in range(expected["total"] + 1):
+            page = reader.get(f"{VM_URL}/rows", params={**filters, "limit": 1, "offset": offset})
+            assert page.status_code == 200
+            assert page.json() == {"mp_vm": expected["mp_vm"], "asset": expected["asset"],
+                                   "items": expected["items"][offset:offset + 1],
+                                   "has_more": offset + 1 < expected["total"]}
 
 
 def test_conflicting_observations_and_unsuccessful_first_snapshot(db_session, client_as):
@@ -104,6 +119,28 @@ def test_conflicting_observations_and_unsuccessful_first_snapshot(db_session, cl
     assert row["container"]["status"] == "unknown" and row["image_row_id"] is None
     assert row["image_id"] == "" and not row["harbor_matched"] and row["harbor_images"] == []
     assert client.get(URL, params={"running_only": True}).json()["total"] == 0
+
+
+def test_vm_split_queries_only_read_the_requested_result(client_as):
+    from sqlalchemy import Engine, event
+
+    client = client_as({"vm": "read"})
+    queries = []
+
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        if "from vm_docker_image d" in statement.lower():
+            queries.append(statement.lower())
+
+    event.listen(Engine, "before_cursor_execute", observe)
+    try:
+        for path in ("rows", "facets"):
+            queries.clear()
+            assert client.get(f"{VM_URL}/{path}").status_code == 200
+            assert len(queries) == 1
+            assert ("count(*)" in queries[0]) == (path == "facets")
+            assert ("json_agg(" in queries[0]) == (path == "rows")
+    finally:
+        event.remove(Engine, "before_cursor_execute", observe)
 
 
 def test_container_keeps_its_observed_tag_when_an_image_has_aliases(tmp_path):

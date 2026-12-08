@@ -19,7 +19,7 @@ interface Props {
   remembered: Partial<Record<'project' | 'scan_status', FacetValue[]>>
   filters: ImageFilters
   onToggle: <K extends keyof ImageFilters>(key: K, value: ImageFilters[K]) => void
-  total: number
+  total: number | undefined
 }
 
 /**
@@ -37,11 +37,11 @@ export function ImagesFacetPanel({ facets, remembered, filters, onToggle, total 
   return (
     <div className="flex h-full w-64 shrink-0 flex-col overflow-y-auto border-r border-grid bg-surface">
       <div className="border-b border-grid px-4 py-3 text-xs text-text-secondary">
-        Образов <span className="font-mono tabular-nums text-text">{total.toLocaleString('ru-RU')}</span>
+        Образов <span className="font-mono tabular-nums text-text">{total?.toLocaleString('ru-RU') ?? '…'}</span>
       </div>
 
       <Section title="Тип артефакта">
-        {ARTIFACT_KINDS.map((kind) => <Row key={kind} active={has(filters.artifact_kind, kind)} count={facets?.artifact_kind?.[kind] ?? 0} onClick={() => pick('artifact_kind', kind)}>
+        {ARTIFACT_KINDS.map((kind) => <Row key={kind} active={has(filters.artifact_kind, kind)} count={facets && (facets.artifact_kind[kind] ?? 0)} onClick={() => pick('artifact_kind', kind)}>
           {ARTIFACT_LABELS[kind]}
         </Row>)}
       </Section>
@@ -54,7 +54,7 @@ export function ImagesFacetPanel({ facets, remembered, filters, onToggle, total 
 
       <Section title="Проект Harbor">
         {projects.map(({ value: p, count }) => (
-          <Row key={p} active={has(filters.project, p)} count={count} onClick={() => pick('project', p)}>
+          <Row key={p} active={has(filters.project, p)} count={facets && count} onClick={() => pick('project', p)}>
             <span className="font-mono">{p}</span>
           </Row>
         ))}
@@ -62,7 +62,7 @@ export function ImagesFacetPanel({ facets, remembered, filters, onToggle, total 
 
       <Section title="Статус скана">
         {statuses.map((s: ImageScanStatus) => (
-          <Row key={s} active={has(filters.scan_status, s)} count={facets?.scan_status[s] ?? 0} onClick={() => pick('scan_status', s)}>
+          <Row key={s} active={has(filters.scan_status, s)} count={facets && (facets.scan_status[s] ?? 0)} onClick={() => pick('scan_status', s)}>
             {SCAN_STATUS_LABELS[s]}
           </Row>
         ))}

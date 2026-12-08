@@ -78,13 +78,6 @@ export interface VulnsFacets {
   flags: { overdue: number; risk_expiring: number }
 }
 
-export interface VulnsResponse {
-  /** Только у первой страницы (offset=0), как и фасеты. */
-  total: number | null
-  items: VulnItem[]
-  facets: VulnsFacets | null
-}
-
 export type VulnSort =
   | 'risk_desc'
   | 'risk_asc'
@@ -476,13 +469,6 @@ export interface ImagesFacets {
   level: Record<ImageLevel, number>
 }
 
-export interface ImagesResponse {
-  /** Только у первой страницы (offset=0), как и фасеты. */
-  total: number | null
-  items: ImageItem[]
-  facets: ImagesFacets | null
-}
-
 export type ImageSort = 'risk_desc' | 'name' | 'pushed_desc' | 'trivy_desc'
 
 export interface ImagesQuery {
@@ -524,12 +510,6 @@ export interface ImageVulnsFacets {
   severity: Partial<Record<TrivySeverity, number>>
   level: Record<ImageLevel, number>
   fixed: { yes: number; no: number }
-}
-
-export interface ImageVulnsResponse {
-  total: number | null
-  items: ImageVulnItem[]
-  facets: ImageVulnsFacets | null
 }
 
 export type ImageVulnSort = 'risk_desc' | 'severity_desc' | 'package' | 'cve'

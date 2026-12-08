@@ -1,7 +1,9 @@
-import { LIST_QUERY_OPTIONS } from '@/api/listCache'
+import { refreshAfterWrite, VM_LIST_QUERY_OPTIONS } from '@/api/listCache'
+import { useRef } from 'react'
 /** Хуки TanStack Query модуля VM. Ключи запросов держим здесь же. */
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, buildQuery, ApiRequestError } from '@/api/client'
+import { api, buildQuery, ApiRequestError, type QueryValue } from '@/api/client'
+import { vmListQueries } from './list'
 import type { ScheduleIn, ScheduleView } from '@/platform/collector/types'
 import { FINDING_SUMMARY_KEY, FINDINGS_MINE_KEY } from '@/platform/findings/queries'
 import type {
@@ -9,12 +11,13 @@ import type {
   HarborView,
   HostDetail,
   ImageDetail,
+  ImageItem,
   ImageRiskCard,
+  ImagesFacets,
   ImagesQuery,
-  ImagesResponse,
   ImageVulnItem,
+  ImageVulnsFacets,
   ImageVulnsQuery,
-  ImageVulnsResponse,
   ImportState,
   Job,
   Overview,
@@ -23,71 +26,50 @@ import type {
   RiskCard,
   SettingsUpdate,
   SettingsView,
+  VulnItem,
+  VulnsFacets,
   VulnsQuery,
-  VulnsResponse,
   Zone,
 } from './types'
 
-export const VULNS_PAGE_SIZE = 200
-export const IMAGES_PAGE_SIZE = 200
-
-export function invalidateData(qc: ReturnType<typeof useQueryClient>) {
+export function invalidateData(qc: ReturnType<typeof useQueryClient>, also: readonly string[] = []) {
   // Импорт и массовая смена меняют и статусы пар: устаревают карточки состояний.
   // Синхронизация Harbor, пересчёт и справочники меняют образы, их находки и риск.
-  for (const key of [
+  void refreshAfterWrite(qc, [
     'vm-vulns', 'vm-overview', 'vm-zones', 'vm-import', 'vm-refs', 'vm-card', 'vm-host', 'finding-state', FINDING_SUMMARY_KEY, FINDINGS_MINE_KEY,
-    'vm-images', 'vm-image', 'vm-image-vulns', 'vm-harbor',
-  ]) {
-    qc.invalidateQueries({ queryKey: [key] })
-  }
+    'vm-images', 'vm-image', 'vm-image-vulns', 'vm-harbor', 'vm-container-images-by-host', 'vm-ksc-vulns', 'vm-cve',
+    ...also,
+  ])
 }
 
-export function useVulns(query: Omit<VulnsQuery, 'limit' | 'offset'>) {
-  return useInfiniteQuery<VulnsResponse, ApiRequestError>({
-    ...LIST_QUERY_OPTIONS,
-    queryKey: ['vm-vulns', query],
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) =>
-      api.get(`/api/vm/vulns${buildQuery({ ...query, limit: VULNS_PAGE_SIZE, offset: pageParam as number })}`, { signal }),
-    getNextPageParam: nextOffset,
-  })
+function useVmList<Row, Facets>(path: string, key: readonly unknown[], query: Record<string, QueryValue>, enabled = true) {
+  const options = vmListQueries<Row, Facets>(path, key, query, enabled)
+  const rows = useInfiniteQuery(options.rows)
+  const counts = useQuery(options.counts)
+  return { rows, counts }
 }
 
-/** Следующая страница по offset: число строк (пар) — только у первой страницы, следующие его не пересчитывают. */
-function nextOffset(last: { items: unknown[] }, pages: { items: unknown[]; total: number | null }[]): number | undefined {
-  const loaded = pages.reduce((sum, page) => sum + page.items.length, 0)
-  return last.items.length > 0 && loaded < (pages[0].total ?? 0) ? loaded : undefined
+export function useVulns(query: Omit<VulnsQuery, 'limit' | 'offset'>, enabled = true) {
+  return useVmList<VulnItem, VulnsFacets>('/api/vm/vulns', ['vm-vulns'], query, enabled)
 }
 
-export function useImages(query: Omit<ImagesQuery, 'limit' | 'offset'>) {
-  return useInfiniteQuery<ImagesResponse, ApiRequestError>({
-    ...LIST_QUERY_OPTIONS,
-    queryKey: ['vm-images', query],
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) =>
-      api.get(`/api/vm/images${buildQuery({ ...query, limit: IMAGES_PAGE_SIZE, offset: pageParam as number })}`, { signal }),
-    getNextPageParam: nextOffset,
-  })
+export function useImages(query: Omit<ImagesQuery, 'limit' | 'offset'>, enabled = true) {
+  return useVmList<ImageItem, ImagesFacets>('/api/vm/images', ['vm-images'], query, enabled)
 }
 
 export function useImage(imageId: number | undefined) {
   return useQuery<ImageDetail, ApiRequestError>({
+    ...VM_LIST_QUERY_OPTIONS,
     queryKey: ['vm-image', imageId],
-    queryFn: () => api.get(`/api/vm/images/${imageId}`),
+    queryFn: ({ signal }) => api.get(`/api/vm/images/${imageId}`, { signal, cache: 'no-store' }),
     enabled: imageId !== undefined,
   })
 }
 
-export function useImageVulns(imageId: number | undefined, query: Omit<ImageVulnsQuery, 'limit' | 'offset'>) {
-  return useInfiniteQuery<ImageVulnsResponse, ApiRequestError>({
-    queryKey: ['vm-image-vulns', imageId, query],
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      api.get(`/api/vm/images/${imageId}/vulns${buildQuery({ ...query, limit: IMAGES_PAGE_SIZE, offset: pageParam as number })}`),
-    getNextPageParam: nextOffset,
-    placeholderData: (prev) => prev,
-    enabled: imageId !== undefined,
-  })
+export function useImageVulns(imageId: number | undefined, query: Omit<ImageVulnsQuery, 'limit' | 'offset'>, enabled = true) {
+  return useVmList<ImageVulnItem, ImageVulnsFacets>(
+    `/api/vm/images/${imageId}/vulns`, ['vm-image-vulns', imageId], query, enabled && imageId !== undefined,
+  )
 }
 
 /**
@@ -167,9 +149,9 @@ export function useHost(hostId: number | undefined) {
 
 export function useOverview(hideMediumLow = false) {
   return useQuery<Overview, ApiRequestError>({
-    ...LIST_QUERY_OPTIONS,
+    ...VM_LIST_QUERY_OPTIONS,
     queryKey: ['vm-overview', hideMediumLow],
-    queryFn: ({ signal }) => api.get(`/api/vm/overview${buildQuery({ hide_medium_low: hideMediumLow || undefined })}`, { signal }),
+    queryFn: ({ signal }) => api.get(`/api/vm/overview${buildQuery({ hide_medium_low: hideMediumLow || undefined })}`, { signal, cache: 'no-store' }),
   })
 }
 
@@ -278,12 +260,16 @@ export function useJobs() {
 
 export function useJob(jobId: number | undefined) {
   const qc = useQueryClient()
+  const lastFinished = useRef<number | undefined>(undefined)
   return useQuery<Job, ApiRequestError>({
     queryKey: ['vm-job', jobId],
-    queryFn: async () => {
-      const job = await api.get<Job>(`/api/vm/jobs/${jobId}`)
-      // Задача завершилась — данные на экранах уже другие.
-      if (job.status !== 'running') invalidateData(qc)
+    queryFn: async ({ queryKey, signal }) => {
+      const job = await api.get<Job>(`/api/vm/jobs/${jobId}`, { signal })
+      const previous = qc.getQueryData<Job>(queryKey)
+      if (!signal.aborted && job.status !== 'running' && lastFinished.current !== job.id) {
+        lastFinished.current = job.id
+        if (!previous || previous.status === 'running') invalidateData(qc)
+      }
       return job
     },
     enabled: jobId !== undefined,

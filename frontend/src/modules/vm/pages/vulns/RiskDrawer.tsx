@@ -15,7 +15,6 @@ interface Props {
   item: VulnItem | null
   onClose: () => void
   /** Статус пары сохранён — список и обзор устарели. */
-  onChanged?: () => void
 }
 
 /** `YYYY-MM-DD` → `ДД.ММ.ГГГГ` без Date: разбор через Date сдвигал бы дату на день западнее UTC. */
@@ -27,7 +26,7 @@ function day(iso: string): string {
  * Карточка пары: работа с находкой (статус пары хост × CVE), формула риска с числами
  * и происхождение каждого члена: вероятность эксплуатации × тяжесть × ценность хоста.
  */
-export function RiskDrawer({ item, onClose, onChanged }: Props) {
+export function RiskDrawer({ item, onClose }: Props) {
   const open = item !== null
   const card = useRiskCard(item?.host_id, item?.cve_id)
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -62,7 +61,7 @@ export function RiskDrawer({ item, onClose, onChanged }: Props) {
 
             <div className="flex-1 overflow-y-auto px-4 py-3 text-xs">
               <div className="mb-4 border-b border-grid pb-4">
-                <FindingWorkBlock module="vm" scopeId={0} findingKey={item.key} title={`${item.cve_id} на ${item.hostname}`} severity={item.level} onChanged={onChanged} />
+                <FindingWorkBlock module="vm" scopeId={0} findingKey={item.key} title={`${item.cve_id} на ${item.hostname}`} severity={item.level} />
               </div>
               {card.isLoading && <div className="flex justify-center py-8"><Spinner /></div>}
               {card.isError && <p className="text-kind-1">Не удалось загрузить карточку расчёта.</p>}

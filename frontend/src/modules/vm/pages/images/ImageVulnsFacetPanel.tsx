@@ -13,7 +13,7 @@ interface Props {
   facets: ImageVulnsFacets | undefined
   filters: ImageVulnFilters
   onToggle: <K extends keyof ImageVulnFilters>(key: K, value: ImageVulnFilters[K]) => void
-  total: number
+  total: number | undefined
 }
 
 /**
@@ -28,12 +28,12 @@ export function ImageVulnsFacetPanel({ facets, filters, onToggle, total }: Props
   return (
     <div className="flex h-full w-64 shrink-0 flex-col overflow-y-auto border-r border-grid bg-surface">
       <div className="border-b border-grid px-4 py-3 text-xs text-text-secondary">
-        Находок <span className="font-mono tabular-nums text-text">{total.toLocaleString('ru-RU')}</span>
+        Находок <span className="font-mono tabular-nums text-text">{total?.toLocaleString('ru-RU') ?? '…'}</span>
       </div>
 
       <Section title="Оценка Trivy">
         {TRIVY_SEVERITIES.map((s: TrivySeverity) => (
-          <Row key={s} active={has(filters.severity, s)} count={facets?.severity[s] ?? 0} onClick={() => pick('severity', s)}>
+          <Row key={s} active={has(filters.severity, s)} count={facets && (facets.severity[s] ?? 0)} onClick={() => pick('severity', s)}>
             <TrivyBadge severity={s} />
           </Row>
         ))}
@@ -41,15 +41,15 @@ export function ImageVulnsFacetPanel({ facets, filters, onToggle, total }: Props
 
       <Section title="Уровень риска">
         {IMAGE_LEVELS.map((l: ImageLevel) => (
-          <Row key={l} active={has(filters.level, l)} count={facets?.level[l] ?? 0} onClick={() => pick('level', l)}>
+          <Row key={l} active={has(filters.level, l)} count={facets && (facets.level[l] ?? 0)} onClick={() => pick('level', l)}>
             {l === 'none' ? <span className="italic">{IMAGE_LEVEL_LABELS[l]}</span> : <span className={LEVEL_TEXT[l]}>{IMAGE_LEVEL_LABELS[l]}</span>}
           </Row>
         ))}
       </Section>
 
       <Section title="Исправление">
-        <Row active={filters.fixed === 'yes'} count={facets?.fixed.yes ?? 0} onClick={() => pickFixed('yes')}>Есть исправленная версия</Row>
-        <Row active={filters.fixed === 'no'} count={facets?.fixed.no ?? 0} onClick={() => pickFixed('no')}>Исправления нет</Row>
+        <Row active={filters.fixed === 'yes'} count={facets?.fixed.yes} onClick={() => pickFixed('yes')}>Есть исправленная версия</Row>
+        <Row active={filters.fixed === 'no'} count={facets?.fixed.no} onClick={() => pickFixed('no')}>Исправления нет</Row>
       </Section>
     </div>
   )
