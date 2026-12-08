@@ -46,7 +46,11 @@ sh download-stools.sh --datasets all --mode full --output ./transfer --lang en -
 
 Данные / Datasets: `all`, `nvd`, `ghsa`, `epss`, `kev`, `exploitdb`, `msf`, `attack` (CVE→ATT&CK/CTID), `news` (RSS/Atom + Telegram), `sigma`, `elastic`, `trivy` (база Trivy для SBOM), `oval` (бюллетени РЕД ОС и Astra Linux).
 
-Периоды / Periods: `1d` — сутки/day; `7d` — неделя/week; `3m` — три календарных месяца/three calendar months. Интервал UTC `(начало, конец]`; более трёх месяцев недопустимо. В полном режиме период не применяется. Один запуск использует общее время окончания для всех выбранных данных.
+Периоды / Periods: `Nd` — произвольное положительное целое число дней/days, `Nm` — календарных месяцев/calendar months. Примеры: `14d`, `45d`, `1m`, `2m`; прежние `1d`, `7d`, `3m` также работают. В меню введите количество, затем выберите `1` — дни или `2` — месяцы; можно сразу ввести `14d` или `2m`.
+Enter a quantity and choose days/months in the menu, or pass `--period 14d` / `-Period 2m` in unattended mode.
+
+Максимум — три календарных месяца. День — ровно 24 часа; месяц отсчитывается по календарю, с переносом на последний день месяца при необходимости. Поэтому допустимый максимум в днях зависит от даты запуска. Превышение отклоняется до загрузки, без округления или обрезки. Интервал UTC `(начало, конец]`; его точные границы сохраняются в `report.json` и журнале. В полном режиме период не применяется. Один запуск использует общее время окончания для всех выбранных данных.
+Maximum: three calendar months. Days are exact 24-hour intervals; months clamp to the last available day. Excessive periods fail before downloads. Exact UTC bounds are recorded in the report/log; full mode ignores the period.
 
 `--quiet` / `-Quiet` исключает меню, вопросы и сообщения прогресса. Обязательны данные, режим и период для обновлений. Ошибки параметров выводятся в stderr; подробности загрузки сохраняются в `run.log` и `report.json`. Exit codes: `0` — успешно/success; `2` — частично/partial; `1` — ошибка/failure.
 
@@ -94,3 +98,7 @@ The Telegram catalog is in `telegram-sources.json`. Posts retain their text, pub
 `--no-proxy` / `-NoProxy` отключает прокси только на время запуска. Настройки ОС не меняются, проверка TLS не отключается. Git использует разрешённый для GitHub прокси; доменная авторизация требует Git с поддержкой Windows SSPI. Тихий режим не запрашивает пароль. Если прокси отклоняет вход, причина фиксируется как ошибка, без зависания на вопросе.
 
 Default proxy configuration honors environment/system settings and bypass rules. Windows HTTP uses the current user's system proxy credentials. Git domain authentication depends on the installed Git/SSPI support. `--no-proxy` / `-NoProxy` changes only this run, never OS settings. TLS verification remains enabled. Credentials are not printed. Quiet runs never prompt for passwords.
+
+
+Период GHSA относится к изменениям файлов в Git-репозитории (`selection: git_tree_diff` в манифесте). Старые дата публикации или каталог год/месяц не означают, что выгружен весь месяц: в ZIP входят только изменённые файлы между закреплёнными ревизиями. Неизменённые соседние записи не включаются; переносы и удаления учитываются. Служебные Git-деревья в локальном кеше не являются содержимым итогового архива.
+GHSA periods select repository file changes between pinned revisions. Older publication dates/year-month directories do not expand the selected window; unchanged files are excluded, moves and removals are tracked. Cached Git tree metadata is separate from the exported advisory payloads.

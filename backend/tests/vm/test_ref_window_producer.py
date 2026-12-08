@@ -44,7 +44,7 @@ def test_day_periods_are_utc_and_invalid_period_fails():
         assert until == now and until.tzinfo is UTC
         assert until - since == timedelta(days=days)
     with pytest.raises(ValueError, match="period"):
-        module.period_bounds("90d", now)
+        module.period_bounds("93d", now)
 
 
 def test_nvd_exact_window_all_cve_years_and_no_export(tmp_path):
@@ -125,7 +125,8 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def test_git_window_exact_diff_move_delete_and_withdrawn_raw(tmp_path):
+@pytest.mark.parametrize("period", ["1d", "2d", "14d", "1m", "2m"])
+def test_git_window_exact_diff_move_delete_and_withdrawn_raw(tmp_path, period):
     module = window_module()
     repo = tmp_path / "remote"
     repo.mkdir()
@@ -133,7 +134,7 @@ def test_git_window_exact_diff_move_delete_and_withdrawn_raw(tmp_path):
     git(repo, "config", "user.email", "fixture@example.invalid")
     git(repo, "config", "user.name", "fixture")
     git(repo, "config", "uploadpack.allowFilter", "true")
-    ids = ["GHSA-2345-2345-2345", "GHSA-3456-3456-3456", "GHSA-4567-4567-4567"]
+    ids = ["GHSA-2345-2345-2345", "GHSA-3456-3456-3456", "GHSA-4567-4567-4567", "GHSA-5678-5678-5678"]
     def put(identifier, reviewed="github-reviewed", withdrawn=False):
         path = Path("advisories") / reviewed / "2026" / "11" / identifier / (identifier + ".json")
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
@@ -154,7 +155,9 @@ def test_git_window_exact_diff_move_delete_and_withdrawn_raw(tmp_path):
     git(repo, "commit", "-qm", "end")
     target = git(repo, "rev-parse", "HEAD")
     now = datetime(2026, 11, 15, tzinfo=UTC)
+    cutoffs = []
     def resolve(at, http, ref):
+        cutoffs.append(at)
         return target if at == now else base
     provider = module.GitWindowSource(tmp_path / "cache", remote=repo.as_uri(), revision_resolver=resolve)
     requested = []
@@ -163,13 +166,15 @@ def test_git_window_exact_diff_move_delete_and_withdrawn_raw(tmp_path):
         assert f"/{target}/advisories/" in url
         return response((repo / ("advisories/" + url.split("/advisories/", 1)[1])).read_bytes())
     output = tmp_path / "w.zip"
-    manifest = module.build_window_bundle(output, ["ghsa"], tmp_path / "cache", now=now, http=http, github=provider)
+    manifest = module.build_window_bundle(output, ["ghsa"], tmp_path / "cache", now=now, period=period, http=http, github=provider)
     entry = manifest["sources"][0]
     assert entry["deleted_ids"] == [ids[1]]
     assert len(requested) == 2
+    assert cutoffs == [now, module.period_bounds(period, now)[0]]
     assert entry["provenance"]["base_revision"] == base
     assert entry["provenance"]["target_revision"] == target
     with zipfile.ZipFile(output) as archive:
+        assert old[3].as_posix() not in archive.namelist()  # Unchanged monthly-directory sibling.
         raw = json.loads(archive.read(old[0].as_posix()))
         assert raw["withdrawn"] and raw["database_specific"]["raw"]
     rule_source = module.GitWindowSource(tmp_path / "rules-cache", remote=repo.as_uri(),
@@ -255,3 +260,39 @@ def test_git_window_accepts_exact_calendar_three_months(tmp_path, since, until):
     changes = provider.changes(start, end, lambda url, headers: pytest.fail("unexpected HTTP request"))
     assert calls == [end, start]
     assert changes.changed == changes.deleted == []
+
+
+@pytest.mark.parametrize("days", [2, 14, 45, 90])
+def test_custom_day_period_is_exact(days):
+    now = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    since, until = window_module().period_bounds(f"{days}d", now)
+    assert until == now and until - since == timedelta(days=days)
+
+
+@pytest.mark.parametrize(("end", "period", "start"), [
+    ("2024-03-31", "1m", "2024-02-29"),
+    ("2025-03-31", "1m", "2025-02-28"),
+    ("2026-01-31", "2m", "2025-11-30"),
+    ("2026-12-08", "2m", "2026-10-08"),
+])
+def test_custom_calendar_month_period(end, period, start):
+    now = datetime.fromisoformat(end).replace(tzinfo=UTC)
+    assert window_module().period_bounds(period, now) == (datetime.fromisoformat(start).replace(tzinfo=UTC), now)
+
+
+def test_day_limit_uses_same_calendar_boundary_as_three_months():
+    module = window_module()
+    end = datetime(2025, 5, 31, tzinfo=UTC)
+    assert module.period_bounds("92d", end) == module.period_bounds("3m", end)
+    with pytest.raises(ValueError):
+        module.period_bounds("91d", datetime(2025, 4, 30, tzinfo=UTC))
+
+
+@pytest.mark.parametrize("period", ["0d", "-1d", "1.5d", "4m", "93d", "2w", "d", "999999999999999999999999d"])
+def test_invalid_custom_period_rejected_before_network_or_files(tmp_path, period):
+    def network(*args):
+        pytest.fail("invalid period must not reach network")
+    target = tmp_path / "new" / "bundle.zip"
+    with pytest.raises(ValueError):
+        window_module().build_window_bundle(target, ["ghsa"], tmp_path / "cache", period=period, http=network)
+    assert not target.parent.exists() and not (tmp_path / "cache").exists()

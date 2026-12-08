@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from ref_window import period_bounds
+
 DATASETS = (
     "nvd",
     "ghsa",
@@ -61,7 +63,12 @@ MESSAGES = {
         "direct": "напрямую",
         "select": "Номера или имена через запятую (all — всё): ",
         "mode_prompt": "full / updates: ",
-        "period_prompt": "1d — день; 7d — неделя; 3m — три календарных месяца: ",
+        "period_prompt": "Количество (или запись 14d / 2m): ",
+        "period_unit_prompt": "Единица: 1 — дни, 2 — месяцы: ",
+        "period_help": "Nd — дни, Nm — календарные месяцы; например 14d, 2m; максимум 3 месяца",
+        "invalid_period": "Период: положительное целое число дней (d) или месяцев (m), не больше трёх календарных месяцев.",
+        "window": "Период UTC (начало исключено, конец включён)",
+        "ghsa_window": "GHSA: изменения файлов между Git-ревизиями за выбранный период. Дата публикации и каталог год/месяц могут быть старше периода.",
         "language_prompt": "ru / en: ",
         "proxy_prompt": "system / direct: ",
         "output_prompt": "Папка: ",
@@ -99,7 +106,12 @@ MESSAGES = {
         "direct": "direct",
         "select": "Numbers or names, comma-separated (all): ",
         "mode_prompt": "full / updates: ",
-        "period_prompt": "1d — day; 7d — week; 3m — three calendar months: ",
+        "period_prompt": "Quantity (or 14d / 2m): ",
+        "period_unit_prompt": "Unit: 1 — days, 2 — months: ",
+        "period_help": "Nd — days, Nm — calendar months; e.g. 14d, 2m; maximum 3 months",
+        "invalid_period": "Period: a positive whole number of days (d) or months (m), no more than three calendar months.",
+        "window": "UTC period (exclusive start, inclusive end)",
+        "ghsa_window": "GHSA: file changes between Git revisions within the selected period. Publication dates and year/month directories may be older than the period.",
         "language_prompt": "ru / en: ",
         "proxy_prompt": "system / direct: ",
         "output_prompt": "Directory: ",
@@ -151,6 +163,13 @@ def selection(value: str) -> tuple[str, ...]:
     return tuple(result)
 
 
+def selected_window(config: Config) -> tuple[dt.datetime, dt.datetime]:
+    try:
+        return period_bounds(config.period, config.as_of)
+    except ValueError:
+        raise ValueError(MESSAGES[config.lang]["invalid_period"]) from None
+
+
 def menu(config: Config, input_fn: Callable[[str], str]) -> Config | None:
     while True:
         m = MESSAGES[config.lang]
@@ -164,8 +183,8 @@ def menu(config: Config, input_fn: Callable[[str], str]) -> Config | None:
         choice = input_fn(m["choice"]).strip().lower()
         try:
             if choice == "0":
-                if config.mode == "updates" and config.period not in ("1d", "7d", "3m"):
-                    raise ValueError("period")
+                if config.mode == "updates":
+                    selected_window(config)
                 return config
             if choice == "q":
                 return None
@@ -180,9 +199,16 @@ def menu(config: Config, input_fn: Callable[[str], str]) -> Config | None:
                 config.mode = value
             elif choice == "3":
                 value = input_fn(m["period_prompt"]).strip().lower()
-                if value not in ("1d", "7d", "3m"):
-                    raise ValueError("period")
+                if re.fullmatch(r"[0-9]+", value):
+                    unit = input_fn(m["period_unit_prompt"]).strip().lower()
+                    value += {"1": "d", "2": "m"}.get(unit, unit)
+                previous = config.period
                 config.period = value
+                try:
+                    selected_window(config)
+                except ValueError:
+                    config.period = previous
+                    raise
             elif choice == "4":
                 value = input_fn(m["output_prompt"]).strip()
                 if not value:
@@ -218,6 +244,11 @@ def safe_error(exc: Exception) -> str:
 def run(config: Config, execute: Callable) -> int:
     m = MESSAGES[config.lang]
     config.as_of = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    window = None
+    if config.mode == "updates":
+        since, until = selected_window(config)
+        window = {"since": since.isoformat().replace("+00:00", "Z"),
+                  "until": until.isoformat().replace("+00:00", "Z")}
     config.output.mkdir(parents=True, exist_ok=True)
     run_dir = Path(
         tempfile.mkdtemp(
@@ -230,6 +261,7 @@ def run(config: Config, execute: Callable) -> int:
         "version": 1,
         "mode": config.mode,
         "period": config.period if config.mode == "updates" else None,
+        "window": window,
         "language": config.lang,
         "generated_at": dt.datetime.now(dt.UTC).isoformat(),
         "proxy": "direct" if config.no_proxy else "system",
@@ -238,6 +270,8 @@ def run(config: Config, execute: Callable) -> int:
     }
     if config.mode == "updates" and set(config.datasets) - {"trivy", "oval"}:
         report["warnings"].append(m["warning"])
+    if "ghsa" in config.datasets and config.mode == "updates":
+        report["warnings"].append(m["ghsa_window"])
     if "news" in config.datasets:
         report["warnings"].append(m["news_limit"])
     if (
@@ -267,6 +301,8 @@ def run(config: Config, execute: Callable) -> int:
                 if not config.quiet:
                     print(message, flush=True)
 
+        if window:
+            progress(f"{m['window']}: {window['since']} — {window['until']}")
         for warning in report["warnings"]:
             progress(warning)
         for name in config.datasets:
@@ -337,7 +373,7 @@ def main(
     parser = Parser(description=m["description"])
     parser.add_argument("--datasets", help="all / " + ",".join(DATASETS))
     parser.add_argument("--mode", choices=("full", "updates"))
-    parser.add_argument("--period", choices=("1d", "7d", "3m"), help=m["period_prompt"])
+    parser.add_argument("--period", type=lambda value: value.strip().lower(), metavar="Nd|Nm", help=m["period_help"])
     parser.add_argument(
         "--output", type=Path, default=Path("stools-downloads"), help=m["output"]
     )

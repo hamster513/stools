@@ -8,7 +8,7 @@ STools: interactive menu or unattended offline download.
 param(
   [string[]]$Datasets = @(),
   [ValidateSet('Full','Updates')][string]$Mode,
-  [ValidateSet('1d','7d','3m')][string]$Period,
+  [string]$Period,
   [string]$Output,
   [ValidateSet('ru','en')][string]$Lang,
   [switch]$Quiet,

@@ -47,9 +47,9 @@ export function ArchiveBatchUpload() {
     <details>
       <summary className="cursor-pointer text-text-secondary">Как подготовить архивы</summary>
       <div className="mt-2 space-y-2 text-text-secondary">
-        <p>Распакуйте комплект на компьютере с интернетом. Нужен Python 3.11+, для обновлений GHSA и правил — Git. Запуск без параметров открывает меню: полный сбор или обновления за день, неделю либо три календарных месяца.</p>
-        <code className="block overflow-x-auto rounded bg-app-bg p-2">sh download-stools.sh --datasets nvd,ghsa,news,trivy,oval --mode updates --period 7d --lang ru --quiet</code>
-        <code className="block overflow-x-auto rounded bg-app-bg p-2">.\download-stools.ps1 -Datasets nvd,ghsa,news,trivy,oval -Mode Updates -Period 7d -Lang ru -Quiet</code>
+        <p>Распакуйте комплект на компьютере с интернетом. Нужен Python 3.11+, для обновлений GHSA и правил — Git. Запуск без параметров открывает меню: полный сбор или обновления за указанное вами число дней или месяцев (максимум три календарных месяца).</p>
+        <code className="block overflow-x-auto rounded bg-app-bg p-2">sh download-stools.sh --datasets nvd,ghsa,news,trivy,oval --mode updates --period 14d --lang ru --quiet</code>
+        <code className="block overflow-x-auto rounded bg-app-bg p-2">.\download-stools.ps1 -Datasets nvd,ghsa,news,trivy,oval -Mode Updates -Period 14d -Lang ru -Quiet</code>
         <p>Для проверки SBOM выберите наборы trivy и oval. После обновления баз STools перепроверяет хосты автоматически.</p>
         <p>Проверьте давность справочников: импорт периода не подтверждает полноту всей базы. Файлы report.json и журналы переносить в STools не нужно.</p>
       </div>

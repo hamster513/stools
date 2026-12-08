@@ -143,3 +143,36 @@ def test_equals_language_option_controls_help(cli, capsys):
         cli.main(["--lang=en", "--help"])
     assert result.value.code == 0
     assert cli.MESSAGES["en"]["description"] in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("period", ["14d", "45d", "1m", "2m"])
+def test_custom_period_cli_records_exact_common_window(cli, tmp_path, capsys, period):
+    from ref_window import period_bounds
+    calls = []
+    def execute(name, config, run_dir, progress):
+        calls.append((name, config.period, config.as_of))
+        return {"status": "ok"}
+    assert cli.main(["--datasets", "nvd,ghsa,news", "--mode", "updates", "--period", period,
+                     "--quiet", "--output", str(tmp_path)], execute=execute,
+                    input_fn=lambda _: pytest.fail("quiet must not prompt")) == 0
+    report = json.loads(next(tmp_path.glob("*/report.json")).read_text())
+    assert len(calls) == 3 and len({c[2] for c in calls}) == 1
+    start, end = period_bounds(period, calls[0][2])
+    assert report["window"] == {"since": start.isoformat().replace("+00:00", "Z"), "until": end.isoformat().replace("+00:00", "Z")}
+    assert report["period"] == period
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(("amount", "unit", "expected"), [("14", "1", "14d"), ("2", "2", "2m")])
+def test_menu_accepts_quantity_and_unit(cli, tmp_path, amount, unit, expected):
+    answers = iter(["3", amount, unit, "0"])
+    config = cli.Config(("ghsa",), "updates", "1d", tmp_path)
+    result = cli.menu(config, lambda _: next(answers))
+    assert result.period == expected
+
+
+def test_full_mode_ignores_period(cli, tmp_path):
+    assert cli.main(["--datasets", "kev", "--mode", "full", "--period", "999m", "--quiet", "--output", str(tmp_path)],
+                    execute=lambda *_: {"status": "ok"}) == 0
+    report = json.loads(next(tmp_path.glob("*/report.json")).read_text())
+    assert report["period"] is None and report.get("window") is None

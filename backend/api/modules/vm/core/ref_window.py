@@ -37,15 +37,21 @@ def period_bounds(period: str, now: datetime | None = None) -> tuple[datetime, d
     if until.tzinfo is None:
         until = until.replace(tzinfo=UTC)
     until = until.astimezone(UTC).replace(microsecond=0)
-    if period in ("1d", "7d"):
-        since = until - timedelta(days=1 if period == "1d" else 7)
-    elif period == "3m":
-        year, month = divmod(until.year * 12 + until.month - 4, 12)
-        month += 1
-        since = until.replace(year=year, month=month,
-                              day=min(until.day, calendar.monthrange(year, month)[1]))
-    else:
-        raise ValueError("period must be 1d, 7d, or 3m")
+    match = re.fullmatch(r"([1-9][0-9]{0,2})([dm])", period or "")
+    if match is None:
+        raise ValueError("period must be positive Nd or Nm, up to three calendar months")
+    amount, unit = int(match[1]), match[2]
+    if amount > (92 if unit == "d" else 3):
+        raise ValueError("period cannot exceed three calendar months")
+
+    def months_before(count: int) -> datetime:
+        year, month = divmod(until.year * 12 + until.month - 1 - count, 12)
+        return until.replace(year=year, month=month + 1,
+                             day=min(until.day, calendar.monthrange(year, month + 1)[1]))
+
+    since = until - timedelta(days=amount) if unit == "d" else months_before(amount)
+    if since < months_before(3):
+        raise ValueError("period cannot exceed three calendar months")
     return since, until
 
 
@@ -230,7 +236,8 @@ def build_window_bundle(
                     changes = provider.changes(since, until, http)
                     files, deleted = shared._ghsa_payloads(changes.target_revision, changes.changed, changes.deleted, http, payloads)
                     provenance.update({"repository": provider.remote, "ref": provider.ref,
-                        "base_revision": changes.base_revision, "target_revision": changes.target_revision, "bounds": "(since,until]"})
+                        "base_revision": changes.base_revision, "target_revision": changes.target_revision,
+                        "selection": "git_tree_diff", "bounds": "(since,until]"})
                 else:
                     target, files, deleted = shared._snapshots(name, _snapshot_base(snapshot_cache, name), http, payloads, snapshot_cache / name)
                     shared.validate_checkpoint(name, target)
