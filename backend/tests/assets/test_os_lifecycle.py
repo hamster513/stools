@@ -169,3 +169,42 @@ def test_read_write_permissions_and_contract_bound_to_release(db_session, client
     assert write.put(path + "/os-support", json={**payload, "confirmed": True}).status_code == 422
     info = write.put(path + "/os-support", json={**payload, "confirmed": None}).json()["os_lifecycle"]
     assert info["status"] == "unknown" and "risk_floor" not in info
+
+
+def test_missing_version_differs_from_unknown_lifecycle(db_session, client_as):
+    db = db_session
+    now = dt.datetime.now(dt.UTC)
+
+    def observe(source, name, os_name, version=""):
+        host, _ = apply_observation(db, Observed(source, name, name=name, fqdn=name + ".example.test",
+                                    os=os_name, extra={"os_version": version}, seen_at=now))
+        db.flush()
+        return host.id
+
+    blank = observe("vm", "blank", "Linux x86_64")
+    reported = observe("vm", "unmapped", "ExampleOS", "17.3")
+    fallback = observe("vm", "fallback", "Linux")
+    assert observe("ad", "fallback", "Debian", "12.5") == fallback
+    gone = observe("vm", "gone", "Linux")
+    old = AssetObservation(asset_id=gone, source="ad", source_key="retired", os="Debian 12",
+                           seen_at=now, gone_at=now)
+    db.add(old)
+    db.commit()
+    refresh(db, now=now)
+    db.commit()
+    generation = ready_generation(db, now)
+    assert generation
+    only_missing = {"os_version_missing": True, "os_support": frozenset({"unknown"})}
+    for filters in ({}, only_missing, {**only_missing, "q": "blank"}):
+        query = Query(db, generation, **filters)
+        assert (query.page(query.ids(), now), *query.facets()) == _legacy_list_assets(db, now=now, **filters)
+    filtered = Query(db, generation, **only_missing)
+    total, facets = filtered.facets()
+    assert set(filtered.ids()) == {blank, gone}
+    assert total == facets["os_version_missing"] == 2
+    assert set(Query(db, generation).ids()) == {blank, reported, fallback, gone}
+    api = client_as({"assets": "read"})
+    assert api.get("/api/assets/assets", params={"os_version_missing": True}).json()["total"] == 2
+    assert observe("ad", "blank", "Windows 11 Pro 24H2") == blank
+    db.commit()
+    assert api.get("/api/assets/assets", params={"os_version_missing": True}).json()["total"] == 1

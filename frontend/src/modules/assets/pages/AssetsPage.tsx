@@ -17,6 +17,7 @@ import {
   LAPS_VALUES,
   OS_SUPPORT_LABELS,
   OS_SUPPORT_VALUES,
+  OS_VERSION_MISSING_LABEL,
   PLACEMENT_LABELS,
   PLACEMENTS,
   SOURCE_LABELS,
@@ -247,6 +248,13 @@ function FacetPanel({ facets, zones, inventory, networkCards, filters, onToggle,
         {OS_SUPPORT_VALUES.map((v) => (
           <FacetRow key={v} active={has(filters.os_support, v)} count={facets?.os_support?.[v]} onClick={() => pick('os_support', v)}>{OS_SUPPORT_LABELS[v]}</FacetRow>
         ))}
+      </FacetSection>
+      <FacetSection title="Версия ОС">
+        <FacetRow active={!!filters.os_version_missing} count={facets?.os_version_missing} noCount={facets?.os_version_missing == null}
+          onClick={() => onToggle('os_version_missing', filters.os_version_missing ? undefined : true)}>
+          <span className="block whitespace-normal">{OS_VERSION_MISSING_LABEL}</span>
+        </FacetRow>
+        <p className="px-2 text-xs text-text-secondary">По данным VM, AD и InventoryFeed.</p>
       </FacetSection>
       <FacetSection title="Критичность">
         {([...CRITICALITIES, 'none'] as const).map((c) => (
@@ -503,7 +511,7 @@ export function AssetsPage() {
   const { navigate } = useRouter()
   const client = useQueryClient()
   const [returnSelection] = useState(() => readViewState<ReturnSelection>(client, window.history.state?.assetContainersReturn))
-  const [filters, setFilters] = useListState<Filters>('assets-list:filters', () => ({
+  const [savedFilters, setFilters] = useListState<Filters>('assets-list:filters', () => ({
     ...Object.fromEntries(Object.keys(INVENTORY_FILTERS).map(key => [key, params.getAll(key).length ? params.getAll(key) : undefined])),
     source_has: listFrom<AssetSource>(params, 'source_has', SOURCES),
     source_missing: listFrom<AssetSource>(params, 'source_missing', SOURCES),
@@ -518,6 +526,8 @@ export function AssetsPage() {
     ad_snapshot: snapshotFrom(params),
     ad_cell: params.get('ad_cell') ?? undefined,
   }), params.size === 0)
+  const missingVersion = params.get('os_version_missing') === 'true' || undefined
+  const filters = useMemo<Filters>(() => ({ ...savedFilters, os_version_missing: missingVersion }), [savedFilters, missingVersion])
   const [disc, setDisc] = useListState<DiscFilters>('assets-list:disc', () => discFromParams(params), params.size === 0)
   const [searchInput, setSearchInput] = useListState('assets-list:searchInput', params.get('q') ?? '', params.size === 0)
   const [tagInput, setTagInput] = useListState('assets-list:tagInput', params.get('tag') ?? '', params.size === 0)
@@ -573,8 +583,16 @@ export function AssetsPage() {
   const selected: AssetItem | null = items[selectedIndex] ?? null
   const networkCards = useNetworkCards(filters.network_id ?? [])
 
-  function toggle<K extends keyof Filters>(key: K, value: Filters[K]) { setFilters((prev) => ({ ...prev, [key]: value })) }
-  // Страница не пишет фильтры в адрес: ячейка снимается и из адреса, иначе вернётся после перезагрузки.
+  function toggle<K extends keyof Filters>(key: K, value: Filters[K]) {
+    if (key === 'os_version_missing') {
+      const search = buildQuery({ ...queryArgs, q: searchInput, tag: tagInput.trim(), os_version_missing: value === true || undefined,
+        asset: params.get('asset') ?? undefined })
+      navigate('/assets/list' + search, { replace: true })
+      return
+    }
+    setFilters((prev) => ({ ...prev, [key]: value }))
+  }
+  // Снятая ячейка AD должна исчезнуть и из прямой ссылки.
   function dropAdFromUrl() {
     if (!params.has('ad_snapshot') && !params.has('ad_cell')) return
     const rest = new URLSearchParams(params)
@@ -583,7 +601,10 @@ export function AssetsPage() {
     navigate(`/assets/list${rest.size ? `?${rest}` : ''}`, { replace: true })
   }
   function clearAd() { setFilters((prev) => ({ ...prev, ad_snapshot: undefined, ad_cell: undefined })); dropAdFromUrl() }
-  function clearAll() { setFilters({}); setDisc({}); setSearchInput(''); setTagInput(''); dropAdFromUrl() }
+  function clearAll() {
+    setFilters({}); setDisc({}); setSearchInput(''); setTagInput('')
+    if (params.size) navigate('/assets/list' + buildQuery({ asset: params.get('asset') ?? undefined }), { replace: true })
+  }
   function check(index: number, range: boolean) {
     const from = range && lastChecked.current !== null ? lastChecked.current : index
     const on = !checked.has(items[index].id)
@@ -608,6 +629,7 @@ export function AssetsPage() {
     ...valueChips('Источника нет', filters.source_missing, (s) => SOURCE_LABELS[s], (v) => toggle('source_missing', v)),
     ...valueChips('Критичность', filters.criticality, (c) => CRITICALITY_LABELS[c], (v) => toggle('criticality', v)),
     ...valueChips('Поддержка ОС', filters.os_support, (v) => OS_SUPPORT_LABELS[v], (v) => toggle('os_support', v)),
+    ...(filters.os_version_missing ? [{ label: OS_VERSION_MISSING_LABEL, clear: () => toggle('os_version_missing', undefined) }] : []),
     ...valueChips('LAPS', filters.laps, (v) => LAPS_LABELS[v], (v) => toggle('laps', v)),
     ...valueChips('Кластер', filters.cluster, (v) => CLUSTER_LABELS[v], (v) => toggle('cluster', v)),
     ...valueChips('Расположение', filters.placement, (p) => PLACEMENT_LABELS[p as Placement] ?? p, (v) => toggle('placement', v)),

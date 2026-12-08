@@ -31,6 +31,12 @@ def save_identity(db: Session, asset_id: int, product: str, key: str, *, version
                          i.version_reported != stmt.excluded.version_reported)))
 
 
+def missing_version(asset_id: Any) -> Any:
+    """No active VM/AD/InventoryFeed reported a release, regardless of calendar coverage."""
+    i = LifecycleIdentity
+    return ~select(1).select_from(i).where(i.asset_id == asset_id, i.version_reported.is_(True)).exists()
+
+
 def states_query(as_of: dt.date | None = None) -> Any:
     day = literal(as_of) if as_of else func.current_date()
     r, a, e = LifecycleRelease, LifecycleAlias, LifecycleEntitlement

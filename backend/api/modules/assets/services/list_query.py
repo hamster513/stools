@@ -25,11 +25,13 @@ def _data(generation: str, *, inventory_values: Any, inventory: dict[str, frozen
           source_missing: frozenset[str] | None = None, network_id: frozenset[int] | None = None,
           zone: frozenset[str] | None = None, placement: frozenset[str] | None = None, tag: str | None = None,
           criticality: frozenset[str] | None = None, laps: frozenset[str] | None = None,
-          os_support: frozenset[str] | None = None,
+          os_support: frozenset[str] | None = None, os_version_missing: bool = False,
           cluster: frozenset[str] | None = None, ad_keys: frozenset[str] | None = None) -> Any:
     stmt = select(Entry).where(Entry.generation == generation)
     if os_support:
         stmt = stmt.where(Entry.asset_id.in_(os_lifecycle.ids_for_status(os_support)))
+    if os_version_missing:
+        stmt = stmt.where(os_lifecycle.missing_version(Entry.asset_id))
     stmt = stmt.where(*inventory_filters.predicates(inventory_values, Entry.asset_id, inventory))
     if source_has:
         stmt = stmt.where(Entry.sources.overlap(sorted(source_has)))
@@ -106,6 +108,8 @@ class Query:
         p, f = self.passed, self.findings
         counts = [select(literal("total").label("facet"), literal("").label("value"), func.count().label("n")).select_from(p)]
         lifecycle = os_lifecycle.states_query().subquery()
+        counts.append(select(literal("os_version_missing"), literal(""), func.count()).select_from(p)
+                      .where(os_lifecycle.missing_version(p.c.asset_id)))
         counts.append(select(literal("os_support"), lifecycle.c.status, func.count()).select_from(
             p.join(lifecycle, lifecycle.c.asset_id == p.c.asset_id)).group_by(lifecycle.c.status))
         for name, col, predicate in (("zone", p.c.zone, p.c.zone != ""), ("placement", p.c.placement, true()),
@@ -136,7 +140,7 @@ class Query:
         for kind, value, count in self.db.execute(union_all(*counts)):
             if kind == "total":
                 total = count
-            elif kind == "disc_overdue":
+            elif kind in ("disc_overdue", "os_version_missing"):
                 facets[kind] = count
             elif kind in inventory_filters.FIELDS:
                 facets["inventory"][kind][value] = count
@@ -187,6 +191,7 @@ def start_snapshot(db: Session) -> None:
 
 def export_items(db: Session, **filters: Any) -> Iterator[dict[str, Any]]:
     """Stable snapshot and one connection for the entire download."""
+    from api.modules.assets.services.export_owners import page_owners
     from api.modules.assets.services.read_model import private_export_generation
     from api.timeutil import utcnow
     start_snapshot(db)
@@ -196,7 +201,12 @@ def export_items(db: Session, **filters: Any) -> Iterator[dict[str, Any]]:
         query = Query(db, generation, **filters)
         offset = 0
         while ids := query.ids(limit=500, offset=offset):
-            yield from query.page(ids, now)
+            items = query.page(ids, now)
+            if filters.get("os_version_missing"):
+                owners = page_owners(db, ids)
+                for item in items:
+                    item.update(owners.get(item["id"], {}))
+            yield from items
             offset += len(ids)
     finally:
         db.rollback()  # Also drops private tables when the client closes the stream early.

@@ -138,6 +138,7 @@ export type InventoryFilters = Partial<Record<InventoryFilterKey, string[]>>
 
 export interface AssetsFacets {
   os_support?: Record<OsSupport, number>
+  os_version_missing?: number
   inventory: Record<InventoryFilterKey, Record<string, number>>
   source: Record<AssetSource, number>
   /** Активы с расхождением кода под статусами фильтра (без фильтра — учитываемые в подсчётах). */
@@ -184,6 +185,7 @@ export interface AdCellCheck {
 
 export interface AssetsQuery extends InventoryFilters {
   os_support?: OsSupport[]
+  os_version_missing?: true
   q?: string
   /** Многозначные фасеты уходят повторением ключа (buildQuery): внутри фасета «ИЛИ». */
   source_has?: AssetSource[]

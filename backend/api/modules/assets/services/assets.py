@@ -707,6 +707,7 @@ def _pick(
     tag: str | None = None,
     criticality: frozenset[str] | None = None,
     os_support: frozenset[str] | None = None,
+    os_version_missing: bool = False,
     laps: frozenset[str] | None = None,
     cluster: frozenset[str] | None = None,
     ad_keys: frozenset[str] | None = None,
@@ -725,6 +726,8 @@ def _pick(
     stmt = select(Asset).where(Asset.merged_into.is_(None))
     if os_support:
         stmt = stmt.where(Asset.id.in_(os_lifecycle.ids_for_status(os_support)))
+    if os_version_missing:
+        stmt = stmt.where(os_lifecycle.missing_version(Asset.id))
     if inventory:
         stmt = stmt.where(*inventory_filters.predicates(inventory_filters.current(), Asset.id, inventory))
     assets = list(db.scalars(stmt))
@@ -908,8 +911,10 @@ def _legacy_list_assets(
     from api.modules.assets.services import inventory_filters
     facets["inventory"] = inventory_filters.facets(db, [asset.id for asset, _, _ in picked])
     lifecycle = os_lifecycle.status_by_asset(db, [a.id for a, _, _ in picked])
-    for state, _ in lifecycle.values():
+    facets["os_version_missing"] = 0
+    for state, missing in lifecycle.values():
         facets["os_support"][state] += 1
+        facets["os_version_missing"] += int(missing)
     picked.sort(key=lambda t: (t[0].name_key or normalize_fqdn(t[0].fqdn) or "~", t[0].ip, t[0].id))
     stale_days = int(settings["stale_days"])
     page = []

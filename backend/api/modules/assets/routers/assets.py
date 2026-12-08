@@ -175,6 +175,7 @@ def _filters(
     tag: str | None = None,
     criticality: QueryList = None,
     os_support: QueryList = None,
+    os_version_missing: bool = False,
     laps: QueryList = None,
     cluster: QueryList = None,
     inventory_cie_build: QueryList = None,
@@ -220,7 +221,8 @@ def _filters(
            for values in inventory.values()):
         raise HTTPException(422, "InventoryFeed: до 100 значений на поле, до 512 символов, без NUL")
     return {
-        "inventory": inventory, "q": q, **picked, "network_id": multi_int(network_id), "tag": tag,
+        "inventory": inventory, "q": q, **picked, "os_version_missing": os_version_missing,
+        "network_id": multi_int(network_id), "tag": tag,
         "disc_status": disc_status, "assignee": assignee, "overdue": overdue,
         "ad_keys": ad.computers if ad is not None else None,
     }
@@ -270,6 +272,13 @@ EXPORT_COLUMNS = [
     Column("sources", "Источники"), Column("last_seen", "Виден"), Column("discrepancies", "Расхождения"),
 ]
 
+MISSING_VERSION_EXPORT_COLUMNS = [
+    Column("asset_id", "ID актива"), Column("host", "FQDN / имя хоста"),
+    Column("primary_owner", "Основной владелец (InventoryFeed)"),
+    Column("secondary_owner", "Резервный владелец (InventoryFeed)"),
+    Column("device_owner", "Владелец устройства (KSC)"), *EXPORT_COLUMNS[1:],
+]
+
 
 @router.get("/assets/export")
 def export_assets(
@@ -281,14 +290,17 @@ def export_assets(
     """Активы под фильтрами списка, в его порядке — тот же отбор (`list_assets`) без страницы."""
     from api.modules.assets.services.list_query import export_items
     items = export_items(db, login=user.login, **filters)
+    columns = MISSING_VERSION_EXPORT_COLUMNS if filters.get("os_version_missing") else EXPORT_COLUMNS
     rows = (
-        {"name": a["name"], "ip": a["ip"], "network": a["network"]["cidr"] if a["network"] else None,
+        {"asset_id": a["id"], "name": a["name"], "host": a["fqdn"] or a["name"] or a["ip"],
+         "primary_owner": a.get("primary_owner"), "secondary_owner": a.get("secondary_owner"),
+         "device_owner": a.get("device_owner"), "ip": a["ip"], "network": a["network"]["cidr"] if a["network"] else None,
          "zone": a["network"]["zone"] if a["network"] else None, "os": a["os"],
          "sources": ", ".join(SOURCE_TITLES.get(src["source"], src["source"]) for src in a["sources"]),
          "last_seen": dt.datetime.fromisoformat(a["last_seen"]) if a["last_seen"] else None, "discrepancies": a["discrepancy_count"]}
         for a in items
     )
-    return export_response(fmt, EXPORT_COLUMNS, rows, module="assets", name="assets")
+    return export_response(fmt, columns, rows, module="assets", name="assets")
 
 
 @router.post("/assets/bulk")
