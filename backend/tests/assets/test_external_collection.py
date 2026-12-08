@@ -2,9 +2,9 @@ import datetime as dt
 import io
 import json
 import stat
+import sys
 import uuid
 import zipfile
-from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
@@ -49,8 +49,7 @@ def upload(client, manifest, report):
 
 
 @pytest.fixture
-def scope(db_session, client_as, monkeypatch):
-    monkeypatch.setattr(external_collection, 'ROOT', Path('/ops/web_stack_fingerprint'))
+def scope(db_session, client_as):
     now = utcnow()
     db_session.add(AssetExternalDomain(name='web.example.org', dns={'zone': 'example.org', 'records': {}, 'errors': []},
         sources=[{'hostname': 'private-origin', 'snapshot_id': 123}], checked_at=now, verified_at=now, partial=False))
@@ -200,8 +199,7 @@ def test_untrusted_zip_rejected(scope, bad):
         parse(b'PKbroken' if bad == 'damaged' else zip_bytes(entries))
 
 
-def test_no_domains_prepare_is_clear(client_as, monkeypatch):
-    monkeypatch.setattr(external_collection, 'ROOT', Path('/ops/web_stack_fingerprint'))
+def test_no_domains_prepare_is_clear(client_as):
     response = client_as({'assets': 'write'}).post('/api/assets/external-domains/collection/prepare')
     assert response.status_code == 422
 
@@ -213,6 +211,6 @@ def test_downloaded_start_script_dry_run(scope, tmp_path):
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         archive.extractall(tmp_path)
     # Alpine API test image has Python; the shell entry is checked separately on Bash.
-    process = subprocess.run(['python', str(tmp_path / 'scanner/collect_bundle.py'), '--dry-run'], capture_output=True, text=True, check=False)
+    process = subprocess.run([sys.executable, str(tmp_path / 'scanner/collect_bundle.py'), '--dry-run'], capture_output=True, text=True, check=False)
     assert process.returncode == 0, process.stderr
     assert json.loads(process.stdout)['targets'] == 2
