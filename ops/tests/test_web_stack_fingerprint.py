@@ -254,7 +254,7 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(results["sites"][1]["error"], "request_budget_exhausted")
 
     def test_browser_unavailable_does_not_make_requests(self):
-        with patch.dict(sys.modules, {"playwright": None}):
+        with patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
             results = scan_urls(
                 [self.base + "/known"], Config(min_interval_seconds=0), browser=True
             )

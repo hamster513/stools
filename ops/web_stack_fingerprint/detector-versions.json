@@ -1,0 +1,28 @@
+{
+  "enthec": {
+    "revision": "9948b9c03c5af51d77c5db040f0d9302e3288000",
+    "url": "https://github.com/enthec/webappanalyzer",
+    "technologies": 7719
+  },
+  "wappalyzer": {
+    "version": "6.10.66",
+    "url": "https://www.npmjs.com/package/wappalyzer/v/6.10.66"
+  },
+  "retirejs": {
+    "version": "6.1.0",
+    "database_revision": "d85a8a0ca29f81360362993101c5072ef7556a51",
+    "url": "https://github.com/RetireJS/retire.js"
+  },
+  "playwright": {
+    "version": "1.65.1"
+  },
+  "sha256": {
+    "enthec-technologies.json": "fe5431df8c869366a0cf7616050863755bb88677ba3e28d751e885ccba33f051",
+    "LICENSE-Enthec-GPL-3.0.txt": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "retire-db.json": "3e8670a0e88503075d388de1fecd9ee207b35791b8cb8215dd5df58468711fe9",
+    "retire-core.cjs": "1ded48d2aa6674725381b29c6d9093e02e856cdc601705ebbe496c5b79eb1ca3",
+    "LICENSE-Retire-Apache-2.0.txt": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "LICENSE-Wappalyzer-GPL-3.0.txt": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "wappalyzer-core.cjs": "9888f3445d88b997669132da5c134b688979e4e7cf48b078454bc3ca30b51756"
+  }
+}

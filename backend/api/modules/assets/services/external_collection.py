@@ -20,7 +20,8 @@ from api.modules.assets.models import AssetExternalDomain as Domain
 from api.timeutil import utcnow
 
 FILES = ('scanner.py', 'fingerprint.py', 'tls_info.py', 'replay_runner.py', 'config.safe.yaml',
-         'requirements-orchestrator.txt', 'collect_bundle.py', 'start.sh', 'requirements-start.txt')
+         'requirements-orchestrator.txt', 'collect_bundle.py', 'start.sh', 'requirements-start.txt',
+         'enthec-technologies.json', 'detector-versions.json', 'detector_bridge.py', 'LICENSE-Enthec-GPL-3.0.txt', 'retire-db.json', 'detector_adapter.cjs', 'retire-core.cjs', 'LICENSE-Retire-Apache-2.0.txt', 'LICENSE-Wappalyzer-GPL-3.0.txt', 'wappalyzer-core.cjs', 'browser_probes.js')
 ROOT = Path('/opt/stools/web_stack_fingerprint')
 if not ROOT.is_dir():
     ROOT = Path(__file__).resolve().parents[5] / 'ops/web_stack_fingerprint'
@@ -51,7 +52,7 @@ def prepare(db: Session, login: str):
         'start.sh — запуск; scanner/ — служебные файлы, не изменяйте и не перемещайте их.\n'
         'Итоговый архив появится рядом со start.sh; рабочие данные остаются в scanner/runs/.\n'
         'Ctrl+C сохраняет частичные результаты. Повторный запуск создаёт новый отчёт.\n'
-        'Проверяются только выданные HTTP/HTTPS-адреса. Учётных данных в комплекте нет.\n').encode()
+        'Проверяются выданные HTTP/HTTPS-адреса и подключённые ими скрипты с разрешённых CDN.\nУчётных данных в комплекте нет.\n').encode()
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
         for name, data in contents.items():
             info = zipfile.ZipInfo(name); info.create_system = 3

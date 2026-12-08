@@ -26,3 +26,14 @@
 **/__pycache__/**
 **/*.pyc
 **/.env*
+!ops/web_stack_fingerprint/enthec-technologies.json
+!ops/web_stack_fingerprint/detector-versions.json
+!ops/web_stack_fingerprint/detector_bridge.py
+!ops/web_stack_fingerprint/LICENSE-Enthec-GPL-3.0.txt
+!ops/web_stack_fingerprint/retire-db.json
+!ops/web_stack_fingerprint/detector_adapter.cjs
+!ops/web_stack_fingerprint/retire-core.cjs
+!ops/web_stack_fingerprint/LICENSE-Retire-Apache-2.0.txt
+!ops/web_stack_fingerprint/LICENSE-Wappalyzer-GPL-3.0.txt
+!ops/web_stack_fingerprint/wappalyzer-core.cjs
+!ops/web_stack_fingerprint/browser_probes.js

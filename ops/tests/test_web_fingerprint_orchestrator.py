@@ -79,7 +79,8 @@ def settings(**overrides):
         timeout_seconds=2,
         min_interval_seconds=0,
     )
-    return Settings(request=request, allowed_cidrs=("127.0.0.0/8",), **overrides)
+    options = {"enable_browser": False, "enable_retirejs": False, **overrides}
+    return Settings(request=request, allowed_cidrs=("127.0.0.0/8",), **options)
 
 
 class OrchestratorTests(unittest.TestCase):
@@ -202,6 +203,21 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(FixtureHandler.paths, ["/with-scripts", "/bad.js"])
         self.assertEqual(replay_calls, [False, True])
         self.assertEqual(result["http_requests"], 2)
+
+    def test_detected_cms_still_downloads_javascript(self):
+        baseline = settings()
+        request = Config(**{**baseline.request.__dict__, "max_script_fetches": 2})
+        result = scan_urls([self.base + "/with-scripts"], Settings(request=request, allowed_cidrs=("127.0.0.0/8",)), replay=self.replay)
+        self.assertEqual(FixtureHandler.paths, ["/with-scripts", "/bad.js", "/good.js"])
+        self.assertEqual(len(self.replay_calls), 2)
+        self.assertIn("Nextcloud", [x["name"] for x in result["sites"][0]["technologies"]])
+
+    def test_static_detection_survives_dom_replacement(self):
+        def replay(response, _settings):
+            technologies = [{"name": "React", "version": "18.3.1"}] if response.get("_adaptive") else [{"name": "WordPress", "version": "6.7.1"}]
+            return {"tools": {"enthec": {"technologies": technologies}}}
+        result = scan_urls([self.base + "/with-scripts"], settings(enable_browser=True), replay=replay)
+        self.assertEqual({x["name"] for x in result["sites"][0]["technologies"]}, {"WordPress", "React"})
 
     def test_other_port_redirect_is_blocked_before_request(self):
         result = scan_urls([self.base + "/other-port"], settings(), replay=self.replay)

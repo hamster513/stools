@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from detector_bridge import ROOT, run_detectors
+
 MAX_INPUT_BYTES = 32 * 1024 * 1024
 MAX_TOOL_OUTPUT_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 512 * 1024
@@ -201,11 +203,12 @@ def _render_browser(request, body, timeout):
     ):
         return {"error": "invalid_original_url"}
     try:
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
         from playwright.sync_api import sync_playwright
     except ImportError:
         return {"error": "playwright_unavailable"}
     resources = {original_url: (body, "text/html")}
-    for item in request.get("scripts", [])[:3]:
+    for item in request.get("scripts", [])[:12]:
         if not isinstance(item, dict) or not isinstance(item.get("url"), str):
             continue
         try:
@@ -215,10 +218,19 @@ def _render_browser(request, body, timeout):
         if len(script) <= 5 * 1024 * 1024:
             resources[item["url"]] = (script, "application/javascript")
 
+    blocked_resources = set()
+
     def route_request(route):
         method = route.request.method
         resource = resources.get(route.request.url)
         if method not in ("GET", "HEAD") or resource is None:
+            if len(blocked_resources) < 200:
+                parts = urlsplit(route.request.url)
+                blocked_resources.add(
+                    parts._replace(
+                        query="", fragment="", netloc=parts.hostname or ""
+                    ).geturl()
+                )
             route.abort()
             return
         payload, content_type = resource
@@ -231,7 +243,6 @@ def _render_browser(request, body, timeout):
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
-                executable_path="/usr/bin/chromium",
                 headless=True,
                 args=["--no-sandbox", "--disable-background-networking"],
                 timeout=timeout * 1000,
@@ -246,7 +257,37 @@ def _render_browser(request, body, timeout):
                 page.goto(
                     original_url, wait_until="domcontentloaded", timeout=timeout * 1000
                 )
-                page.wait_for_timeout(500)
+                observations_timeout = False
+                try:
+                    page.wait_for_load_state(
+                        "networkidle", timeout=min(timeout * 1000, 3000)
+                    )
+                except PlaywrightTimeoutError:
+                    observations_timeout = True
+                observations = {}
+                if request.get("enthec"):
+                    technologies = json.loads(
+                        (ROOT / "enthec-technologies.json").read_text()
+                    )["technologies"]
+                    probes = {
+                        name: {
+                            key: value
+                            for key, value in rule.items()
+                            if key in ("js", "dom")
+                        }
+                        for name, rule in technologies.items()
+                        if rule.get("js") or rule.get("dom")
+                    }
+                    observations = page.evaluate(
+                        (ROOT / "browser_probes.js").read_text(), probes
+                    )
+                from importlib.metadata import version
+
+                runtime = {
+                    "playwright": version("playwright"),
+                    "chromium": browser.version,
+                    "settle_timeout": observations_timeout,
+                }
                 html = page.content()
                 title = page.title()[:200]
                 context.close()
@@ -255,7 +296,13 @@ def _render_browser(request, body, timeout):
         encoded = html.encode("utf-8")
         if len(encoded) > 5 * 1024 * 1024:
             return {"error": "dom_limit"}
-        return {"html": encoded, "title": title}
+        return {
+            "html": encoded,
+            "title": title,
+            "observations": observations,
+            "runtime": runtime,
+            "blocked_resources": sorted(blocked_resources),
+        }
     except Exception as exc:  # noqa: BLE001 - optional browser failures become partial results
         return {"error": "browser_" + type(exc).__name__}
 
@@ -319,6 +366,8 @@ def main():
     thread.start()
     url = f"http://127.0.0.1:{server.server_port}/"
     result = {"tools": {}, "replay_requests": {}}
+    detector_body = body
+    observations = None
     try:
         with tempfile.TemporaryDirectory() as home:
             env = _clean_env(home)
@@ -354,11 +403,20 @@ def main():
                     result["tools"]["browser"] = rendered
                 else:
                     ReplayHandler.cached_body = rendered["html"]
+                    detector_body = rendered["html"]
+                    observations = rendered.get("observations")
                     result["tools"]["browser"] = {
                         "status": "completed",
                         "title": rendered["title"],
+                        "runtime": rendered["runtime"],
+                        "blocked_resources": rendered["blocked_resources"],
+                        "observations_truncated": bool(
+                            (observations or {}).get("truncated")
+                        ),
                     }
                     for name in ("httpx", "whatweb"):
+                        if not request.get("enable_" + name, True):
+                            continue
                         if name == "httpx":
                             tool_result, hits = _run_httpx(
                                 url,
@@ -379,6 +437,9 @@ def main():
                             )
                         result["tools"][name + "_dom"] = tool_result
                         result["replay_requests"][name + "_dom"] = hits
+            result["tools"].update(
+                run_detectors(request, detector_body, observations, timeout)
+            )
     except OSError as exc:
         result["error"] = type(exc).__name__
     finally:

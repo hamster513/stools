@@ -85,13 +85,28 @@ class Settings:
     enable_httpx: bool = True
     enable_whatweb: bool = True
     enable_browser: bool = True
-    enable_retirejs: bool = False
+    enable_retirejs: bool = True
+    enable_enthec: bool = True
+    allowed_script_hosts: tuple[str, ...] = (
+        "cdn.jsdelivr.net",
+        "cdnjs.cloudflare.com",
+        "code.jquery.com",
+        "ajax.googleapis.com",
+        "unpkg.com",
+    )
 
     def __post_init__(self):
         if self.max_total_bytes < 1 or self.max_duration_per_site <= 0:
             raise ValueError("byte and duration limits must be positive")
         if not 1 <= self.tool_timeout_seconds <= 30:
             raise ValueError("tool_timeout_seconds must be between 1 and 30")
+        if len(self.allowed_script_hosts) > 32 or any(
+            not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", host)
+            for host in self.allowed_script_hosts
+        ):
+            raise ValueError(
+                "allowed_script_hosts must contain at most 32 exact hostnames"
+            )
         for cidr in self.allowed_cidrs:
             ipaddress.ip_network(cidr, strict=False)
 
@@ -103,7 +118,7 @@ def default_settings():
             max_total_requests=3000,
             max_requests_per_site=30,
             max_redirects=2,
-            max_script_fetches=3,
+            max_script_fetches=12,
             max_body_bytes=5 * 1024 * 1024,
             max_script_bytes=5 * 1024 * 1024,
             timeout_seconds=10,
@@ -134,7 +149,7 @@ def load_settings(path=None, max_requests=None, timeout=None):
         "max_total_requests": (scan.get("max_total_requests", 3000), 3000),
         "max_requests_per_target": (scan.get("max_requests_per_target", 30), 30),
         "max_redirects": (scan.get("max_redirects", 2), 2),
-        "max_script_fetches": (scan.get("max_script_fetches", 3), 3),
+        "max_script_fetches": (scan.get("max_script_fetches", 12), 12),
         "max_html_bytes": (
             scan.get("max_html_bytes", 5 * 1024 * 1024),
             5 * 1024 * 1024,
@@ -201,7 +216,11 @@ def load_settings(path=None, max_requests=None, timeout=None):
         enable_httpx=tools.get("httpx", True),
         enable_whatweb=tools.get("whatweb", True),
         enable_browser=browser.get("enabled", True),
-        enable_retirejs=tools.get("retirejs", False),
+        enable_retirejs=tools.get("retirejs", True),
+        enable_enthec=tools.get("enthec", True),
+        allowed_script_hosts=tuple(
+            scope.get("allowed_script_hosts", defaults.allowed_script_hosts)
+        ),
     )
 
 
@@ -325,7 +344,10 @@ def run_replay(response, settings):
         and settings.enable_whatweb
         and shutil.which(settings.whatweb_binary) is not None,
         "browser": adaptive and settings.enable_browser,
-        "retirejs": False,
+        "enable_httpx": settings.enable_httpx,
+        "enable_whatweb": settings.enable_whatweb,
+        "retirejs": adaptive and settings.enable_retirejs,
+        "enthec": settings.enable_enthec,
         "original_url": response.get("_original_url"),
         "scripts": response.get("_scripts", []),
     }
@@ -347,7 +369,7 @@ def run_replay(response, settings):
         ACTIVE_REPLAY_PROCESS = process
         try:
             output, _ = process.communicate(
-                input=input_data, timeout=2 * settings.tool_timeout_seconds + 20
+                input=input_data, timeout=4 * settings.tool_timeout_seconds + 20
             )
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
@@ -367,10 +389,6 @@ def run_replay(response, settings):
                 and not request[name]
             ):
                 result.setdefault("tools", {})[name] = {"error": "tool_unavailable"}
-        if adaptive and settings.enable_retirejs:
-            result.setdefault("tools", {})["retirejs"] = {
-                "error": "bounded_offline_adapter_unavailable"
-            }
         return result
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return {"error": "replay_failed", "tools": {}}
@@ -398,6 +416,55 @@ def normalize_technologies(tool_results, transport_verified):
         for item in result.get("technologies", []) if isinstance(result, dict) else []:
             if isinstance(item, dict) and isinstance(item.get("name"), str):
                 sources.append((item["name"], item.get("version"), source))
+    details = {}
+    category_map = {
+        "CMS": "cms",
+        "Web servers": "web_server",
+        "Programming languages": "backend_language",
+        "CDN": "cdn",
+        "JavaScript libraries": "javascript_library",
+        "JavaScript frameworks": "frontend_framework",
+        "Web frameworks": "backend_framework",
+        "Ecommerce": "e_commerce",
+        "Databases": "database",
+    }
+    for source in ("enthec", "retirejs"):
+        result = tool_results.get(source, {})
+        for detected in (
+            result.get("technologies", []) if isinstance(result, dict) else []
+        ):
+            if not isinstance(detected, dict) or not isinstance(
+                detected.get("name"), str
+            ):
+                continue
+            name = detected["name"]
+            if detected.get("inferred") and (
+                name.casefold() in INFERRED_DATABASES
+                or "Databases" in detected.get("categories", [])
+            ):
+                continue
+            detail_key = (name.strip().casefold(), source)
+            if detail_key in details:
+                previous = details[detail_key]
+                details[detail_key] = {
+                    **previous,
+                    "evidence": previous.get("evidence", [])
+                    + detected.get("evidence", []),
+                    "inferred": bool(previous.get("inferred"))
+                    and bool(detected.get("inferred")),
+                    "categories": list(
+                        dict.fromkeys(
+                            previous.get("categories", [])
+                            + detected.get("categories", [])
+                        )
+                    ),
+                }
+            else:
+                details[detail_key] = detected
+            for version in dict.fromkeys(
+                [detected.get("version"), *detected.get("versions", [])]
+            ):
+                sources.append((name, version, source))
     for name, version, source in sources:
         key = name.strip().casefold()
         if not key or len(key) > 120:
@@ -419,16 +486,44 @@ def normalize_technologies(tool_results, transport_verified):
                 "version_conflicts": [],
             },
         )
+        detail = details.get((key, source), {})
+        if detail:
+            if item["category"] == "unknown":
+                item["category"] = next(
+                    (
+                        category_map[c]
+                        for c in detail.get("categories", [])
+                        if c in category_map
+                    ),
+                    re.sub(
+                        r"[^a-z0-9]+",
+                        "_",
+                        detail.get("categories", ["unknown"])[0].lower(),
+                    ).strip("_")
+                    if detail.get("categories")
+                    else "unknown",
+                )
+            item["categories"] = list(
+                dict.fromkeys(item.get("categories", []) + detail.get("categories", []))
+            )
+            item["inferred"] = bool(detail.get("inferred")) and item.get(
+                "inferred", not item["sources"]
+            )
+            for evidence in detail.get("evidence", [])[:20]:
+                evidence = {**evidence, "transport_verified": transport_verified}
+                if evidence not in item["evidence"]:
+                    item["evidence"].append(evidence)
         if source not in item["sources"]:
             item["sources"].append(source)
-            item["evidence"].append(
-                {
-                    "type": "tool_match",
-                    "source": source,
-                    "signal": "technology_reported_without_exact_rule",
-                    "transport_verified": transport_verified,
-                }
-            )
+            if not detail:
+                item["evidence"].append(
+                    {
+                        "type": "tool_match",
+                        "source": source,
+                        "signal": "technology_reported_without_exact_rule",
+                        "transport_verified": transport_verified,
+                    }
+                )
         if isinstance(version, str) and version and len(version) <= 80:
             if item["version"] is None:
                 item["version"] = version
@@ -468,17 +563,30 @@ def _download_scripts(html, page_url, budget, site, settings, total_bytes):
     seen = set()
     attempted = 0
     halted = False
-    for src in parser.scripts:
+    for src in parser.scripts[:1000]:
         if attempted >= settings.request.max_script_fetches:
+            site["resource_requests"].append({"skipped": "script_count_limit"})
             break
         script_url = urljoin(page_url, src)
-        if (
-            script_url in seen
-            or not valid_url(script_url, settings.request.max_url_length)
-            or not same_origin(page_url, script_url)
+        if script_url in seen or not valid_url(
+            script_url, settings.request.max_url_length
         ):
             continue
         seen.add(script_url)
+        origin = urlsplit(script_url)
+        if not same_origin(page_url, script_url) and not (
+            origin.scheme == "https"
+            and origin.hostname in settings.allowed_script_hosts
+            and origin.port in (None, 443)
+        ):
+            if len(site["resource_requests"]) < 200:
+                site["resource_requests"].append(
+                    {
+                        "url": public_url(script_url),
+                        "skipped": "script_host_not_allowed",
+                    }
+                )
+            continue
         attempted += 1
         before = budget.total
         script = _scoped_get(
@@ -496,6 +604,7 @@ def _download_scripts(html, page_url, budget, site, settings, total_bytes):
             {
                 "url": public_url(script_url),
                 "status_code": script.get("status"),
+                "error": script.get("error"),
                 "tls": script.get("tls"),
             }
         )
@@ -654,8 +763,12 @@ def scan_urls(
                 if not valid_url(target, settings.request.max_url_length):
                     site["skip_reason"] = "redirect_invalid_url"
                     break
-                redirect = {"status_code": status, "from_url": public_url(current_url),
-                            "to_url": public_url(target), "followed": False}
+                redirect = {
+                    "status_code": status,
+                    "from_url": public_url(current_url),
+                    "to_url": public_url(target),
+                    "followed": False,
+                }
                 site["http"]["redirects"].append(redirect)
                 if not _allowed_scan_redirect(current_url, target):
                     site["skip_reason"] = "redirect_out_of_scope"
@@ -685,6 +798,7 @@ def scan_urls(
                 site["skip_reason"] = "non_html_response"
                 break
             site["http"]["server"] = response["headers"].get("Server")
+            response["_original_url"] = current_url
             replay_result = replay(response, settings)
             if stop_requested():
                 site["scan_status"] = "aborted"
@@ -711,15 +825,7 @@ def scan_urls(
             )
             site["technologies"] = normalize_technologies(site["tools"], verified)
             site["unknown_components"] = _unknown_components(site["technologies"])
-            known_app = any(
-                technology["category"] in ("cms", "application_server", "e_commerce")
-                for technology in site["technologies"]
-            )
-            if (
-                not known_app
-                and (settings.enable_browser or settings.enable_retirejs)
-                and b"<script" in response["body"].lower()
-            ):
+            if settings.enable_browser or settings.enable_retirejs:
                 charset = response["headers"].get_content_charset() or "utf-8"
                 try:
                     html = response["body"].decode(charset, errors="replace")
@@ -730,7 +836,7 @@ def scan_urls(
                 )
                 if halted:
                     site["scan_status"] = "partial"
-                else:
+                if scripts or not halted:
                     adaptive = {
                         **response,
                         "_adaptive": True,
@@ -738,7 +844,20 @@ def scan_urls(
                         "_scripts": scripts,
                     }
                     adaptive_result = replay(adaptive, settings)
-                    site["tools"].update(adaptive_result.get("tools", {}))
+                    for tool, tool_result in adaptive_result.get("tools", {}).items():
+                        previous = site["tools"].get(tool, {})
+                        if (
+                            tool in ("enthec", "retirejs")
+                            and isinstance(tool_result, dict)
+                            and isinstance(previous, dict)
+                        ):
+                            tool_result = {
+                                **previous,
+                                **tool_result,
+                                "technologies": previous.get("technologies", [])
+                                + tool_result.get("technologies", []),
+                            }
+                        site["tools"][tool] = tool_result
                     site["scan_metrics"]["browser_used"] = "browser" in site["tools"]
                     if adaptive_result.get("error") or any(
                         isinstance(value, dict) and value.get("error")
@@ -880,12 +999,32 @@ def main(argv=None):
                     r"WhatWeb version\s+([0-9][0-9.]*)",
                 ),
             }
+            from detector_bridge import readiness as detector_readiness
+
+            readiness["detectors"] = detector_readiness()
+            if settings.enable_browser:
+                try:
+                    from importlib.metadata import version
+
+                    from playwright.sync_api import sync_playwright
+
+                    with sync_playwright() as playwright:
+                        readiness["browser"] = (
+                            version("playwright") == "1.65.1"
+                            and Path(playwright.chromium.executable_path).is_file()
+                        )
+                except Exception:  # noqa: BLE001 - optional dependency preflight
+                    readiness["browser"] = False
             print(json.dumps(readiness, ensure_ascii=False))
             return (
                 0
                 if all(
                     (
                         readiness["namespace"],
+                        readiness.get("browser", True),
+                        all(readiness["detectors"].values())
+                        if (settings.enable_enthec or settings.enable_retirejs)
+                        else True,
                         readiness["httpx"]["compatible"],
                         readiness["whatweb"]["compatible"],
                     )

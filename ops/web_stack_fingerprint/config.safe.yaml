@@ -3,7 +3,7 @@ scan:
   max_total_requests: 3000
   max_requests_per_target: 30
   max_redirects: 2
-  max_script_fetches: 3
+  max_script_fetches: 12
   requests_per_second: 1
   timeout: 10
   max_duration_per_target: 120
@@ -12,12 +12,14 @@ scan:
   max_total_bytes: 20971520
 scope:
   allowed_cidrs: []
+  allowed_script_hosts: [cdn.jsdelivr.net, cdnjs.cloudflare.com, code.jquery.com, ajax.googleapis.com, unpkg.com]
 tools:
   httpx: true
   httpx_binary: httpx-toolkit
   whatweb: true
   whatweb_binary: whatweb
-  retirejs: false
+  retirejs: true
+  enthec: true
   timeout_seconds: 10
 browser:
   enabled: true

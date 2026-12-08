@@ -214,3 +214,21 @@ def test_downloaded_start_script_dry_run(scope, tmp_path):
     process = subprocess.run([sys.executable, str(tmp_path / 'scanner/collect_bundle.py'), '--dry-run'], capture_output=True, text=True, check=False)
     assert process.returncode == 0, process.stderr
     assert json.loads(process.stdout)['targets'] == 2
+
+
+def test_detector_versions_evidence_and_conflicts_survive_import(scope):
+    bundle, writer = scope
+    observed = site(bundle['targets'][0])
+    observed['technologies'] = [{'name': 'jQuery', 'category': 'javascript_library', 'version': '3.7.1',
+        'sources': ['enthec', 'retirejs'], 'version_conflicts': ['3.6.4'], 'inferred': False,
+        'evidence': [{'source': 'enthec', 'type': 'signature', 'signal': 'js:jQuery.fn.jquery', 'version': '3.7.1'}]}]
+    observed['tools'] = {'enthec': {'database': {'revision': 'pinned-revision'}, 'engine': {'version': '6.10.66'}},
+        'retirejs': {'engine': {'version': '6.1.0'}, 'vulnerabilities_imported': False},
+        'browser': {'runtime': {'playwright': '1.65.1'}, 'blocked_resources': ['https://outside.test/chunk.js']}}
+    manifest, report = result(bundle, [observed])
+    response = upload(writer, manifest, report)
+    assert response.status_code == 200, response.text
+    history = writer.get('/api/assets/external-domains/web.example.org/reports').json()
+    saved = history['items'][0]['data']
+    assert saved['technologies'] == observed['technologies']
+    assert saved['tools'] == observed['tools']
