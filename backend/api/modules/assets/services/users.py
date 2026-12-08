@@ -52,7 +52,7 @@ from api.modules.assets.models import (
 from api.modules.assets.services.assets import domain_map, load_settings, settings_row
 
 if TYPE_CHECKING:
-    from api.modules.ad.core.export import AdExport
+    from api.modules.ad.core.export import AdExport, AdObject
 
 log = logging.getLogger("stools.assets")
 
@@ -69,6 +69,8 @@ AD_NOTES_KEY = "users_ad_group_notes"
 FIELD_LEN = 255
 KEY_LEN = 512
 GROUP_NAME_LEN = 512
+AD_GROUP_LIMIT = 50
+AD_PRIVILEGED_GROUP_LIMIT = 20
 
 #: Группа учётки AD: (SID, имя `ДОМЕН\\имя`, прямая).
 GroupRow = tuple[str, str, bool]
@@ -137,10 +139,44 @@ class KscUsers:
 # ---- AD -------------------------------------------------------------------
 
 
+def _ad_group_display_name(group: AdObject, export: AdExport) -> str:
+    """Only public labels from the export; principal_name's internal DN/SID fallback is private."""
+    from api.modules.ad.core.export import WELL_KNOWN_SIDS
+
+    sid = group.sid or ""
+    principal = export.principals.get(sid)
+    domain = export.domain.netbios or export.domain.dns_root
+    names = [principal.name if principal else "", WELL_KNOWN_SIDS.get(sid, "")]
+    for attribute in (group.sam, group.name, group.displayName):
+        if attribute and (label := attribute.strip()):
+            names.append(f"{domain}\\{label}" if domain else label)
+    identities = {sid.casefold(), group.dn.casefold()}
+    for value in names:
+        candidate = value.strip()
+        label = candidate.split("\\", 1)[-1].strip()
+        if label and label.casefold() not in identities and candidate.casefold() not in identities:
+            return _cut(candidate, GROUP_NAME_LEN)
+    return ""
+
+
+def _bounded_group_names(
+    names: Iterable[str], limit: int, *, member_lists_collected: bool,
+) -> tuple[list[str] | None, bool | None]:
+    unique: dict[str, str] = {}
+    values = set(names)
+    for name in sorted(values, key=lambda name: (name.casefold(), name)):
+        if name:
+            unique.setdefault(name.casefold(), name)
+    if not unique and (not member_lists_collected or "" in values):
+        return None, None
+    return list(unique.values())[:limit], len(unique) > limit
+
+
 def users_from_ad(db: Session, data_dir: Path, cache: AdExportCache | None = None) -> AdUsers:
     from api.modules.ad.core.account_groups import account_groups
     from api.modules.ad.core.export import (
         UAC_DONT_EXPIRE_PASSWORD,
+        UAC_LOCKOUT,
         ExportFormatError,
         ExportIndex,
         filetime_to_datetime,
@@ -166,30 +202,57 @@ def users_from_ad(db: Session, data_dir: Path, cache: AdExportCache | None = Non
         idx = ExportIndex(export)
         acc = account_groups(idx)
         dns = (export.domain.dns_root or domain.dns_root or "").lower()
+        groups = idx.objects("group")
+        display_names = {g.sid: _ad_group_display_name(g, export) for g in groups if g.sid}
+        # Parsed member lists default to empty even when a legacy snapshot omitted the field.
+        member_lists_collected = bool(groups) and all("member" in g.model_fields_set for g in groups)
         privileged = {f"S-1-5-32-{r}" if 544 <= r <= 582 else idx.domain_rid_sid(r) for r in rids}
         privileged |= {
-            g.sid for g in idx.objects("group")
+            g.sid for g in groups
             if g.sid and ((g.sam or "").lower() in names or (g.name or "").lower() in names)
         }
         for o in idx.objects("user"):
             if not ad_user_managed(o.sid, o.sam):
                 continue
             refs = acc.groups.get(o.sid, [])
+            group_rows = [(_cut(g["sid"]), _cut(g["name"], GROUP_NAME_LEN), g["direct"]) for g in refs]
+            privileged_refs = [g for g in refs if g["sid"] in privileged]
+            group_names, group_truncated = _bounded_group_names(
+                (display_names[g["sid"]] for g in refs), AD_GROUP_LIMIT, member_lists_collected=member_lists_collected,
+            )
+            privileged_names, privileged_truncated = _bounded_group_names(
+                (display_names[g["sid"]] for g in privileged_refs), AD_PRIVILEGED_GROUP_LIMIT,
+                member_lists_collected=member_lists_collected,
+            )
             last = filetime_to_datetime(o.lastLogonTimestamp)
+            password_last_set = filetime_to_datetime(o.pwdLastSet)
+            password_never_expires = None if o.uac is None else bool(o.uac & UAC_DONT_EXPIRE_PASSWORD)
+            password_expiry = None if password_never_expires else filetime_to_datetime(o.password_expiry_time_computed)
+            locked = None if o.uac_computed is None else bool(o.uac_computed & UAC_LOCKOUT)
             manager = idx.get(o.manager) if o.manager else None
             out.seen.append(UserSeen(
                 source="ad", source_key=_cut(o.sid, KEY_LEN), seen_at=snap.collected_at, sid=_cut(o.sid), sam=_cut(o.sam),
                 upn=_cut(getattr(o, "userPrincipalName", None)), display_name=_cut(getattr(o, "displayName", None)),
                 domain=_cut(dns), enabled=o.enabled,
-                privileged=o.rid == RID_ADMINISTRATOR or any(g["sid"] in privileged for g in refs),
+                privileged=o.rid == RID_ADMINISTRATOR or bool(privileged_refs),
                 data={
                     "mail": o.mail or "", "manager": o.manager or "",
                     "manager_name": _cut(manager.displayName or manager.name or manager.sam) if manager else "",
-                    "dn": o.dn, "uac": o.uac, "pwd_never_expires": bool((o.uac or 0) & UAC_DONT_EXPIRE_PASSWORD),
+                    "dn": o.dn, "uac": o.uac, "pwd_never_expires": bool(password_never_expires),
                     "last_logon": last.isoformat() if last else None, "admin_count": o.adminCount, "domain_id": domain.id,
+                    "title": (o.title or "").strip() or None,
+                    "department": (o.department or "").strip() or None,
+                    "password_last_set": password_last_set.isoformat() if password_last_set else None,
+                    "password_expires_at": password_expiry.isoformat() if password_expiry else None,
+                    "password_never_expires": password_never_expires,
+                    "locked": locked,
+                    "groups": group_names,
+                    "groups_truncated": group_truncated,
+                    "privileged_groups": privileged_names,
+                    "privileged_groups_truncated": privileged_truncated,
                 },
             ))
-            out.groups[_cut(o.sid, KEY_LEN)] = [(_cut(g["sid"]), _cut(g["name"], GROUP_NAME_LEN), g["direct"]) for g in refs]
+            out.groups[_cut(o.sid, KEY_LEN)] = group_rows
         if dns:
             out.read.add(dns)
         out.notes[domain.id] = list(acc.notes)

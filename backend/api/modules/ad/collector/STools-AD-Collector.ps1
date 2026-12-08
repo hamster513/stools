@@ -818,7 +818,13 @@ function Collect-Ad([bool]$noComputerAcl, [bool]$noSysvol) {
       mail = $(if ($o.mail) { [string]$o.mail } else { $null })
       manager = $(if ($o.manager) { [string]$o.manager } else { $null })
     }
-    if ($class -eq "user" -and $unixDns.Contains([string]$o.DistinguishedName)) { $rec["hasUnixPassword"] = $true }
+    if ($class -eq "user") {
+      $rec["title"] = AsStr $o.title
+      $rec["department"] = AsStr $o.department
+      $rec["msDS-UserPasswordExpiryTimeComputed"] = AsInt64 $o."msDS-UserPasswordExpiryTimeComputed"
+      $rec["msDS-User-Account-Control-Computed"] = AsInt $o."msDS-User-Account-Control-Computed"
+      if ($unixDns.Contains([string]$o.DistinguishedName)) { $rec["hasUnixPassword"] = $true }
+    }
     if ($class -eq "computer") {
       # Атрибуты LAPS запрошены, только если они есть в схеме ($lapsAttrs).
       foreach ($attr in $lapsExpiry.Keys) { $rec[$lapsExpiry[$attr]] = $(if ($lapsAttrs -contains $attr) { AsInt64 $o.$attr } else { $null }) }
@@ -852,7 +858,8 @@ function Collect-Ad([bool]$noComputerAcl, [bool]$noSysvol) {
   $unix = Read-AdSection "Unix-пароли не проверены" @{ LDAPFilter = "(&(objectCategory=person)(objectClass=user)(|(userPassword=*)(unixUserPassword=*)))"; Properties = @("sAMAccountName") }
   foreach ($u in $unix) { [void]$unixDns.Add([string]$u.DistinguishedName) }
   $userProps = @("sAMAccountName","Name","objectSid","userAccountControl","lastLogonTimestamp","pwdLastSet","servicePrincipalName","msDS-AllowedToDelegateTo","msDS-SupportedEncryptionTypes","adminCount","altSecurityIdentities","primaryGroupID","sIDHistory","whenCreated","scriptPath","userPrincipalName","displayName","mail","manager")
-  Get-ADObject @ad -LDAPFilter "(&(objectCategory=person)(objectClass=user))" -Properties $userProps | ForEach-Object { Add-Account $_ "user" $false }
+  $extendedUserProps = $userProps + @("title","department","msDS-UserPasswordExpiryTimeComputed","msDS-User-Account-Control-Computed")
+  Get-ADObject @ad -LDAPFilter "(&(objectCategory=person)(objectClass=user))" -Properties $extendedUserProps | ForEach-Object { Add-Account $_ "user" $false }
   Write-Step ("  пользователей: {0}, с Unix-паролем: {1}" -f ($objects.Count - $n0), $unixDns.Count)
 
   Write-Step "Компьютеры"

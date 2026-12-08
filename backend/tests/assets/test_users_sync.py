@@ -18,6 +18,7 @@ from api.jobs import run_job, start_job
 from api.modules.ad.core.config import AdConfig
 from api.modules.ad.core.export import datetime_to_filetime
 from api.modules.ad.models import AdDomain, AdSnapshot
+from api.modules.ad.services.settings import save_config
 from api.modules.ad.services.snapshots import import_export as import_ad
 from api.modules.ad.services.snapshots import snapshot_path as ad_snapshot_path
 from api.modules.assets.models import (
@@ -329,6 +330,88 @@ def test_privileged_via_nested_group_and_rid_500(loaded: Session) -> None:
     assert u3.enabled is None and u3.privileged is False
 
 
+def test_extended_ad_snapshot_projects_password_state_and_bounded_group_membership(
+    db_session: Session, data_dir: Path, now: dt.datetime,
+) -> None:
+    moment = dt.datetime(2026, 9, 1, 8, tzinfo=dt.UTC)
+    expiry = dt.datetime(2026, 12, 1, 8, tzinfo=dt.UTC)
+    admin = account(
+        "admin01", csid(1103), title="Engineer", department="Operations", last_logon=moment,
+        pwdLastSet=datetime_to_filetime(moment),
+        **{"msDS-UserPasswordExpiryTimeComputed": datetime_to_filetime(expiry), "msDS-User-Account-Control-Computed": 16},
+    )
+    builtin = account(
+        "Administrator", csid(500), uac=512 | 0x10000, pwdLastSet=0,
+        **{"msDS-UserPasswordExpiryTimeComputed": 9223372036854775807, "msDS-User-Account-Control-Computed": 0},
+    )
+    ordinary = account("ordinary", csid(1105), uac=None, pwdLastSet=9223372036854775807)
+    nested = group("A-00", csid(2000), [admin["dn"]])
+    privileged = group("Domain Admins", csid(512), [nested["dn"]])
+    other_groups = [group(f"A-{i:02}", csid(2000 + i), [admin["dn"]]) for i in range(1, 54)]
+    # Separate SIDs can carry the same display name, for example in different OUs.
+    duplicate = group("a-00", csid(2100), [admin["dn"]])
+    db = db_session
+    load_ad(db, data_dir, ad_raw([admin, builtin, ordinary, privileged, duplicate, *reversed(other_groups), nested], now))
+    db.commit()
+    sync(db)
+    rows = dict(db.execute(select(AssetUserObservation.source_key, AssetUserObservation.data)).all())
+    data = rows[csid(1103)]
+    assert (data["title"], data["department"], data["locked"], data["password_never_expires"]) == (
+        "Engineer", "Operations", True, False,
+    )
+    assert data["password_last_set"] == data["last_logon"] == moment.isoformat()
+    assert data["password_expires_at"] == expiry.isoformat()
+    assert user(db, sid=csid(1103)).privileged is True
+    assert data["privileged_groups"] == ["CORP\\Domain Admins"] and data["privileged_groups_truncated"] is False
+    assert data["groups"] == [f"CORP\\A-{i:02}" for i in range(50)] and data["groups_truncated"] is True
+
+    data = rows[csid(500)]
+    assert user(db, sid=csid(500)).privileged is True
+    assert data["privileged_groups"] == [] and data["groups"] == []
+    assert (data["password_last_set"], data["password_expires_at"], data["password_never_expires"], data["locked"]) == (
+        None, None, True, False,
+    )
+    data = rows[csid(1105)]
+    assert all(data[key] is None for key in (
+        "title", "department", "password_last_set", "password_expires_at", "password_never_expires", "locked",
+    ))
+
+    # Name-based configuration uses the same membership calculation and a separate output cap.
+    save_config(db, AdConfig(privileged_groups=[g["sam"] for g in other_groups[-21:]]), None)
+    sync(db)
+    data = db.scalar(select(AssetUserObservation.data).where(AssetUserObservation.source_key == csid(1103)))
+    assert data is not None
+    assert data["privileged_groups"] == [f"CORP\\A-{i:02}" for i in range(33, 53)]
+    assert data["privileged_groups_truncated"] is True
+
+
+@pytest.mark.parametrize("member_collected", [False, True])
+def test_ad_group_projection_distinguishes_omitted_and_empty_member_data(
+    db_session: Session, data_dir: Path, now: dt.datetime, member_collected: bool,
+) -> None:
+    db = db_session
+    admin_group = group("Domain Admins", csid(512), [])
+    if not member_collected:
+        del admin_group["member"]
+    user_without_groups = account("ordinary", csid(1105))
+    confirmed_user = account("staff", csid(1106))
+    staff = group("Staff", csid(1301), [confirmed_user["dn"]])
+    load_ad(db, data_dir, ad_raw([user_without_groups, confirmed_user, admin_group, staff], now))
+    db.commit()
+    sync(db)
+
+    observations = dict(db.execute(select(AssetUserObservation.source_key, AssetUserObservation.data)).all())
+    unconfirmed = observations[csid(1105)]
+    expected = ([], False) if member_collected else (None, None)
+    assert (unconfirmed["groups"], unconfirmed["groups_truncated"]) == expected
+    assert (unconfirmed["privileged_groups"], unconfirmed["privileged_groups_truncated"]) == expected
+
+    confirmed = observations[csid(1106)]
+    assert confirmed["groups"] == ["CORP\\Staff"] and confirmed["groups_truncated"] is False
+    assert (confirmed["privileged_groups"], confirmed["privileged_groups_truncated"]) == expected
+    assert user(db, sid=csid(1106)).privileged is False
+
+
 def test_group_notes_once_per_domain(loaded: Session) -> None:
     sync(loaded)
     data = loaded.execute(select(AssetUserObservation.data).where(AssetUserObservation.source_key == csid(1101))).scalar_one()
@@ -591,3 +674,39 @@ def test_sync_users_timing_on_larger_case(loaded: Session, data_dir: Path, now: 
     elapsed = time.perf_counter() - started
     print(f"повторный sync_users: {counts} за {elapsed:.2f} с")
     assert counts["users"] >= 2000
+def test_legacy_group_identity_is_internal_when_no_display_name_is_known(
+    db_session: Session, data_dir: Path, now: dt.datetime,
+) -> None:
+    from api.routers.irp_owners import account_details
+
+    db = db_session
+    unknown = account("unknown", csid(1105))
+    mixed = account("mixed", csid(1106))
+    no_name = group("private-unit", csid(512), [unknown["dn"], mixed["dn"]])
+    del no_name["sam"], no_name["name"]
+    known = group("Staff", csid(1301), [mixed["dn"]])
+    from_principal = group("directory-only", csid(1302), [mixed["dn"]])
+    del from_principal["sam"], from_principal["name"]
+    sid_fallback = group("directory-sid", csid(1303), [mixed["dn"]])
+    del sid_fallback["sam"], sid_fallback["name"]
+    raw = ad_raw([unknown, mixed, no_name, known, from_principal, sid_fallback], now)
+    raw["principals"] = {csid(1301): {"name": f"CORP\\{known['dn']}", "class": "group"},
+                         csid(1302): {"name": "CORP\\Auditors", "class": "group"},
+                         csid(1303): {"name": csid(1303), "class": "group"}}
+    load_ad(db, data_dir, raw)
+    save_config(db, AdConfig(privileged_groups=["Staff"]), None)
+    db.commit()
+    sync(db)
+    unknown_user = user(db, sid=csid(1105))
+    mixed_user = user(db, sid=csid(1106))
+    details = account_details(db, [unknown_user, mixed_user])
+    assert unknown_user.privileged and mixed_user.privileged
+    assert groups(db, unknown_user.id)[csid(512)] == (f"CORP\\{no_name['dn']}", True)
+    assert groups(db, mixed_user.id)[csid(1303)] == (csid(1303), True)
+    assert (details[unknown_user.id]["groups"], details[unknown_user.id]["groups_truncated"]) == (None, None)
+    assert details[mixed_user.id]["groups"] == ["CORP\\Auditors", "CORP\\Staff"]
+    assert details[mixed_user.id]["groups_truncated"] is False
+    assert details[unknown_user.id]["privileged_groups"] is None
+    assert details[unknown_user.id]["privileged_groups_truncated"] is None
+    assert details[mixed_user.id]["privileged_groups"] == ["CORP\\Staff"]
+    assert details[mixed_user.id]["privileged_groups_truncated"] is False

@@ -11,7 +11,10 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import re
 import secrets
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from typing import Any
 from typing import cast as typing_cast
 from urllib.parse import urlencode
@@ -33,6 +36,8 @@ STATE_TTL = dt.timedelta(minutes=10)
 STATE_MAX = 5000
 #: Ширина колонок app_user.login и app_user.display_name.
 MAX_FIELD = 255
+MAX_EMAIL_LENGTH = 254
+_EMAIL_DOMAIN_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 #: Подменяется в тестах поддельным провайдером.
 http_factory: HttpFactory | None = None
 
@@ -156,8 +161,28 @@ def claim_list(claims: dict[str, Any], name: str) -> list[str]:
     return out
 
 
+def _verified_email(claims: dict[str, Any]) -> str | None:
+    """Проверить одиночный addr-spec без управляющих символов."""
+    email = claims.get("email")
+    if claims.get("email_verified") is not True or not isinstance(email, str):
+        return None
+    if len(email) > MAX_EMAIL_LENGTH or not email.isascii() or not email.isprintable() or email != email.strip():
+        return None
+    try:
+        mailbox = Address(addr_spec=email)
+    except (HeaderParseError, ValueError):
+        return None
+    domain = mailbox.domain
+    if len(mailbox.addr_spec) - len(domain) - 1 > 64:
+        return None
+    if domain.startswith("["):
+        return email if len(domain) > 2 else None
+    return email if all(_EMAIL_DOMAIN_LABEL.fullmatch(label) for label in domain.split(".")) else None
+
+
 def resolve_user(
-    db: Session, settings: OidcSettings, claims: dict[str, Any], groups: list[str]
+    db: Session, settings: OidcSettings, claims: dict[str, Any], groups: list[str], *,
+    email_claims: dict[str, Any],
 ) -> AppUser:
     """Учётка вошедшего: найти по `sub`, при первом входе — завести.
 
@@ -168,6 +193,7 @@ def resolve_user(
     login = str(claims.get(settings.login_claim) or sub)[:MAX_FIELD]
     raw_name = claims.get(settings.name_claim)
     name = str(raw_name)[:MAX_FIELD] if raw_name else None
+    email = _verified_email(email_claims)
     matched = groups_for_claim(db, groups)
     user = db.query(AppUser).filter_by(oidc_subject=sub).one_or_none()
     if user is None:
@@ -179,7 +205,7 @@ def resolve_user(
         if db.query(AppUser).filter_by(login=login).one_or_none() is not None:
             raise LoginRefused("oidc_login_taken", login)
         user = AppUser(
-            login=login, password_hash=None, auth_source="oidc", oidc_subject=sub, display_name=name,
+            login=login, password_hash=None, auth_source="oidc", oidc_subject=sub, display_name=name, email=email,
         )
         db.add(user)
         try:
@@ -203,6 +229,8 @@ def resolve_user(
     if user.login != login and db.query(AppUser).filter_by(login=login).one_or_none() is None:
         user.login = login
     user.display_name = name or user.display_name
+    if user.auth_source == "oidc":
+        user.email = email
     has_groups = _sync_oidc_membership(db, user.id, matched)
     #: Пересчёт фиксируется и при отказе: членство от прежнего входа давало бы
     #: права уже открытым сессиям этого человека.

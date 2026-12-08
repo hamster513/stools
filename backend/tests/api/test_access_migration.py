@@ -1,7 +1,4 @@
-"""Миграции ролей и групп: настоящий прогон alembic на отдельной базе.
-
-A — upgrade, сверка перенесённого из app_user.role и OIDC group_roles, downgrade;
-B — колонка app_user.role удаляется и возвращается откатом по группам."""
+"""Миграции учётных записей и доступа на отдельной базе PostgreSQL."""
 from __future__ import annotations
 
 import json
@@ -168,3 +165,32 @@ def test_role_column_is_dropped_and_restored_from_groups(scratch: tuple[Engine, 
     assert _rows(engine, "SELECT login, role FROM app_user ORDER BY login") == [
         ("adm", "admin"), ("none", "auditor"), ("ro", "auditor"), ("soc", "analyst"),
     ]
+
+
+def test_oidc_email_column_upgrade_and_downgrade(scratch: tuple[Engine, Config]) -> None:
+    engine, cfg = scratch
+    before = "6e8f20a14c37"
+    with_email = "c1f7a4e9b302"
+    command.upgrade(cfg, before)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO app_user (login, auth_source, oidc_subject, is_active, created_at) "
+            "VALUES ('local-user', 'local', NULL, true, now()), "
+            "('sso-user', 'oidc', 'subject-1', true, now())"
+        ))
+    identity_query = "SELECT login, auth_source, oidc_subject FROM app_user ORDER BY login LIMIT 3"
+    identities = [("local-user", "local", None), ("sso-user", "oidc", "subject-1")]
+
+    command.upgrade(cfg, with_email)
+    email_query = "SELECT email FROM app_user ORDER BY login LIMIT 3"
+    assert _rows(engine, email_query) == [(None,), (None,)]
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE app_user SET email = 'sso@example.test' WHERE login = 'sso-user'"))
+    assert _rows(engine, email_query) == [(None,), ("sso@example.test",)]
+
+    command.downgrade(cfg, before)
+    assert "email" not in {column["name"] for column in inspect(engine).get_columns("app_user")}
+    assert _rows(engine, identity_query) == identities
+    command.upgrade(cfg, with_email)
+    assert _rows(engine, email_query) == [(None,), (None,)]
+    assert _rows(engine, identity_query) == identities

@@ -109,6 +109,33 @@ def test_collector_reads_upn_and_display_name() -> None:
     assert (objs["admin1"].userPrincipalName, objs["admin1"].displayName) == (None, None)  # не заданы
 
 
+def test_collector_reads_extended_user_attributes_as_typed_values() -> None:
+    fake = FakeLdap()
+    user = next(o for o in fake.objects if o.get("sam") == "helpdesk")
+    user["uac"] = None
+    expiry = "msDS-UserPasswordExpiryTimeComputed"
+    computed = "msDS-User-Account-Control-Computed"
+
+    def search(base: str, flt: str, attrs: list[str], scope: str) -> Any:
+        found = fake.search(base, flt, attrs, scope)
+        if flt == "(&(objectCategory=person)(objectClass=user))":
+            assert {"title", "department", expiry, computed} <= set(attrs)
+            row = next(e for e in found if e["dn"] == user["dn"])
+            row["attributes"].update({"title": ["Operator"], "department": "IT", computed: "0"})
+            row["raw_attributes"][expiry] = [b"9223372036854775807"]
+        return found
+
+    raw = LdapCollector(search, fake.root_dse()).collect()
+    export = load_export(json.dumps(raw).encode())
+    account = next(o for o in export.objects if o.sam == "helpdesk")
+    assert (account.title, account.department, account.uac) == ("Operator", "IT", None)
+    serialized = account.model_dump(by_alias=True)
+    assert serialized[expiry] == 9223372036854775807
+    assert serialized[computed] == 0
+    legacy = next(o for o in export.objects if o.sam == "admin1")
+    assert legacy.title is None and legacy.model_dump(by_alias=True)[computed] is None
+
+
 def _failing(fake: FakeLdap, base_prefix: str, code: int, description: str) -> Any:
     def search(base: str, flt: str, attrs: list[str], scope: str) -> Any:
         if base.lower().startswith(base_prefix.lower()):

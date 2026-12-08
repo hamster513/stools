@@ -32,6 +32,7 @@ FORMAT = "stools-ad/1"
 MAX_UNPACKED = 512 * MB
 
 UAC_DISABLED = 0x2
+UAC_LOCKOUT = 0x10
 UAC_SERVER_TRUST_ACCOUNT = 0x2000
 UAC_PARTIAL_SECRETS_ACCOUNT = 0x4000000
 UAC_DONT_EXPIRE_PASSWORD = 0x10000
@@ -138,6 +139,8 @@ class AdObject(BaseModel):
     uac: int | None = None
     lastLogonTimestamp: int | None = None
     pwdLastSet: int | None = None
+    password_expiry_time_computed: int | None = Field(default=None, alias="msDS-UserPasswordExpiryTimeComputed")
+    uac_computed: int | None = Field(default=None, alias="msDS-User-Account-Control-Computed")
     spn: StrList = Field(default_factory=list)
     member: StrList = Field(default_factory=list)
     trustedForDelegation: bool = False
@@ -151,6 +154,8 @@ class AdObject(BaseModel):
     userPrincipalName: str | None = None
     mail: str | None = None
     manager: str | None = None
+    title: str | None = None
+    department: str | None = None
     gpcFileSysPath: str | None = None
     pKIExtendedKeyUsage: StrList = Field(default_factory=list)
     enrollment_flag: int | None = Field(default=None, alias="msPKI-Enrollment-Flag")

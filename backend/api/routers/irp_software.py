@@ -17,7 +17,7 @@ from api.modules.ksc.models import KscConnection, KscHost, KscSnapshot
 from api.modules.ksc.software_models import KscSoftwareInventory
 from api.modules.vm.services.software import latest_snapshot_ids
 from api.routers.irp_assets import asset_summary, canonical_asset_links
-from api.routers.irp_owners import OwnerDataError, owners_for_assets
+from api.routers.irp_owners import Owner, OwnerDataError, owners_for_assets
 
 MAX_VERSIONS = 20
 
@@ -69,7 +69,7 @@ class AssetSearchRow(BaseModel):
     asset: SearchAsset
     software: ObservedSoftware
     observed_at: datetime
-    owners: list[dict[str, object]] = Field(default_factory=list)
+    owners: list[Owner] = Field(default_factory=list)
 
 
 class AssetSearchResponse(BaseModel):

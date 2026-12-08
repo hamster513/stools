@@ -44,15 +44,18 @@ SmbReader = Callable[[str], bytes | None]
 #: Любой другой отказ (нет доступа, таймаут) — исключение OSError: он не должен выглядеть как пустая папка.
 SmbLister = Callable[[str], list[str] | None]
 
-USER_ATTRS = [
+ACCOUNT_ATTRS = [
     "sAMAccountName", "name", "objectSid", "userAccountControl", "lastLogonTimestamp", "pwdLastSet",
     "servicePrincipalName", "msDS-AllowedToDelegateTo", "msDS-SupportedEncryptionTypes", "adminCount",
     "altSecurityIdentities", "primaryGroupID", "sIDHistory", "whenCreated", "scriptPath", "userPrincipalName", "displayName", "mail", "manager",
 ]
+USER_ATTRS = [
+    *ACCOUNT_ATTRS, "title", "department", "msDS-UserPasswordExpiryTimeComputed", "msDS-User-Account-Control-Computed",
+]
 #: DNS-имя и ОС компьютера — по ним Assets сопоставляет его с хостами других источников.
 #: nTSecurityDescriptor последним: без ACL компьютеров список берётся без него.
 COMPUTER_ATTRS = [
-    *USER_ATTRS, "msDS-AllowedToActOnBehalfOfOtherIdentity", "dNSHostName", "operatingSystem", "operatingSystemVersion",
+    *ACCOUNT_ATTRS, "msDS-AllowedToActOnBehalfOfOtherIdentity", "dNSHostName", "operatingSystem", "operatingSystemVersion",
     "ms-DS-CreatorSID", "msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedUsers", "msDS-KrbTgtLink",
     "nTSecurityDescriptor",
 ]
@@ -791,7 +794,7 @@ class LdapCollector:
         a = e["attributes"]
         sid_ = _sid_str(a.get("objectSid"))
         sam = str(_first(a.get("sAMAccountName")) or "")
-        uac = _int(a.get("userAccountControl")) or 0
+        uac = _int(a.get("userAccountControl"))
         rec: dict[str, Any] = {
             "dn": e["dn"],
             "class": cls,
@@ -802,8 +805,8 @@ class LdapCollector:
             "lastLogonTimestamp": _filetime(e, "lastLogonTimestamp"),
             "pwdLastSet": _filetime(e, "pwdLastSet"),
             "spn": _list(a.get("servicePrincipalName")),
-            "trustedForDelegation": bool(uac & 0x80000),
-            "trustedToAuthForDelegation": bool(uac & 0x1000000),
+            "trustedForDelegation": bool((uac or 0) & 0x80000),
+            "trustedToAuthForDelegation": bool((uac or 0) & 0x1000000),
             "allowedToDelegateTo": _list(a.get("msDS-AllowedToDelegateTo")),
             "supportedEncryptionTypes": _int(a.get("msDS-SupportedEncryptionTypes")),
             "adminCount": _int(a.get("adminCount")),
@@ -817,6 +820,13 @@ class LdapCollector:
             "mail": _first(a.get("mail")) or None,
             "manager": _first(a.get("manager")) or None,
         }
+        if cls == "user":
+            rec.update({
+                "title": _first(a.get("title")) or None,
+                "department": _first(a.get("department")) or None,
+                "msDS-UserPasswordExpiryTimeComputed": _filetime(e, "msDS-UserPasswordExpiryTimeComputed"),
+                "msDS-User-Account-Control-Computed": _int(a.get("msDS-User-Account-Control-Computed")),
+            })
         if cls == "computer":
             for attr, field in LAPS_EXPIRY.items():
                 rec[field] = _filetime(e, attr)

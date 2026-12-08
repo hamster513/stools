@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.orm import Session
 
 from api.db.models import AccessGroup, AccessMembership, AccessRoleLevel, AppUser
@@ -81,14 +81,18 @@ def users(
                AccessRoleLevel.level.in_(("write", "admin")))
         .exists()
     )
+    email = case((AppUser.auth_source == "oidc", AppUser.email)).label("email")
     rows = db.execute(
-        select(AppUser.id, AppUser.login, AppUser.display_name)
+        select(AppUser.id, AppUser.login, AppUser.display_name, email)
         .where(AppUser.is_active.is_(True), assignable)
         .order_by(AppUser.login).limit(limit + 1)
     ).all()
     return {
         "contract_version": VERSION,
-        "items": [{"id": str(row.id), "login": row.login, "display_name": row.display_name} for row in rows[:limit]],
+        "items": [
+            {"id": str(row.id), "login": row.login, "display_name": row.display_name, "email": row.email}
+            for row in rows[:limit]
+        ],
         "truncated": len(rows) > limit,
     }
 

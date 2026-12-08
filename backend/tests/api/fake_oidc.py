@@ -38,6 +38,8 @@ class FakeProvider:
         self.redirect_uri = DEFAULT_REDIRECT_URI
         self.calls: list[str] = []
         self.down = False
+        self.userinfo_down = False
+        self.userinfo_endpoint = f"{issuer}/protocol/openid-connect/userinfo"
         #: Точки, которые отвечают мусором: "discovery", "certs", "token".
         self.garbage: set[str] = set()
         #: Точки, которые отвечают телом больше мегабайта: пока только "certs".
@@ -93,6 +95,8 @@ class FakeProvider:
         groups_in_id_token: bool = True,
         code_challenge: str | None = None,
         userinfo_sub: str | None = None,
+        id_token_claims: dict[str, Any] | None = None,
+        userinfo_claims: dict[str, Any] | None = None,
     ) -> str:
         """Код авторизации. `code_challenge` — тот, что пришёл на authorize:
         обмен потребует к нему подходящий `code_verifier` (None — не
@@ -108,6 +112,8 @@ class FakeProvider:
             "in_id_token": groups_in_id_token,
             "code_challenge": code_challenge,
             "userinfo_sub": userinfo_sub,
+            "id_token_claims": id_token_claims or {},
+            "userinfo_claims": userinfo_claims or {},
         }
         return code
 
@@ -144,6 +150,7 @@ class FakeProvider:
             "sub": issued["sub"],
             "preferred_username": issued["login"],
             "name": issued["name"],
+            **issued["id_token_claims"],
         }
         if issued["in_id_token"]:
             claims["groups"] = issued["groups"]
@@ -151,6 +158,7 @@ class FakeProvider:
         self._tokens[access] = {
             "sub": issued["userinfo_sub"] or issued["sub"],
             "groups": issued["groups"],
+            **issued["userinfo_claims"],
         }
         return httpx.Response(200, json={
             "access_token": access,
@@ -171,7 +179,7 @@ class FakeProvider:
                 "authorization_endpoint": f"{self.issuer}/protocol/openid-connect/auth",
                 "token_endpoint": f"{self.issuer}/protocol/openid-connect/token",
                 "jwks_uri": f"{self.issuer}/protocol/openid-connect/certs",
-                "userinfo_endpoint": f"{self.issuer}/protocol/openid-connect/userinfo",
+                "userinfo_endpoint": self.userinfo_endpoint,
             })
         if path.endswith("/certs"):
             if "certs" in self.garbage:
@@ -187,6 +195,8 @@ class FakeProvider:
         if path.endswith("/token"):
             return self._token_response(request)
         if path.endswith("/userinfo"):
+            if self.userinfo_down:
+                raise httpx.ConnectError("userinfo down")
             token = request.headers.get("Authorization", "").removeprefix("Bearer ")
             info = self._tokens.get(token)
             return httpx.Response(200, json=info) if info else httpx.Response(401)

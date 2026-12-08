@@ -147,15 +147,26 @@ def oidc_callback(
             tokens["id_token"], disco, cfg, pending.nonce, oidc_login.http_factory
         )
         groups = claim_list(claims, cfg.groups_claim)
-        #: Групп в id_token может не быть вовсе — их отдают и отдельной
-        #: ручкой. Пустой список — другое дело: это ответ «групп нет», и
-        #: переспрашивать провайдера незачем.
-        if cfg.groups_claim not in claims and tokens.get("access_token"):
-            userinfo = fetch_userinfo(
-                disco, tokens["access_token"], str(claims["sub"]), oidc_login.http_factory
-            )
-            groups = claim_list(userinfo, cfg.groups_claim)
-        user = resolve_user(db, cfg, claims, groups)
+        # Пустой список групп в ID-токене означает, что групп нет.
+        needs_groups = cfg.groups_claim not in claims
+        # Адрес и его подтверждение должны прийти из одного источника.
+        needs_email = "email" not in claims or not isinstance(claims.get("email_verified"), bool)
+        email_claims = claims
+        if tokens.get("access_token") and (needs_groups or needs_email):
+            try:
+                userinfo = fetch_userinfo(
+                    disco, tokens["access_token"], str(claims["sub"]), oidc_login.http_factory
+                )
+            except ProviderError:
+                if needs_groups:
+                    raise
+            else:
+                if needs_groups:
+                    groups = claim_list(userinfo, cfg.groups_claim)
+                userinfo_sub = userinfo.get("sub")
+                if needs_email and isinstance(userinfo_sub, str) and userinfo_sub == claims["sub"]:
+                    email_claims = userinfo
+        user = resolve_user(db, cfg, claims, groups, email_claims=email_claims)
     except ProviderError as exc:
         logger.warning("вход через OIDC отклонён (%s): %s", exc.code, exc)
         return _refused(request, exc.code, None)

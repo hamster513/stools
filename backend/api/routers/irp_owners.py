@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from api.modules.assets.core.matching import normalize_ip
 from api.modules.assets.models import (
@@ -49,6 +49,7 @@ class OwnersRequest(BaseModel):
 
 
 class OwnerContact(TypedDict):
+    id: str
     login: str
     name: NotRequired[str]
     email: NotRequired[str]
@@ -56,6 +57,7 @@ class OwnerContact(TypedDict):
 
 class Owner(OwnerContact):
     manager: OwnerContact | None
+    unit: str | None
 
 
 class OwnerAsset(TypedDict):
@@ -85,55 +87,84 @@ def _login(value: object) -> str | None:
     return value if isinstance(value, str) and SAM.fullmatch(value) else None
 
 
+def _boolean(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _groups(value: object) -> list[str] | None:
+    return value if isinstance(value, list) and all(isinstance(name, str) for name in value) else None
+
+
 @dataclass(frozen=True)
 class _AdContact:
+    id: int
     login: str | None
     name: str | None
     mail: str | None
 
-    def project(self, mail_key: Literal["mail", "email"]) -> dict[str, str]:
+    def owner_contact(self) -> OwnerContact:
         assert self.login is not None
-        contact = {"login": self.login}
+        contact: OwnerContact = {"id": str(self.id), "login": self.login}
         if self.name:
             contact["name"] = self.name
         if self.mail:
-            contact[mail_key] = self.mail
+            contact["email"] = self.mail
+        return contact
+
+    def account_contact(self) -> dict[str, object]:
+        contact = dict(self.owner_contact())
+        if self.mail:
+            contact["mail"] = contact.pop("email")
         return contact
 
 
-def _ad_contacts(
-    db: Session, user_ids: Sequence[int],
-) -> dict[int, tuple[_AdContact, _AdContact | None]]:
+@dataclass(frozen=True)
+class _AdAccount:
+    contact: _AdContact
+    manager: _AdContact | None
+    data: dict[str, object]
+
+
+def _latest_live_ad() -> ColumnElement[bool]:
+    """Exclude superseded DNs and logins when matching live observations."""
+    o = AssetUserObservation
+    newer = aliased(o)
+    return ~select(newer.id).where(
+        newer.user_id == o.user_id, newer.source == "ad", newer.gone_at.is_(None),
+        tuple_(newer.seen_at, newer.id) > tuple_(o.seen_at, o.id),
+    ).exists()
+
+
+def _ad_contacts(db: Session, user_ids: Sequence[int]) -> dict[int, _AdAccount]:
     """Read the latest AD contacts and resolve manager DNs across live domain accounts."""
     if not user_ids:
         return {}
     o = AssetUserObservation
-    contacts = db.execute(
-        select(o.user_id, o.data["sam"], AssetUser.display_name, o.data["mail"], o.data["manager"])
+    rows = db.execute(
+        select(o.user_id, AssetUser.display_name, o.data)
         .join(AssetUser, AssetUser.id == o.user_id)
         .where(*LIVE_AD, o.user_id.in_(user_ids))
         .distinct(o.user_id).order_by(o.user_id, o.seen_at.desc(), o.id.desc())
-    ).all()
+    )
+    contacts = [(uid, name, data if isinstance(data, dict) else {}) for uid, name, data in rows]
 
     dn_key = func.lower(o.data["dn"].as_string())
-    dns = {dn.lower() for _, _, _, _, value in contacts if (dn := _text(value))}
-    managers: dict[str, dict[int, _AdContact]] = defaultdict(dict)
+    dns = {dn.lower() for _, _, data in contacts if (dn := _text(data.get("manager")))}
+    managers: dict[str, list[_AdContact]] = defaultdict(list)
     if dns:
         for dn, user_id, login, name, mail in db.execute(
             select(dn_key, o.user_id, o.data["sam"], AssetUser.display_name, o.data["mail"])
             .join(AssetUser, AssetUser.id == o.user_id)
-            .where(*LIVE_AD, dn_key.in_(sorted(dns)))
-            .order_by(o.seen_at.desc(), o.id.desc())
+            .where(*LIVE_AD, dn_key.in_(sorted(dns)), _latest_live_ad())
         ):
-            managers[dn].setdefault(user_id, _AdContact(_login(login), _text(name), _text(mail)))
+            managers[dn].append(_AdContact(user_id, _login(login), _text(name), _text(mail)))
 
     results = {}
-    for user_id, login, name, mail, manager_dn in contacts:
-        matches = managers.get((_text(manager_dn) or "").lower(), {})
-        manager = next(iter(matches.values())) if len(matches) == 1 else None
-        if manager is not None and manager.login is None:
-            manager = None
-        results[user_id] = _AdContact(_login(login), _text(name), _text(mail)), manager
+    for user_id, name, data in contacts:
+        matches = managers.get((_text(data.get("manager")) or "").lower(), [])
+        manager = matches[0] if len(matches) == 1 and matches[0].login is not None else None
+        contact = _AdContact(user_id, _login(data.get("sam")), _text(name), _text(data.get("mail")))
+        results[user_id] = _AdAccount(contact, manager, data)
     return results
 
 
@@ -141,12 +172,24 @@ def account_details(db: Session, users: Sequence[AssetUser]) -> dict[int, dict[s
     contacts = _ad_contacts(db, [user.id for user in users])
     details: dict[int, dict[str, object]] = {}
     for user in users:
-        contact, manager = contacts.get(user.id, (None, None))
+        account = contacts.get(user.id)
+        data = account.data if account else {}
         details[user.id] = {
             "display_name": _text(user.display_name),
-            "mail": contact.mail if contact else None,
+            "mail": account.contact.mail if account else None,
             "privileged": user.privileged,
-            "manager": manager.project("mail") if manager else None,
+            "manager": account.manager.account_contact() if account and account.manager else None,
+            "title": _text(data.get("title")),
+            "department": _text(data.get("department")),
+            "groups": _groups(data.get("groups")),
+            "groups_truncated": _boolean(data.get("groups_truncated")),
+            "privileged_groups": _groups(data.get("privileged_groups")),
+            "privileged_groups_truncated": _boolean(data.get("privileged_groups_truncated")),
+            "password_last_set": _text(data.get("password_last_set")),
+            "password_expires_at": _text(data.get("password_expires_at")),
+            "password_never_expires": _boolean(data.get("password_never_expires")),
+            "last_logon_at": _text(data.get("last_logon")),
+            "locked": _boolean(data.get("locked")),
         }
     return details
 
@@ -194,8 +237,8 @@ def _canonical_users(db: Session, linked_ids: set[int]) -> dict[int, int]:
     return {linked_id: user_id for linked_id, user_id in rows}
 
 
-def owners_for_assets(db: Session, asset_ids: Sequence[int]) -> dict[int, list[dict[str, object]]]:
-    results: dict[int, list[dict[str, object]]] = {asset_id: [] for asset_id in asset_ids}
+def owners_for_assets(db: Session, asset_ids: Sequence[int]) -> dict[int, list[Owner]]:
+    results: dict[int, list[Owner]] = {asset_id: [] for asset_id in asset_ids}
     if not asset_ids:
         return results
     links = _owner_links(db, asset_ids)
@@ -204,7 +247,7 @@ def owners_for_assets(db: Session, asset_ids: Sequence[int]) -> dict[int, list[d
 
     users = _canonical_users(db, {user_id for items in links.values() for _, user_id in items})
     contacts = _ad_contacts(db, sorted(set(users.values())))
-    sams = {contact.login.lower() for contact, _ in contacts.values() if contact.login is not None}
+    sams = {ad.contact.login.lower() for ad in contacts.values() if ad.contact.login is not None}
     if not sams:
         return results
 
@@ -214,7 +257,7 @@ def owners_for_assets(db: Session, asset_ids: Sequence[int]) -> dict[int, list[d
     live: dict[str, set[int]] = defaultdict(set)
     for user_id, sam in db.execute(
         select(o.user_id, sam_key).join(AssetUser, AssetUser.id == o.user_id)
-        .where(*LIVE_AD, sam_key.in_(sorted(sams))).distinct()
+        .where(*LIVE_AD, sam_key.in_(sorted(sams)), _latest_live_ad())
     ):
         live[sam].add(user_id)
 
@@ -224,20 +267,21 @@ def owners_for_assets(db: Session, asset_ids: Sequence[int]) -> dict[int, list[d
             user_id = users.get(linked_id)
             if user_id is None or user_id not in contacts:
                 continue
-            contact, _ = contacts[user_id]
+            contact = contacts[user_id].contact
             if contact.login is not None and live[contact.login.lower()] == {user_id}:
                 ranked.append((priority, contact.login.lower(), user_id))
         selected = list(dict.fromkeys(user_id for _, _, user_id in sorted(ranked)))
         for user_id in selected[:MAX_OWNERS]:
-            contact, manager = contacts[user_id]
+            ad = contacts[user_id]
             results[asset_id].append({
-                **contact.project("email"),
-                "manager": manager.project("email") if manager else None,
+                **ad.contact.owner_contact(),
+                "manager": ad.manager.owner_contact() if ad.manager else None,
+                "unit": _text(ad.data.get("department")),
             })
     return results
 
 
-def _owner_batch(db: Session, asset_ids: Sequence[int]) -> dict[int, list[dict[str, object]] | None]:
+def _owner_batch(db: Session, asset_ids: Sequence[int]) -> dict[int, list[Owner] | None]:
     if not asset_ids:
         return {}
     try:
@@ -248,7 +292,7 @@ def _owner_batch(db: Session, asset_ids: Sequence[int]) -> dict[int, list[dict[s
         return {asset_id: owners for asset_id, owners in batch.items()}
 
     # Retry individually to keep a malformed row or failed read from hiding other owners.
-    results: dict[int, list[dict[str, object]] | None] = {}
+    results: dict[int, list[Owner] | None] = {}
     for asset_id in asset_ids:
         try:
             results[asset_id] = owners_for_assets(db, [asset_id])[asset_id]

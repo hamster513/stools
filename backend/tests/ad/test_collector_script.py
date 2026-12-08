@@ -101,7 +101,7 @@ def test_script_never_requests_password_values() -> None:
     text = SCRIPT.read_text(encoding="utf-8-sig")
     flt = "(|(userPassword=*)(unixUserPassword=*))"
     assert flt in text
-    assert "userpassword" not in text.replace(flt, "").lower()
+    assert re.search(r"\b(?:unix)?userpassword\b", text.replace(flt, ""), re.IGNORECASE) is None
 
 
 def test_script_writes_gpo_fields() -> None:
@@ -153,6 +153,15 @@ def test_script_collects_upn_and_display_name() -> None:
     for name in ("userPrincipalName", "displayName"):
         assert f'"{name}"' in user_props, name
         assert f"{name} = $(if ($o.{name})" in text, name
+
+
+def test_script_collects_extended_user_properties() -> None:
+    text = SCRIPT.read_text(encoding="utf-8-sig")
+    props = next(line for line in text.splitlines() if line.strip().startswith("$extendedUserProps ="))
+    assert '-Properties $extendedUserProps | ForEach-Object { Add-Account $_ "user" $false }' in text
+    for name in ("title", "department", "msDS-UserPasswordExpiryTimeComputed", "msDS-User-Account-Control-Computed"):
+        assert f'"{name}"' in props
+        assert f'$rec["{name}"]' in text
 
 
 def test_menu_lists_seven_items() -> None:

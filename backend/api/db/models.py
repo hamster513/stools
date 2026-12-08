@@ -56,6 +56,7 @@ class AppUser(Base):
     #: Заблокированный не проходит вход, его сессии сброшены.
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(254), nullable=True)
     #: Оформление интерфейса: dark по умолчанию, light — выбор пользователя.
     theme: Mapped[str] = mapped_column(String(8), default="dark", server_default="dark")
     last_login_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

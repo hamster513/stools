@@ -254,7 +254,7 @@ def fetch_userinfo(
             )
             response.raise_for_status()
             claims = dict(_json(response, "oidc_token", "userinfo"))
-    except (httpx.HTTPError, TypeError, ValueError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, TypeError, ValueError) as exc:
         raise ProviderError("oidc_token", f"userinfo недоступен: {type(exc).__name__}") from exc
     if str(claims.get("sub")) != expected_sub:
         raise ProviderError("oidc_token", "userinfo вернул другой sub")

@@ -30,9 +30,11 @@ def _login(
         login,
         kw.get("name", login.title()),
         groups,
-        nonce=params["nonce"],
+        nonce=kw.get("nonce", params["nonce"]),
         groups_in_id_token=kw.get("in_id_token", True),
         code_challenge=params["code_challenge"],
+        id_token_claims=kw.get("id_token_claims"),
+        userinfo_claims=kw.get("userinfo_claims"),
     )
     return client.get(
         "/api/auth/oidc/callback",
@@ -124,13 +126,19 @@ def test_local_groups_survive_oidc_login(
 def test_existing_user_without_any_group_is_refused_but_kept(
     client: TestClient, oidc_enabled: FakeProvider, db_session: Any
 ) -> None:
-    _me(oidc_enabled, "sub-1", "ann", ["stools-analysts"])
+    _me(
+        oidc_enabled, "sub-1", "ann", ["stools-analysts"],
+        id_token_claims={"email": "ann@example.test", "email_verified": True},
+    )
+    user = db_session.query(AppUser).filter_by(login="ann").one()
+    assert user.email == "ann@example.test"
     fresh = TestClient(app)
-    response = _login(fresh, oidc_enabled, "sub-1", "ann", ["unrelated"])
+    response = _login(fresh, oidc_enabled, "sub-1", "ann", ["unrelated"], in_id_token=False)
     assert response.headers["location"] == "/login?error=oidc_no_role"
     assert "stools_session" not in fresh.cookies
-    db_session.expire_all()
-    user = db_session.query(AppUser).filter_by(login="ann").one()
+    assert sum(path.endswith("/userinfo") for path in oidc_enabled.calls) == 1
+    db_session.refresh(user)
+    assert user.email is None
     #: Пересчёт сохраняется и при отказе: членство от прежнего входа не дало бы прав
     #: уже открытым сессиям этого человека.
     assert db_session.query(AccessMembership).filter_by(user_id=user.id).count() == 0
@@ -173,11 +181,219 @@ def test_renamed_login_keeps_the_same_account(
 
 
 def test_local_login_collision_is_refused(
-    client: TestClient, oidc_enabled: FakeProvider, make_user: Any
+    client: TestClient, oidc_enabled: FakeProvider, make_user: Any, db_session: Any
 ) -> None:
-    make_user("ann", "analyst")
-    response = _login(TestClient(app), oidc_enabled, "sub-1", "ann", ["stools-analysts"])
+    local = make_user("ann", "analyst")
+    response = _login(
+        TestClient(app), oidc_enabled, "sub-1", "ann", ["stools-analysts"],
+        id_token_claims={"email": "ann@example.test", "email_verified": True},
+    )
     assert response.headers["location"] == "/login?error=oidc_login_taken"
+    db_session.refresh(local)
+    assert local.auth_source == "local"
+    assert local.oidc_subject is None
+    assert local.email is None
+    assert db_session.query(AppUser).filter_by(oidc_subject="sub-1").one_or_none() is None
+
+
+def test_verified_oidc_email_is_saved_and_refreshed_for_the_same_subject(
+    oidc_enabled: FakeProvider, db_session: Any
+) -> None:
+    groups = ["stools-analysts"]
+    first = _me(
+        oidc_enabled, "sub-1", "ann", groups,
+        id_token_claims={"email": "Ann+oncall@Example.test", "email_verified": True},
+    )
+    user = db_session.query(AppUser).filter_by(oidc_subject="sub-1").one()
+    assert user.email == "Ann+oncall@Example.test"
+
+    second = _me(
+        oidc_enabled, "sub-1", "anna", groups,
+        id_token_claims={"email": "anna@example.test", "email_verified": True},
+    )
+    db_session.refresh(user)
+    assert user.email == "anna@example.test"
+    assert user.login == second["login"] == "anna"
+    assert first["login"] == "ann"
+    assert _groups(second) == _groups(first) == [("stools-analysts", "oidc")]
+    assert not any(path.endswith("/userinfo") for path in oidc_enabled.calls)
+
+
+@pytest.mark.parametrize("email", ['"ann,ops"@example.test', "ann@[192.0.2.1]", "ann@[IPv6:2001:db8::1]"])
+def test_oidc_email_accepts_quoted_local_parts_and_domain_literals(
+    oidc_enabled: FakeProvider, db_session: Any, email: str
+) -> None:
+    _me(
+        oidc_enabled, "sub-1", "ann", ["stools-analysts"],
+        id_token_claims={"email": email, "email_verified": True},
+    )
+    assert db_session.query(AppUser).filter_by(oidc_subject="sub-1").one().email == email
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        pytest.param({}, id="both-missing"),
+        pytest.param({"email_verified": True}, id="email-missing"),
+        pytest.param({"email": "ann@example.test"}, id="verification-missing"),
+        pytest.param({"email": "ann@example.test", "email_verified": False}, id="unverified"),
+        pytest.param({"email": "ann@example.test", "email_verified": "true"}, id="string-verification"),
+        pytest.param({"email": "ann@example.test", "email_verified": 1}, id="numeric-verification"),
+        pytest.param({"email": ["ann@example.test"], "email_verified": True}, id="non-string-email"),
+        pytest.param({"email": "ann@@example.test", "email_verified": True}, id="malformed"),
+        pytest.param({"email": "ann..smith@example.test", "email_verified": True}, id="empty-local-atom"),
+        pytest.param({"email": "ann@-example.test", "email_verified": True}, id="malformed-domain"),
+        pytest.param({"email": "Ann <ann@example.test>", "email_verified": True}, id="display-name"),
+        pytest.param({"email": "ann@", "email_verified": True}, id="missing-domain"),
+        pytest.param({"email": "ann@[]", "email_verified": True}, id="empty-literal"),
+        pytest.param({"email": "ann\x7f@example.test", "email_verified": True}, id="control-character"),
+        pytest.param(
+            {"email": "ann@example.test,other@example.test", "email_verified": True},
+            id="multiple-addresses",
+        ),
+        pytest.param(
+            {"email": "ann@example.test\r\nBcc: other@example.test", "email_verified": True},
+            id="header-injection",
+        ),
+        pytest.param(
+            {"email": ("a" * 65) + "@example.test", "email_verified": True}, id="oversize-local"
+        ),
+        pytest.param(
+            {"email": "ann@" + ".".join(["a" * 63] * 4), "email_verified": True}, id="oversize-email"
+        ),
+    ],
+)
+def test_oidc_email_is_cleared_if_profile_no_longer_verifies_it(
+    oidc_enabled: FakeProvider, db_session: Any, claims: dict[str, Any]
+) -> None:
+    groups = ["stools-analysts"]
+    _me(
+        oidc_enabled, "sub-1", "ann", groups,
+        id_token_claims={"email": "ann@example.test", "email_verified": True},
+    )
+    user = db_session.query(AppUser).filter_by(oidc_subject="sub-1").one()
+    assert user.email == "ann@example.test"
+
+    _me(oidc_enabled, "sub-1", "ann", groups, id_token_claims=claims)
+    db_session.refresh(user)
+    assert user.email is None
+
+
+def test_rejected_id_token_does_not_change_oidc_email(
+    oidc_enabled: FakeProvider, db_session: Any
+) -> None:
+    groups = ["stools-analysts"]
+    _me(
+        oidc_enabled, "sub-1", "ann", groups,
+        id_token_claims={"email": "ann@example.test", "email_verified": True},
+    )
+    fresh = TestClient(app)
+    response = _login(
+        fresh, oidc_enabled, "sub-1", "ann", groups, nonce="wrong-nonce",
+        id_token_claims={"email": "other@example.test", "email_verified": True},
+    )
+    assert response.headers["location"] == "/login?error=oidc_token"
+    assert "stools_session" not in fresh.cookies
+    assert db_session.query(AppUser).filter_by(oidc_subject="sub-1").one().email == "ann@example.test"
+
+
+@pytest.mark.parametrize("groups_in_id_token", [True, False], ids=["email-only", "email-and-groups"])
+def test_verified_email_from_userinfo_is_saved_with_one_request(
+    oidc_enabled: FakeProvider, db_session: Any, groups_in_id_token: bool
+) -> None:
+    me = _me(
+        oidc_enabled, "sub-1", "ann", ["stools-analysts"], in_id_token=groups_in_id_token,
+        id_token_claims={"email": "unverified@example.test"},
+        userinfo_claims={
+            "email": "ann@example.test", "email_verified": True,
+            "preferred_username": "other", "name": "Other",
+            "groups": ["stools-admins"] if groups_in_id_token else ["stools-analysts"],
+        },
+    )
+    assert me["login"] == "ann"
+    assert me["display_name"] == "Ann"
+    assert _groups(me) == [("stools-analysts", "oidc")]
+    assert db_session.query(AppUser).filter_by(oidc_subject="sub-1").one().email == "ann@example.test"
+    assert sum(path.endswith("/userinfo") for path in oidc_enabled.calls) == 1
+
+
+@pytest.mark.parametrize("verified", [True, False], ids=["verified", "explicitly-unverified"])
+def test_complete_id_token_email_pair_takes_precedence_over_userinfo(
+    oidc_enabled: FakeProvider, db_session: Any, verified: bool
+) -> None:
+    _me(
+        oidc_enabled, "sub-1", "ann", ["stools-analysts"], in_id_token=False,
+        id_token_claims={"email": "token@example.test", "email_verified": verified},
+        userinfo_claims={"email": "userinfo@example.test", "email_verified": True},
+    )
+    user = db_session.query(AppUser).filter_by(oidc_subject="sub-1").one()
+    assert user.email == ("token@example.test" if verified else None)
+    assert sum(path.endswith("/userinfo") for path in oidc_enabled.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("token_claims", "userinfo_claims"),
+    [
+        ({"email": "token@example.test"}, {"email_verified": True}),
+        ({"email_verified": True}, {"email": "userinfo@example.test"}),
+        ({}, {"email": "userinfo@example.test", "email_verified": 1}),
+    ],
+    ids=["token-email", "token-verification", "non-boolean-userinfo-verification"],
+)
+def test_email_claims_must_coexist_in_the_same_source(
+    oidc_enabled: FakeProvider, db_session: Any, token_claims: dict[str, Any], userinfo_claims: dict[str, Any]
+) -> None:
+    _me(
+        oidc_enabled, "sub-1", "ann", ["stools-analysts"],
+        id_token_claims=token_claims, userinfo_claims=userinfo_claims,
+    )
+    assert db_session.query(AppUser).filter_by(oidc_subject="sub-1").one().email is None
+    assert sum(path.endswith("/userinfo") for path in oidc_enabled.calls) == 1
+
+
+@pytest.mark.parametrize("userinfo_sub", ["other", 123, None], ids=["mismatch", "non-string", "missing"])
+def test_optional_userinfo_email_requires_an_exact_string_subject(
+    oidc_enabled: FakeProvider, db_session: Any, userinfo_sub: Any
+) -> None:
+    me = _me(
+        oidc_enabled, "123", "ann", ["stools-analysts"],
+        userinfo_claims={"sub": userinfo_sub, "email": "ann@example.test", "email_verified": True},
+    )
+    assert _groups(me) == [("stools-analysts", "oidc")]
+    assert db_session.query(AppUser).filter_by(oidc_subject="123").one().email is None
+    assert sum(path.endswith("/userinfo") for path in oidc_enabled.calls) == 1
+
+
+@pytest.mark.parametrize("groups_in_id_token", [True, False], ids=["optional", "required"])
+@pytest.mark.parametrize("failure", ["network", "invalid-url"])
+def test_userinfo_failure_is_fatal_only_when_needed_for_groups(
+    oidc_enabled: FakeProvider, db_session: Any, groups_in_id_token: bool, failure: str
+) -> None:
+    if failure == "invalid-url":
+        oidc_enabled.userinfo_endpoint = "https://fam.test:not-a-port/userinfo"
+    groups = ["stools-analysts"]
+    _me(
+        oidc_enabled, "sub-1", "ann", groups,
+        id_token_claims={"email": "previous@example.test", "email_verified": True},
+    )
+    user = db_session.query(AppUser).filter_by(oidc_subject="sub-1").one()
+    assert user.email == "previous@example.test"
+
+    oidc_enabled.userinfo_down = failure == "network"
+    fresh = TestClient(app)
+    response = _login(fresh, oidc_enabled, "sub-1", "ann", groups, in_id_token=groups_in_id_token)
+    assert response.status_code == 302
+    db_session.refresh(user)
+    if groups_in_id_token:
+        assert response.headers["location"] == "/"
+        assert "stools_session" in fresh.cookies
+        assert user.email is None
+    else:
+        assert response.headers["location"] == "/login?error=oidc_token"
+        assert "stools_session" not in fresh.cookies
+        assert user.email == "previous@example.test"
+    expected_requests = 1 if failure == "network" else 0
+    assert sum(path.endswith("/userinfo") for path in oidc_enabled.calls) == expected_requests
 
 
 def test_blocked_user_is_refused(
@@ -206,9 +422,12 @@ def test_empty_groups_in_id_token_do_not_ask_userinfo(
     """Пустой список групп — это ответ «групп нет», а не «их тут не отдают»:
     второй раз спрашивать провайдера незачем."""
     fresh = TestClient(app)
-    response = _login(fresh, oidc_enabled, "sub-1", "ann", [])
+    response = _login(
+        fresh, oidc_enabled, "sub-1", "ann", [],
+        id_token_claims={"email": "ann@example.test", "email_verified": True},
+    )
     assert response.headers["location"] == "/login?error=oidc_no_role"
-    assert not [path for path in oidc_enabled.calls if path.endswith("/userinfo")]
+    assert not any(path.endswith("/userinfo") for path in oidc_enabled.calls)
 
 
 def test_userinfo_with_another_sub_is_refused(

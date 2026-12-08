@@ -197,6 +197,8 @@ def test_asset_search_distinguishes_empty_latest_and_failed_sources(db_session):
 def test_asset_search_reads_owners_only_for_the_page_and_fails_safely(db_session, monkeypatch):
     from api.routers import irp_software
     from api.routers.irp_owners import OwnerDataError
+    from tests.api.test_irp_owners import _link as link_owner
+    from tests.api.test_irp_owners import _observation, _user
 
     db = db_session
     server, first, second = KscServer(name="ksc"), Asset(name="first"), Asset(name="second")
@@ -205,15 +207,25 @@ def test_asset_search_reads_owners_only_for_the_page_and_fails_safely(db_session
     _link(db, server, "first", first)
     _link(db, server, "second", second)
     _snapshot(db, server, {"first": ["2.9"], "second": ["2.9"]})
+    owner = _user(db, "alice", ad=False)
+    manager = _user(db, "manager", ad=False)
+    _observation(db, owner, department="Engineering", manager="CN=Manager")
+    _observation(db, manager, dn="CN=Manager")
+    link_owner(db, second, owner)
+    db.flush()
     calls = []
+    real_resolve = irp_software.owners_for_assets
 
     def resolve(db, asset_ids):
         calls.append(list(asset_ids))
-        return {second.id: [{"sam": "alice"}]}
+        return real_resolve(db, asset_ids)
 
     monkeypatch.setattr(irp_software, "owners_for_assets", resolve)
     result = _search(db, scopes=("software", "owners"), limit=1, offset=1)
-    assert result.results[0].owners == [{"sam": "alice"}]
+    assert result.model_dump()["results"][0]["owners"] == [{
+        "id": str(owner.id), "login": "alice", "unit": "Engineering",
+        "manager": {"id": str(manager.id), "login": "manager"},
+    }]
     assert calls == [[second.id]]
 
     def fail(*args):

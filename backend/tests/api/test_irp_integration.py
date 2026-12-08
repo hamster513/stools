@@ -53,8 +53,20 @@ def test_irp_directory_filters_active_assignable_users(client_as, make_user, db_
     reader = client_as({"irp": "read"})
     writer = client_as({"irp": "write"})
     admin = client_as("admin")
-    make_user("a-disabled", {"irp": "write"}).is_active = False
-    make_user("a-analyst", "analyst")
+    disabled = make_user("a-disabled", {"irp": "write"})
+    analyst = make_user("a-analyst", "analyst")
+    sso_writer = make_user("z-sso-writer", {"irp": "write"})
+    sso_unverified = make_user("z-sso-unverified", {"irp": "write"})
+    for user in (disabled, analyst, sso_writer, sso_unverified):
+        user.auth_source = "oidc"
+        user.oidc_subject = user.login
+        user.password_hash = None
+    disabled.is_active = False
+    disabled.email = "disabled@example.test"
+    analyst.email = "analyst@example.test"
+    sso_writer.email = "writer@example.test"
+    local_admin = db_session.scalar(select(AppUser).where(AppUser.login == "user-admin"))
+    local_admin.email = "unexpected@example.test"
     db_session.commit()
 
     assert reader.get(f"{PREFIX}/users").status_code == 403
@@ -62,13 +74,23 @@ def test_irp_directory_filters_active_assignable_users(client_as, make_user, db_
     assert admin.get(f"{PREFIX}/session").json()["access"] == {"irp": "admin"}
     response = writer.get(f"{PREFIX}/users", params={"limit": 1})
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
     first = response.json()
+    assert first["contract_version"] == "1.0"
     assert first["truncated"] is True
-    assert [item["login"] for item in first["items"]] == ["user-admin"]
-    assert set(first["items"][0]) == {"id", "login", "display_name"}
-    full = admin.get(f"{PREFIX}/users").json()
+    assert first["items"] == [
+        {"id": str(local_admin.id), "login": "user-admin", "display_name": None, "email": None}
+    ]
+    full_response = admin.get(f"{PREFIX}/users")
+    assert full_response.status_code == 200
+    full = full_response.json()
     assert full["truncated"] is False
-    assert [item["login"] for item in full["items"]] == ["user-admin", "user-irp-write"]
+    assert [(item["login"], item["email"]) for item in full["items"]] == [
+        ("user-admin", None),
+        ("user-irp-write", None),
+        ("z-sso-unverified", None),
+        ("z-sso-writer", "writer@example.test"),
+    ]
     assert writer.get(f"{PREFIX}/users", params={"limit": 101}).status_code == 422
 
 
