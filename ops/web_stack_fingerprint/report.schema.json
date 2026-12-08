@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/web-fingerprint/report.schema.json",
+  "title": "Web fingerprinting report",
+  "type": "object",
+  "required": ["schema_version", "scan_id", "started_at", "finished_at", "scan_status", "http_requests", "bytes_downloaded", "sites"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "scan_id": {"type": "string", "format": "uuid"},
+    "started_at": {"type": "string", "format": "date-time"},
+    "finished_at": {"type": "string", "format": "date-time"},
+    "scan_status": {"enum": ["completed", "aborted"]},
+    "http_requests": {"type": "integer", "minimum": 0},
+    "bytes_downloaded": {"type": "integer", "minimum": 0},
+    "sites": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/site"}
+    }
+  },
+  "$defs": {
+    "site": {
+      "type": "object",
+      "required": ["input_index", "target", "final_url", "scan_status", "skip_reason", "http", "tls", "technologies", "unknown_components", "scan_metrics", "tools", "resource_requests", "errors", "started_at", "finished_at"],
+      "properties": {
+        "input_index": {"type": "integer", "minimum": 0},
+        "target": {"type": ["string", "null"]},
+        "final_url": {"type": ["string", "null"]},
+        "scan_status": {"enum": ["completed", "partial", "skipped", "failed", "aborted"]},
+        "skip_reason": {"type": ["string", "null"]},
+        "http": {
+          "type": "object",
+          "required": ["status_code", "title", "server", "redirects"],
+          "properties": {
+            "status_code": {"type": ["integer", "null"]},
+            "title": {"type": ["string", "null"]},
+            "server": {"type": ["string", "null"]},
+            "redirects": {"type": "array", "items": {"type": "object"}}
+          }
+        },
+        "tls": {"type": ["object", "null"]},
+        "technologies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "category", "version", "version_confidence", "confidence_score", "confidence_level", "sources", "evidence", "version_conflicts"],
+            "properties": {
+              "id": {"type": "string"},
+              "name": {"type": "string"},
+              "category": {"type": "string"},
+              "version": {"type": ["string", "null"]},
+              "version_confidence": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+              "confidence_score": {"type": "integer", "minimum": 0, "maximum": 100},
+              "confidence_level": {"enum": ["confirmed", "high", "medium", "low", "unverified"]},
+              "sources": {"type": "array", "items": {"type": "string"}},
+              "evidence": {"type": "array", "items": {"type": "object"}},
+              "version_conflicts": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
+        "unknown_components": {"type": "array", "items": {"type": "string"}},
+        "scan_metrics": {
+          "type": "object",
+          "required": ["http_requests", "bytes_downloaded", "duration_ms", "browser_used"],
+          "properties": {
+            "http_requests": {"type": "integer", "minimum": 0},
+            "bytes_downloaded": {"type": "integer", "minimum": 0},
+            "duration_ms": {"type": "integer", "minimum": 0},
+            "browser_used": {"type": "boolean"}
+          }
+        },
+        "tools": {"type": "object"},
+        "resource_requests": {"type": "array", "items": {"type": "object"}},
+        "errors": {"type": "array", "items": {"type": "string"}},
+        "started_at": {"type": "string", "format": "date-time"},
+        "finished_at": {"type": ["string", "null"], "format": "date-time"}
+      }
+    }
+  }
+}

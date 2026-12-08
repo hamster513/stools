@@ -84,8 +84,8 @@ def describe_certificate(der, tls_version, cipher):
         {
             "subject": cert.subject.rfc4514_string(),
             "issuer": cert.issuer.rfc4514_string(),
-            "subject_alt_names": names[:30],
-            "subject_alt_names_truncated": len(names) > 30,
+            "subject_alt_names": names,
+            "subject_alt_names_truncated": False,
             "not_before_utc": cert.not_valid_before_utc.isoformat(),
             "not_after_utc": cert.not_valid_after_utc.isoformat(),
             "sha256_fingerprint": cert.fingerprint(hashes.SHA256()).hex(":").upper(),

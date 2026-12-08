@@ -1,0 +1,23 @@
+scan:
+  max_sites: 100
+  max_total_requests: 3000
+  max_requests_per_target: 30
+  max_redirects: 2
+  max_script_fetches: 3
+  requests_per_second: 1
+  timeout: 10
+  max_duration_per_target: 120
+  max_html_bytes: 5242880
+  max_js_bytes: 5242880
+  max_total_bytes: 20971520
+scope:
+  allowed_cidrs: []
+tools:
+  httpx: true
+  httpx_binary: httpx-toolkit
+  whatweb: true
+  whatweb_binary: whatweb
+  retirejs: false
+  timeout_seconds: 10
+browser:
+  enabled: true

@@ -1,3 +1,4 @@
+# Build context: repository root (docker build -f backend/Dockerfile .).
 # Python 3.13 and the base manifest are shared by both target architectures.
 ARG PYTHON_IMAGE=python:3.13-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
 ARG TRIVY_IMAGE=aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
@@ -18,7 +19,7 @@ RUN trivy image --cache-dir /opt/trivy-cache --download-db-only --disable-teleme
 # Build and sign the SQLite backport against stable Alpine; no edge repositories.
 FROM ${PYTHON_IMAGE} AS sqlite-build
 RUN apk upgrade --no-cache && apk add --no-cache alpine-sdk readline-dev
-COPY docker/sqlite/APKBUILD /build/main/sqlite/APKBUILD
+COPY backend/docker/sqlite/APKBUILD /build/main/sqlite/APKBUILD
 WORKDIR /build/main/sqlite
 RUN abuild-keygen -a -n \
     && cp /root/.abuild/*.rsa.pub /etc/apk/keys/ \
@@ -43,21 +44,21 @@ RUN ./configure --with-system-expat --enable-shared --with-ensurepip=no \
     && cp Modules/pyexpat*.so Modules/_elementtree*.so /usr/local/lib/python3.13/lib-dynload/ \
     && PYTHONPATH=/tmp/python-src/Lib python -m test test_pyexpat test_xml_etree test_xml_etree_c test_minidom test_sax
 WORKDIR /app
-COPY pyproject.toml README.md alembic.ini ./
-COPY kbaudit ./kbaudit
-COPY api ./api
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY backend/pyproject.toml backend/README.md backend/alembic.ini ./
+COPY backend/kbaudit ./kbaudit
+COPY backend/api ./api
+COPY backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir -e ".[api]" \
     && /opt/venv/bin/python -m pip uninstall -y pip
 
 FROM ${PYTHON_IMAGE} AS runtime
-COPY docker/install-mssql-odbc.sh /tmp/install-mssql-odbc.sh
+COPY backend/docker/install-mssql-odbc.sh /tmp/install-mssql-odbc.sh
 RUN sh /tmp/install-mssql-odbc.sh && rm /tmp/install-mssql-odbc.sh
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY --from=trivy-lookup /bbolt /usr/local/bin/bbolt
 COPY --from=trivy-db /opt/trivy-cache/db/ /opt/trivy-cache/db/
-COPY --chmod=444 docker/vendor-oval/catalog.oval /opt/vendor-oval/catalog.oval
+COPY --chmod=444 backend/docker/vendor-oval/catalog.oval /opt/vendor-oval/catalog.oval
 COPY --from=sqlite-build /out/*.rsa.pub /etc/apk/keys/
 COPY --from=sqlite-build /out/sqlite-libs.apk /tmp/sqlite-libs.apk
 # Git is required by the GHSA incremental updater; keep HTTPS trust and native libs.
@@ -69,10 +70,11 @@ COPY --from=build /usr/local/lib/python3.13/lib-dynload/pyexpat*.so /usr/local/l
 COPY --from=build /usr/local/lib/python3.13/lib-dynload/_elementtree*.so /usr/local/lib/python3.13/lib-dynload/
 COPY --from=build /opt/venv /opt/venv
 # Preserve parser error handling on musl worker threads with a bounded native stack.
-COPY docker-sitecustomize.py /opt/venv/lib/python3.13/site-packages/sitecustomize.py
+COPY backend/docker-sitecustomize.py /opt/venv/lib/python3.13/site-packages/sitecustomize.py
 COPY --from=build /app /app
+COPY ops/web_stack_fingerprint/ /opt/stools/web_stack_fingerprint/
 # Source archives may have restrictive modes; the runtime user must read the app.
-RUN chmod -R a+rX /app && chmod 0755 /opt/vendor-oval
+RUN chmod -R a+rX /app /opt/stools/web_stack_fingerprint && chmod 0755 /opt/vendor-oval
 COPY --from=build /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 ENV PATH="/opt/venv/bin:$PATH"
 # A clean scanner report alone must not hide outdated embedded libraries.

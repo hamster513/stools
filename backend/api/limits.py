@@ -69,6 +69,7 @@ DEFAULT_LIMIT = 2 * MB
 #: (метод, путь ручки загрузки, лимит тела в байтах). Путь сравнивается целиком,
 #: `{name}` — любой непустой сегмент. Всё, чего здесь нет, — DEFAULT_LIMIT.
 BODY_LIMITS: list[tuple[str, str, int]] = [
+    ("POST", "/api/assets/external-domains/collection/import", 65 * MB),
     ("POST", "/api/assets/inventory-xlsx/preview", 11 * MB),
     ("POST", "/api/assets/inventory-xlsx/import", 11 * MB),
     ("POST", "/api/radar/nginx/preview", 17 * MB),

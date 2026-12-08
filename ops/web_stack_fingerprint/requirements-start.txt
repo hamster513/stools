@@ -1,0 +1,2 @@
+-r requirements-orchestrator.txt
+playwright>=1,<2

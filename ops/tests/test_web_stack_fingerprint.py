@@ -443,6 +443,20 @@ class TLSTests(unittest.TestCase):
         self.assertEqual(info["cipher_suite"], "TLS_AES_256_GCM_SHA384")
         self.assertEqual(info["cipher_bits"], 256)
 
+    def test_certificate_keeps_every_san_name_beyond_thirty(self):
+        names = [f'site-{number}.example.org' for number in range(65)] + ['*.example.net']
+        key = ec.generate_private_key(ec.SECP256R1())
+        now = datetime.now(timezone.utc)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])])
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+            .public_key(key.public_key()).serial_number(456).not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=30)).add_extension(
+                x509.SubjectAlternativeName([x509.DNSName(name) for name in names]), critical=False)
+            .sign(key, hashes.SHA256()))
+        info = describe_certificate(cert.public_bytes(serialization.Encoding.DER), 'TLSv1.3', None)
+        self.assertEqual(info['subject_alt_names'], names)
+        self.assertFalse(info['subject_alt_names_truncated'])
+
     def test_unparseable_certificate_has_explicit_error(self):
         info = describe_certificate(b"invalid DER", "TLSv1.2", ("test_cipher", "TLSv1.2", 128))
         self.assertEqual(info["certificate_error"], "certificate_parse_failed")
