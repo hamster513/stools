@@ -33,6 +33,7 @@ const LINUX_TABS: ToolboxTab[] = [
 export const TOOLBOX_SECTIONS: ToolboxSection[] = [
   { to: '/toolbox', label: 'Blindspot', icon: EyeOff, tabs: BLINDSPOT_TABS, match: (p) => BLINDSPOT_TABS.some((t) => t.match(p)) },
   { to: '/toolbox/compare', label: 'Сравнение', icon: ListFilter, tabs: [], match: exact('/toolbox/compare') },
+  { to: '/toolbox/validator', label: 'Валидатор', icon: FileJson, tabs: [], match: exact('/toolbox/validator') },
   { to: '/toolbox/data', label: 'Данные и логи', icon: FileJson, tabs: [], match: exact('/toolbox/data') },
   { to: '/toolbox/decoder', label: 'Декодер', icon: Workflow, tabs: [], match: exact('/toolbox/decoder') },
   { to: '/toolbox/regex', label: 'Regex', icon: Regex, tabs: [], match: exact('/toolbox/regex') },

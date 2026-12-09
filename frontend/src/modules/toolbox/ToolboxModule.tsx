@@ -13,6 +13,7 @@ import { ReversePage } from './pages/ReversePage'
 import { ScrubJobPage } from './pages/ScrubJobPage'
 import { ScrubJobsPage } from './pages/ScrubJobsPage'
 import { ComparePage } from './pages/ComparePage'
+import { ValidatorPage } from './pages/ValidatorPage'
 import { StructuredPage } from './pages/StructuredPage'
 import { DecoderPage } from './pages/DecoderPage'
 import { RegexPage } from './pages/RegexPage'
@@ -33,6 +34,7 @@ export function ToolboxModule() {
   else if (path === '/toolbox/aliases') page = <AliasesPage />
   else if (path === '/toolbox/lookup') page = <Redirect to="/search" />
   else if (path === '/toolbox/compare') page = <ComparePage />
+  else if (path === '/toolbox/validator') page = <ValidatorPage />
   else if (path === '/toolbox/data') page = <StructuredPage />
   else if (path === '/toolbox/decoder') page = <DecoderPage />
   else if (path === '/toolbox/regex') page = <RegexPage />
@@ -45,7 +47,7 @@ export function ToolboxModule() {
   const section = sectionFor(path)
 
   return (
-    <AppShell sidebar={<ToolboxSidebar />}>
+    <AppShell sidebar={<ToolboxSidebar compactOnMobile={path === '/toolbox/validator'} />}>
       <div className="flex h-full min-h-0 flex-col">
         {section && <SectionHeader section={section} path={path} />}
         <div className="min-h-0 flex-1">
