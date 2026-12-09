@@ -141,7 +141,7 @@ def parse(data):
         raise ReportError('Damaged or unsupported report ZIP') from None
 
 
-def validate_site(site):
+def validate_site(site, *, child=False):
     if not isinstance(site, dict):
         raise ReportError('Invalid site record')
     required = {'input_index', 'target', 'final_url', 'scan_status', 'skip_reason', 'http', 'tls',
@@ -174,3 +174,18 @@ def validate_site(site):
     for tech in site['technologies']:
         if not isinstance(tech, dict) or not isinstance(tech.get('name'), str) or len(tech['name']) > 512:
             raise ReportError('Invalid technology')
+
+    pages = site.get('pages', [])
+    if not isinstance(pages, list) or len(pages) > (0 if child else 4):
+        raise ReportError('Invalid number or nesting of page observations')
+    for page in pages:
+        validate_site(page, child=True)
+        parent_url = urlsplit(site['final_url'] or site['target'])
+        page_url = urlsplit(page['target'])
+        def origin(url):
+            try:
+                return url.scheme, url.hostname, url.port or (443 if url.scheme == 'https' else 80)
+            except ValueError:
+                raise ReportError('Invalid report port') from None
+        if origin(parent_url) != origin(page_url) or page_url.query or page_url.fragment:
+            raise ReportError('Page observation is outside the parent origin')

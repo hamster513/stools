@@ -168,8 +168,6 @@ def domain_routes(domain, sources, catalog):
 @router.get('/domains/{name}/applications')
 def domain_applications(name: str, db: Annotated[Session, Depends(get_db)],
                         access: Annotated[Access, Depends(current_access)]):
-    if not allows(access, 'assets', 'read'):
-        raise HTTPException(403, 'Для реестра External domains нужны права чтения Assets')
     normalized = fqdn(name)
     domain = db.get(AssetExternalDomain, normalized) if normalized else None
     if domain is None:
@@ -177,9 +175,10 @@ def domain_applications(name: str, db: Annotated[Session, Depends(get_db)],
     catalog, _, warnings = nginx_catalog(db, access, stored_only=True)
     result = domain_routes(domain.name, domain.sources, catalog)
     endpoints = {(r['address'], r['owner']) for r in result['paths'] if r['status'] in ('local', 'backend')}
-    assets = exact_destination_assets(db, endpoints)
+    assets = exact_destination_assets(db, endpoints) if allows(access, 'assets', 'read') else {}
     for row in result['paths']:
         if row['status'] in ('local', 'backend'):
             row['asset_ambiguous'], row['asset'] = assets.get(row['owner'] or row['address'], (False, None))
-    enrich_host_risk(db, [asset for _, asset in assets.values() if asset], include_vm=allows(access, 'vm', 'read'), counts=True)
+    if assets:
+        enrich_host_risk(db, [asset for _, asset in assets.values() if asset], include_vm=allows(access, 'vm', 'read'), counts=True)
     return {**result, 'warnings': warnings}

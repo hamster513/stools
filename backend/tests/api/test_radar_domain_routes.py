@@ -50,7 +50,10 @@ def test_domains_use_registry_source_location_and_terminal_vm(client_as, db_sess
     monkeypatch.setattr(radar_catalog, 'snapshot_document', reject_archive_read)
     url = '/api/radar/domains/shop.example/applications'
     assert client_as({'assets': 'read'}).get(url).status_code == 403
-    assert client_as({'radar': 'read', 'vm': 'read'}).get(url).status_code == 403
+    radar_only = client_as({'radar': 'read', 'vm': 'read'}).get(url)
+    assert radar_only.status_code == 200
+    assert radar_only.json()['paths']
+    assert all(p.get('asset') is None and not p.get('asset_ambiguous') for p in radar_only.json()['paths'])
     limited = client_as({'assets': 'read', 'radar': 'read'}).get(url)
     assert limited.status_code == 200
     paths = limited.json()['paths']

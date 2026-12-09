@@ -2,13 +2,14 @@
 import hashlib
 import io
 import json
+import re
 import uuid
 import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sqlalchemy import cast, func, select
-from sqlalchemy.dialects.postgresql import JSONPATH
+from sqlalchemy import case, cast, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from api.modules.assets.core.external_dns import fqdn
@@ -19,7 +20,7 @@ from api.modules.assets.external_scan_models import ExternalScanResult as Result
 from api.modules.assets.models import AssetExternalDomain as Domain
 from api.timeutil import utcnow
 
-FILES = ('scanner.py', 'fingerprint.py', 'tls_info.py', 'replay_runner.py', 'config.safe.yaml',
+FILES = ('browser_broker.py', 'page_discovery.py', 'web_resources.py', 'scanner.py', 'fingerprint.py', 'tls_info.py', 'replay_runner.py', 'config.safe.yaml',
          'requirements-orchestrator.txt', 'collect_bundle.py', 'start.sh', 'requirements-start.txt',
          'enthec-technologies.json', 'detector-versions.json', 'detector_bridge.py', 'LICENSE-Enthec-GPL-3.0.txt', 'retire-db.json', 'detector_adapter.cjs', 'retire-core.cjs', 'LICENSE-Retire-Apache-2.0.txt', 'LICENSE-Wappalyzer-GPL-3.0.txt', 'wappalyzer-core.cjs', 'browser_probes.js')
 ROOT = Path('/opt/stools/web_stack_fingerprint')
@@ -48,7 +49,7 @@ def prepare(db: Session, login: str):
         'Первый запуск устанавливает недостающие зависимости: могут понадобиться интернет и sudo.\n'
         'Скрипт показывает этап, текущий адрес, число обработанных адресов и время работы.\n'
         'Во время ожидания статус обновляется каждые 10 секунд.\n'
-        '3. Загрузите external-domains-results-*.zip в Настройки / Assets / External domains.\n\n'
+        '3. Загрузите external-domains-results-*.zip в Настройки / Radar / External domains.\n\n'
         'start.sh — запуск; scanner/ — служебные файлы, не изменяйте и не перемещайте их.\n'
         'Итоговый архив появится рядом со start.sh; рабочие данные остаются в scanner/runs/.\n'
         'Ctrl+C сохраняет частичные результаты. Повторный запуск создаёт новый отчёт.\n'
@@ -93,23 +94,31 @@ def import_reports(db: Session, data: bytes, filename: str, login: str):
             'missing_targets': len(allowed) - len(sites)}
 
 
+def registry_names():
+    return select(Domain.name).union(select(Result.domain.label('name')))
+
+
+def redirect_domain(value):
+    if not isinstance(value, str) or len(value) > 4096:
+        return None
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+            return None
+        _ = parsed.port  # Reject invalid port values as well as invalid hosts.
+        name = parsed.hostname.rstrip('.').lower().encode('idna').decode('ascii')
+        return name if 0 < len(name) <= 253 else None
+    except (ValueError, UnicodeError):
+        return None
+
+
 def _redirect_links(db, groups):
     targets = {}
     for redirects in groups:
         for redirect in redirects if isinstance(redirects, list) else []:
             value = redirect.get('to_url') if isinstance(redirect, dict) else None
-            if not isinstance(value, str) or len(value) > 4096:
-                continue
-            try:
-                parsed = urlsplit(value)
-                if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
-                    continue
-                _ = parsed.port  # Reject invalid port values as well as invalid hosts.
-                name = parsed.hostname.rstrip('.').lower().encode('idna').decode('ascii')
-                if len(name) <= 253:
-                    targets[value] = name
-            except (ValueError, UnicodeError):
-                continue
+            if name := redirect_domain(value):
+                targets[value] = name
     names = sorted(set(targets.values()))
     known = set()
     for offset in range(0, len(names), 500):
@@ -119,39 +128,62 @@ def _redirect_links(db, groups):
     return {url: name for url, name in targets.items() if name in known}
 
 
-def latest(db, names):
-    if not names:
-        return {}
-    stmt = select(Result.domain, Result.id, Result.target, Result.scanned_at,
-        Result.data['scan_status'].as_string().label('status'),
-        Result.data['http']['status_code'].as_integer().label('http_status'),
-        Result.data['skip_reason'].as_string().label('skip_reason'),
-        func.jsonb_path_query_array(Result.data, cast('$.http.redirects[0 to 2]', JSONPATH)).label('redirects'),
-        func.jsonb_array_length(func.jsonb_path_query_array(Result.data,
-            cast('$.tls.subject_alt_names[*]', JSONPATH))).label('certificate_names_count'),
-        Result.data['tls']['subject_alt_names_truncated'].label('certificate_names_truncated'),
-        func.jsonb_path_query_array(Result.data, cast('$.technologies[0 to 9]', JSONPATH)).label('technologies'))
-    stmt = stmt.where(Result.domain.in_(names)).distinct(Result.domain, Result.target).order_by(
+def latest_ids():
+    return select(Result.id).distinct(Result.domain, Result.target).order_by(
         Result.domain, Result.target, Result.scanned_at.desc(), Result.id.desc())
-    values = {}
-    rows = list(db.execute(stmt).mappings())
-    links = _redirect_links(db, [row['redirects'] for row in rows])
-    for row in rows:
-        item = {k: v for k, v in row.items() if k != 'domain'}
-        item['redirect_links'] = {value['to_url']: links[value['to_url']] for value in row['redirects']
-            if isinstance(value, dict) and isinstance(value.get('to_url'), str) and value['to_url'] in links}
-        values.setdefault(row['domain'], []).append(item)
-    return values
+
+
+def latest_observation_data():
+    pages = Result.data['pages']
+    pages = case((func.jsonb_typeof(pages) == 'array', pages), else_=func.jsonb_build_array())
+    reports = func.jsonb_build_array(Result.data).concat(pages)
+    return select(Result.id, Result.domain, Result.target.label('source_target'), Result.scanned_at,
+                  cast(func.jsonb_array_elements(reports), JSONB).label('report')).where(Result.id.in_(latest_ids())).subquery()
+
+
+def report_observations(item):
+    yield {**item, 'source_target': item['data']['target']}
+    for index, page in enumerate(item['data'].get('pages', [])):
+        yield {**item, 'id': f"{item['id']}:page:{index}", 'data': page,
+               'source_target': item['data']['target'], 'scanned_at': timestamp(page['started_at'])}
+
+
+def _report_items(db, rows):
+    items = [{'id': result.id, 'scanned_at': result.scanned_at, 'imported_at': imported.imported_at,
+        'imported_by': imported.imported_by, 'filename': imported.filename, 'bundle_id': imported.bundle_id,
+        'run_id': imported.run_id, 'data': result.data, 'report_metadata': imported.metadata_json['reports'],
+        'collection_metadata': imported.metadata_json['manifest']}
+        for result, imported in rows]
+    return {'items': items, 'redirect_links': _redirect_links(db,
+        [item['data']['http'].get('redirects', []) for item in items])}
 
 
 def history(db, name, offset=0):
     total = db.scalar(select(func.count()).select_from(Result).where(Result.domain == name))
     rows = db.execute(select(Result, Import).join(Import, Import.id == Result.import_id).where(Result.domain == name)
                       .order_by(Result.scanned_at.desc(), Result.id.desc()).offset(offset).limit(10))
-    items = [{'id': result.id, 'imported_at': imported.imported_at,
-        'imported_by': imported.imported_by, 'filename': imported.filename, 'bundle_id': imported.bundle_id,
-        'run_id': imported.run_id, 'data': result.data, 'report_metadata': imported.metadata_json['reports'],
-        'collection_metadata': imported.metadata_json['manifest']}
-        for result, imported in rows]
-    return {'total': total, 'items': items, 'redirect_links': _redirect_links(db,
-        [item['data']['http'].get('redirects', []) for item in items])}
+    return {'total': total, **_report_items(db, rows)}
+
+
+def latest_reports(db, name):
+    if not name:
+        return {'items': [], 'related_items': [], 'redirect_links': {}}
+    rows = db.execute(select(Result, Import).join(Import, Import.id == Result.import_id)
+        .where(Result.id.in_(latest_ids().where(Result.domain == name))).order_by(Result.target))
+    direct = _report_items(db, rows)
+    direct['items'] = [page for item in direct['items'] for page in report_observations(item)]
+    observed = latest_observation_data()
+    report = observed.c.report
+    # A successful observed final page, including a child page, can enrich its domain.
+    candidates = select(observed.c.id, report['final_url'].as_string()).where(
+        observed.c.domain != name, report['scan_status'].as_string().in_(('completed', 'partial')),
+        report['http']['status_code'].as_integer() == 200,
+        report['final_url'].as_string().op('~*')(r'^https?://' + re.escape(name) + r'\.?(?::[0-9]+)?(?:[/?#]|$)'))
+    related_ids = {rid for rid, url in db.execute(candidates) if redirect_domain(url) == name}
+    related = _report_items(db, db.execute(select(Result, Import).join(Import, Import.id == Result.import_id)
+        .where(Result.id.in_(related_ids)).order_by(Result.scanned_at.desc(), Result.id.desc()))) if related_ids else {'items': []}
+    items = [page for item in related['items'] for page in report_observations(item)
+             if redirect_domain(page['data'].get('final_url')) == name
+             and page['data']['scan_status'] in ('completed', 'partial') and page['data']['http'].get('status_code') == 200]
+    links = _redirect_links(db, [item['data']['http'].get('redirects', []) for item in [*direct['items'], *items]])
+    return {**direct, 'related_items': items, 'redirect_links': links}

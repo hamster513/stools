@@ -31,6 +31,7 @@ class CollectionTests(unittest.TestCase):
             class Process:
                 def __init__(self, args, **kwargs):
                     urls = Path(args[args.index('--input') + 1]).read_text().splitlines()
+                    assert Path(args[args.index('--scope-input') + 1]).read_text().splitlines() == targets
                     report = Path(args[args.index('--jsonl') + 1])
                     report.write_text(''.join(json.dumps({'input_index': i, 'target': t, 'scan_status': 'completed', 'http': {'status_code': 200}}) + '\n' for i, t in enumerate(urls)))
                     self.urls = urls

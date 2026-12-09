@@ -122,7 +122,7 @@ class OrchestratorTests(unittest.TestCase):
 
     def test_foreign_redirect_is_reported_without_requesting_destination(self):
         visited = []
-        def fake_get(url, budget, _site_requests, _settings):
+        def fake_get(url, budget, _site_requests, _settings, _byte_limit=None):
             visited.append(url)
             budget.total += 1
             return {'status': 302, 'location': 'https://main.example.net/welcome?private=value',
@@ -139,7 +139,7 @@ class OrchestratorTests(unittest.TestCase):
     def test_www_redirect_reaches_200_in_one_scan(self):
         visited = []
 
-        def fake_get(url, budget, _site_requests, _settings):
+        def fake_get(url, budget, _site_requests, _settings, _byte_limit=None):
             visited.append(url)
             budget.total += 1
             headers = Message()
@@ -165,6 +165,51 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(site["http"]["status_code"], 200)
         self.assertEqual(site["final_url"], "https://www.platformst.ru/")
         self.assertEqual(site["scan_status"], "completed")
+
+    def test_each_target_has_its_own_byte_budget_including_resume(self):
+        config = settings(max_bytes_per_target=70)
+        urls = [self.base + '/ok', self.base + '/ok?second=1']
+        first = scan_urls(urls[:1], config, replay=self.replay)
+        resumed = scan_urls(urls, config, replay=self.replay, existing={0: first['sites'][0]})
+        self.assertEqual([s['scan_status'] for s in resumed['sites']], ['completed', 'completed'])
+        self.assertEqual(resumed['bytes_downloaded'], 122)
+        self.assertEqual(FixtureHandler.paths, ['/ok', '/ok?second=1'])
+
+    def test_scope_redirect_can_target_domain_in_another_batch(self):
+        visited = []
+        def fake_get(url, budget, *_args, **_kwargs):
+            visited.append(url)
+            budget.total += 1
+            headers = Message()
+            headers['Content-Type'] = 'text/html'
+            if url == 'https://online.example.org/':
+                return {'status': 302, 'location': 'https://main.example.net/', 'headers': headers}
+            return {'status': 200, 'headers': headers, 'body': b'<html></html>'}
+        with patch('scanner._scoped_get', side_effect=fake_get):
+            result = scan_urls(['https://online.example.org/'], settings(), replay=self.replay,
+                              scope_urls=['https://online.example.org/', 'https://main.example.net/'])
+        self.assertEqual(visited, ['https://online.example.org/', 'https://main.example.net/'])
+        self.assertEqual(result['sites'][0]['scan_status'], 'completed')
+        self.assertEqual(result['sites'][0]['final_url'], 'https://main.example.net/')
+
+    def test_target_byte_limit_does_not_stop_next_target_or_run_partial_html(self):
+        result = scan_urls([self.base + '/ok', self.base + '/plain'],
+                          settings(max_bytes_per_target=30), replay=self.replay)
+        self.assertEqual(result['sites'][0]['skip_reason'], 'site_byte_limit')
+        self.assertEqual(result['sites'][1]['skip_reason'], 'non_html_response')
+        self.assertEqual(FixtureHandler.paths, ['/ok', '/plain'])
+        self.assertEqual(self.replay_calls, [])
+
+    def test_javascript_limit_preserves_static_detection_and_next_site(self):
+        config = settings(enable_browser=True, max_bytes_per_target=80)
+        config = Settings(**{**config.__dict__, 'request': Config(**{**config.request.__dict__, 'max_script_fetches': 2})})
+        result = scan_urls([self.base + '/with-scripts', self.base + '/ok'], config, replay=self.replay)
+        first, second = result['sites']
+        self.assertEqual(first['scan_status'], 'partial')
+        self.assertIn('site_byte_limit', first['errors'])
+        self.assertTrue(first['technologies'])
+        self.assertEqual(second['scan_status'], 'completed')
+        self.assertEqual(second['scan_metrics']['bytes_downloaded'], 61)
 
     def test_error_status_never_runs_tools(self):
         result = scan_urls([self.base + "/unavailable"], settings(), replay=self.replay)
@@ -317,6 +362,23 @@ class NormalizationTests(unittest.TestCase):
         self.assertFalse(
             _allowed_scan_redirect(origin, "https://www.www.platformst.ru/")
         )
+
+    def test_listed_redirect_does_not_expand_ports_schemes_or_subdomains(self):
+        scope = {'main.example.net'}
+        origin = 'https://online.example.org/'
+        self.assertTrue(_allowed_scan_redirect(origin, 'https://MAIN.example.net./', scope))
+        for destination in ('http://main.example.net/', 'https://main.example.net:8443/',
+                            'https://main.example.net.evil.org/', 'https://child.main.example.net/',
+                            'https://user@main.example.net/', 'file://main.example.net/a'):
+            self.assertFalse(_allowed_scan_redirect(origin, destination, scope), destination)
+
+    def test_new_and_legacy_byte_settings_are_per_target(self):
+        self.assertEqual(load_settings().max_bytes_per_target, 100 * 1024 * 1024)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.yaml'
+            for field in ('max_bytes_per_target', 'max_total_bytes'):
+                path.write_text(f'scan:\n  {field}: 1234\n')
+                self.assertEqual(load_settings(path).max_bytes_per_target, 1234)
 
     def test_whatweb_metadata_is_not_reported_as_technology(self):
         payload = json.dumps(

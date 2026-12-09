@@ -140,6 +140,8 @@ BUCKET: dict[tuple[str, str], str] = {
     ("POST", "/api/vm/refs/batches"): "admin",
     ("POST", "/api/radar/nginx/preview"): "write",
     ("POST", "/api/radar/nginx/import"): "write",
+    ("POST", "/api/radar/external-domains/collection/prepare"): "write",
+    ("POST", "/api/radar/external-domains/collection/import"): "write",
     ("DELETE", "/api/ad/ca-data/{ca_data_id}"): "write",
     ("POST", "/api/ad/connections"): "admin",
     ("DELETE", "/api/ad/connections/{connection_id}"): "admin",
@@ -179,8 +181,6 @@ BUCKET: dict[tuple[str, str], str] = {
     ("POST", "/api/assets/inventoryfeed/{feed_id}/run"): "write",
     ("POST", "/api/assets/inventory-xlsx/preview"): "write",
     ("POST", "/api/assets/inventory-xlsx/import"): "write",
-    ("POST", "/api/assets/external-domains/collection/prepare"): "write",
-    ("POST", "/api/assets/external-domains/collection/import"): "write",
     ("POST", "/api/assets/jobs/{job_id}/cancel"): "write",
     ("POST", "/api/assets/networks"): "admin",
     ("POST", "/api/assets/networks/zone-rules"): "admin",
@@ -395,8 +395,6 @@ def test_module_level_matrix(monkeypatch: pytest.MonkeyPatch, client_as: Any, ar
             "/api/assets/assets/{asset_id}/nat",
         ):
             expect_403 = True  # Для SBOM и уязвимостей нужен VM read, для NAT — Radar read.
-        if route_path == "/api/radar/domains/{name}/applications":
-            expect_403 = True  # Домен и связанные активы требуют также Assets read.
         got = client.request(method, _sample(route, route_path)).status_code
         if (got == 403) != expect_403:
             mismatches.append((method, route_path, "403" if expect_403 else "не 403", got))

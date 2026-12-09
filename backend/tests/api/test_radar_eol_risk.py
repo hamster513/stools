@@ -146,4 +146,8 @@ def test_eol_exact_and_ambiguous_destinations_and_graph(db_session, client_as, i
     assert any(n['target'] and n['target']['id'] == f'host:{unique.id}' and n['target']['risk']['source'] == 'Assets'
                for n in graph['external_access']['nodes'])
     limited = client_as({'radar': 'read', 'vm': 'read'})
-    assert limited.get(domain_url).status_code == 403
+    response = limited.get(domain_url)
+    assert response.status_code == 200
+    # Radar routes remain visible; Assets identities and their OS/VM risk must not leak.
+    assert all(row.get('asset') is None and not row.get('asset_ambiguous')
+               for row in response.json()['paths'])

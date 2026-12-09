@@ -1,3 +1,5 @@
+import { useScrollToAnchor } from '@/platform/settings/useScrollToAnchor'
+import { ExternalDomainsSection } from './external-domains/CollectionSection'
 import { useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Upload } from 'lucide-react'
@@ -9,6 +11,7 @@ import { NettraceSettings } from './NettraceSettings'
 import { sendFiles, type Preview, type Snapshot } from './api'
 
 export function RadarSettingsPage() {
+  useScrollToAnchor(true)
   const { write } = useCan('radar')
   const { navigate } = useRouter()
   const qc = useQueryClient()
@@ -56,6 +59,7 @@ export function RadarSettingsPage() {
       </div>}
       {save.data && <div role="status" className="space-y-2 text-sm"><p>Сохранено: {save.data.items.filter(i => !i.unchanged).length}. Без изменений: {save.data.items.filter(i => i.unchanged).length}. Проверка External domains поставлена в очередь, запуск №{save.data.dns_run_id}.</p><Button onClick={() => navigate('/radar/nginx')}>Открыть серверы nginx</Button></div>}
     </section>
+    <ExternalDomainsSection />
     <NettraceSettings />
     <ScanFactorySettings />
   </div>

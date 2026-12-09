@@ -36,7 +36,7 @@ function ServersPage() {
 const sections: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/radar', label: 'Обзор', icon: List },
   { to: '/radar/access', label: 'Доступ из интернета', icon: Globe },
-  { to: '/radar/domains', label: 'Домены/Приложения', icon: Globe },
+  { to: '/radar/domains', label: 'External domains', icon: Globe },
   { to: '/radar/paths', label: 'Пути к приложениям', icon: Network },
   { to: '/radar/nginx', label: 'Конфиги reverse proxy (nginx)', icon: Server },
   { to: '/radar/nettrace', label: 'NetTrace', icon: Cable },
@@ -61,8 +61,8 @@ export function RadarModule() {
     })}</nav>
     {write && <Link to="/settings/radar" title="Настройки Радара" aria-label="Настройки Радара" className="m-1 mt-3 flex items-center gap-2 border-t border-grid px-2.5 py-3 text-sm text-text-secondary hover:text-text"><Settings size={16} /><span className="hidden sm:inline">Настройки</span></Link>}
   </aside>}>
-    <div className="h-full min-h-0 overflow-auto p-4 md:p-6"><div className="mx-auto max-w-7xl space-y-4">
-      {!nginx && <h1 className="text-xl font-semibold">{scanHosts ? 'Хосты ScanFactory' : section.label}</h1>}
+    <div className="h-full min-h-0 overflow-auto p-4 md:p-6"><div className={section.to === '/radar/domains' ? 'space-y-4' : 'mx-auto max-w-7xl space-y-4'}>
+      {!nginx && section.to !== '/radar/domains' && <h1 className="text-xl font-semibold">{scanHosts ? 'Хосты ScanFactory' : section.label}</h1>}
       {scanHosts ? <ScanFactoryPage /> : nginx ? <SnapshotPage key={nginx[1]} id={Number(nginx[1])} />
         : check ? <InternetPublication key={path} device={Number(check[1])} index={Number(check[2])} />
         : section.to === '/radar/domains' ? <DomainsPage />

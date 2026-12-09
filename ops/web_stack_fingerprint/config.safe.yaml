@@ -1,5 +1,7 @@
 scan:
   max_sites: 100
+  max_pages_per_target: 5
+  max_source_maps: 2
   max_total_requests: 3000
   max_requests_per_target: 30
   max_redirects: 2
@@ -9,7 +11,7 @@ scan:
   max_duration_per_target: 120
   max_html_bytes: 5242880
   max_js_bytes: 5242880
-  max_total_bytes: 20971520
+  max_bytes_per_target: 104857600
 scope:
   allowed_cidrs: []
   allowed_script_hosts: [cdn.jsdelivr.net, cdnjs.cloudflare.com, code.jquery.com, ajax.googleapis.com, unpkg.com]

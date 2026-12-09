@@ -27,12 +27,12 @@ function enthec() {
   function scan(techs) {
     const selected = techs.filter(t => !seen.has(t.name));
     selected.forEach(t => seen.add(t.name));
-    detections.push(...W.analyze(staticData, selected));
-    for (const script of input.scripts || []) detections.push(...W.analyze({ scripts: Buffer.from(script.body_b64, 'base64').toString('utf8') }, selected));
+    detections.push(...W.analyze(staticData, selected).map(d => ({...d, resource: staticData.url, kind: 'page_signature'})));
+    for (const script of input.scripts || []) detections.push(...W.analyze({ scripts: Buffer.from(script.body_b64, 'base64').toString('utf8') }, selected).map(d => ({...d, resource: script.url, kind: 'file'})));
     for (const sample of observations.signals || []) {
       if (!selected.some(t => t.name === sample.name)) continue;
       if (!['js', 'dom.exists', 'dom.text'].includes(sample.type) && !/^dom\.(attributes|properties)\.[\w:-]+$/.test(sample.type)) continue;
-      detections.push(...W.analyzeManyToMany(byName.get(sample.name), sample.type, { [sample.key]: [sample.value] }).map(d => ({...d, pattern: {...d.pattern, type: sample.type, key: sample.key}})));
+      detections.push(...W.analyzeManyToMany(byName.get(sample.name), sample.type, { [sample.key]: [sample.value] }).map(d => ({...d, resource: staticData.url, kind: sample.type === 'js' ? 'runtime' : 'dom', pattern: {...d.pattern, type: sample.type, key: sample.key}})));
     }
   }
   scan(W.technologies);
@@ -50,7 +50,7 @@ function enthec() {
     const versions = [...new Set(direct.map(d => d.version).filter(Boolean))].slice(0, 20);
     const evidence = [...new Map(direct.map(d => {
       const signal = d.pattern.type + (d.pattern.key ? ':' + d.pattern.key : '');
-      return [signal, { type: 'signature', source: 'enthec', signal, version: d.version || null }];
+      return [[signal, d.version, d.resource].join('|'), { type: 'signature', source: 'enthec', signal, version: d.version || null, resource: safeUrl(d.resource || staticData.url), kind: d.kind }];
     })).values()].slice(0, 20);
     if (!direct.length) evidence.push({ type: 'inferred', source: 'enthec', signal: 'signature_dependency' });
     return { name: t.name, version: t.version || null, versions, confidence: t.confidence,
@@ -58,7 +58,7 @@ function enthec() {
   });
   return { technologies, database: versions.enthec, engine: versions.wappalyzer,
     sha256: versions.sha256['enthec-technologies.json'],
-    limitations: ['no_active_probes', 'no_dns_queries', 'no_live_xhr'],
+    limitations: ['no_active_probes', 'no_dns_queries'],
     browser_observations: Boolean(observations.signals), observations_truncated: Boolean(observations.truncated) };
 }
 function retirejs() {
@@ -70,7 +70,7 @@ function retirejs() {
       const key = name.toLowerCase() + ':' + m.version;
       if (!found.has(key)) found.set(key, { name, version: m.version, categories: ['JavaScript libraries'], evidence: [] });
       const item = found.get(key);
-      if (item.evidence.length < 20) item.evidence.push({ type: 'signature', source: 'retirejs', signal: m.detection, resource: safeUrl(resource), version: m.version });
+      if (item.evidence.length < 20) item.evidence.push({ type: 'signature', source: 'retirejs', kind: 'file', signal: m.detection, resource: safeUrl(resource), version: m.version });
     }
   }
   for (const script of input.scripts || []) {

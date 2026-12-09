@@ -16,8 +16,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from detector_bridge import ROOT, run_detectors
+from browser_broker import request_resource
 
-MAX_INPUT_BYTES = 32 * 1024 * 1024
+MAX_INPUT_BYTES = 150 * 1024 * 1024
 MAX_TOOL_OUTPUT_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 512 * 1024
 SKIP_PLUGINS = {
@@ -208,6 +209,7 @@ def _render_browser(request, body, timeout):
     except ImportError:
         return {"error": "playwright_unavailable"}
     resources = {original_url: (body, "text/html")}
+    resource_headers = {}
     for item in request.get("scripts", [])[:12]:
         if not isinstance(item, dict) or not isinstance(item.get("url"), str):
             continue
@@ -217,12 +219,30 @@ def _render_browser(request, body, timeout):
             continue
         if len(script) <= 5 * 1024 * 1024:
             resources[item["url"]] = (script, "application/javascript")
+            resource_headers[item["url"]] = item.get("headers", {})
 
     blocked_resources = set()
+    fetched_scripts, loaded_resources = [], []
 
     def route_request(route):
         method = route.request.method
         resource = resources.get(route.request.url)
+        if (resource is None and method == "GET" and request.get("network_broker")
+                and route.request.resource_type in ("script", "stylesheet", "xhr", "fetch")):
+            reply = request_resource({"url": route.request.url, "method": method,
+                                      "resource_type": route.request.resource_type})
+            if not reply.get("error") and reply.get("status") == 200:
+                payload = base64.b64decode(reply.get("body_b64", ""), validate=True)
+                content_type = reply.get("content_type", "application/octet-stream")
+                if len(payload) <= 5 * 1024 * 1024:
+                    resource = (payload, content_type)
+                    resources[route.request.url] = resource
+                    resource_headers[route.request.url] = reply.get("headers", {})
+                    parts = urlsplit(route.request.url)
+                    clean_url = parts._replace(query="", fragment="", netloc=parts.netloc).geturl()
+                    loaded_resources.append({"url": clean_url, "type": route.request.resource_type, "status": 200})
+                    if route.request.resource_type == "script":
+                        fetched_scripts.append({"url": route.request.url, "body_b64": reply["body_b64"]})
         if method not in ("GET", "HEAD") or resource is None:
             if len(blocked_resources) < 200:
                 parts = urlsplit(route.request.url)
@@ -238,6 +258,7 @@ def _render_browser(request, body, timeout):
             status=200,
             body=b"" if method == "HEAD" else payload,
             content_type=content_type,
+            headers=resource_headers.get(route.request.url, {}),
         )
 
     try:
@@ -255,7 +276,7 @@ def _render_browser(request, body, timeout):
                 context.route_web_socket("**/*", lambda websocket: websocket.close())
                 page = context.new_page()
                 page.goto(
-                    original_url, wait_until="domcontentloaded", timeout=timeout * 1000
+                    original_url, wait_until="domcontentloaded", timeout=(40 if request.get("network_broker") else timeout) * 1000
                 )
                 observations_timeout = False
                 try:
@@ -288,6 +309,7 @@ def _render_browser(request, body, timeout):
                     "chromium": browser.version,
                     "settle_timeout": observations_timeout,
                 }
+                links = page.locator("a[href]").evaluate_all("nodes => nodes.slice(0, 500).map(n => n.href)")
                 html = page.content()
                 title = page.title()[:200]
                 context.close()
@@ -302,6 +324,9 @@ def _render_browser(request, body, timeout):
             "observations": observations,
             "runtime": runtime,
             "blocked_resources": sorted(blocked_resources),
+            "scripts": fetched_scripts,
+            "loaded_resources": loaded_resources,
+            "links": links,
         }
     except Exception as exc:  # noqa: BLE001 - optional browser failures become partial results
         return {"error": "browser_" + type(exc).__name__}
@@ -309,7 +334,7 @@ def _render_browser(request, body, timeout):
 
 def main():
     try:
-        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+        raw = sys.stdin.buffer.readline(MAX_INPUT_BYTES + 1)
         if len(raw) > MAX_INPUT_BYTES:
             raise ValueError("input_limit")
         request = json.loads(raw)
@@ -405,11 +430,14 @@ def main():
                     ReplayHandler.cached_body = rendered["html"]
                     detector_body = rendered["html"]
                     observations = rendered.get("observations")
+                    request["scripts"] = request.get("scripts", []) + rendered.get("scripts", [])
+                    result["page_links"] = rendered.get("links", [])
                     result["tools"]["browser"] = {
                         "status": "completed",
                         "title": rendered["title"],
                         "runtime": rendered["runtime"],
                         "blocked_resources": rendered["blocked_resources"],
+                        "loaded_resources": rendered.get("loaded_resources", []),
                         "observations_truncated": bool(
                             (observations or {}).get("truncated")
                         ),

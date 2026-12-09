@@ -102,14 +102,15 @@ def test_dns_inventory_ownership_mail_ipv6_staleness_and_rights(client_as, db_se
     assert page['total'] == 1
     row = page['items'][0]
     assert row['name'] == 'www.example.org' and row['addresses'] == ['8.8.8.8']
-    assert row['sources'][0]['hostname'] == 'edge'
+    radar_page = writer.get('/api/radar/external-domains', params={'ip': '8.8.8.8'}).json()
+    assert radar_page['items'][0]['sources'][0]['hostname'] == 'edge'
     records = row['dns']['records']
     assert records['NS example.org']['values'] == ['ns.example.org']
     assert records['A ns.example.org']['ttl'] == 900
     assert records['MX www.example.org']['values'] == [{'priority': 0, 'host': '.'}]
     assert records['MX example.org']['values'] == [{'host': 'relay.example.org', 'priority': 10}]
     assert records['AAAA relay.example.org']['values'] == ['2606:4700:4700::1001']
-    assert assets.get(url).json()['items'][0]['sources'] == []
+    assert 'sources' not in assets.get(url).json()['items'][0]
     assert assets.get(url, params={'ip': '10.0.0.7'}).json()['total'] == 0
     resolver.temporary = True
     assert inventory.synchronize(db_session, handle)['status'] == 'partial'

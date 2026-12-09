@@ -17,7 +17,6 @@ import { useColumnWidths, type ColumnDef } from '@/platform/table/useColumnWidth
 import { useScrollToAnchor } from '@/platform/settings/useScrollToAnchor'
 import { DnsSection } from './settings/DnsSection'
 import { RacktablesSection } from './settings/RacktablesSection'
-import { ExternalDomainsSection } from './settings/ExternalDomainsSection'
 import { InventoryFeedSection } from './settings/InventoryFeedSection'
 import { SyncButton } from './SyncButton'
 
@@ -251,7 +250,6 @@ export function SettingsPage() {
         <DnsSection />
         <RacktablesSection />
         <InventoryFeedSection />
-        <ExternalDomainsSection />
         <ZonesSection />
       </div>
     </div>

@@ -118,7 +118,7 @@ def collect(root=ROOT, dry_run=False, output_dir=None):
             report = work / 'reports' / f'{number:04}.json'
             print(f'Партия {number}/{(len(targets) + 99) // 100}: {min(100, len(targets)-first)} адресов', flush=True)
             child = subprocess.Popen([sys.executable, str(root / 'scanner.py'), '--input', str(input_file),
-                '--config', str(root / 'config.safe.yaml'), '--output', str(report),
+                '--config', str(root / 'config.safe.yaml'), '--scope-input', str(root / 'urls.txt'), '--output', str(report),
                 '--jsonl', str(report.with_suffix('.jsonl')), '--confirm-authorized'], cwd=root)
             code, done = wait_with_progress(child, report.with_suffix('.jsonl'), targets[first:first + 100], done, len(targets), started)
             if report.is_file():

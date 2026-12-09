@@ -53,10 +53,14 @@
               "confidence_level": {"enum": ["confirmed", "high", "medium", "low", "unverified"]},
               "sources": {"type": "array", "items": {"type": "string"}},
               "evidence": {"type": "array", "items": {"type": "object"}},
-              "version_conflicts": {"type": "array", "items": {"type": "string"}}
+              "version_conflicts": {"type": "array", "items": {"type": "string"}},
+              "versions": {"type": "array", "items": {"type": "string"}},
+              "version_observations": {"type": "array", "items": {"type": "object"}}
             }
           }
         },
+        "pages": {"type": "array", "maxItems": 4, "items": {"allOf": [{"$ref": "#/$defs/site"}, {"properties": {"pages": {"maxItems": 0}}}]}},
+        "page_coverage": {"type": "object"},
         "unknown_components": {"type": "array", "items": {"type": "string"}},
         "scan_metrics": {
           "type": "object",

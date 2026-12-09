@@ -8,6 +8,7 @@ from sqlalchemy import delete, select, text
 from api.jobs import JobCancelled
 from api.modules.assets.core.external_dns import fqdn, lookup, system_resolver
 from api.modules.assets.models import AssetExternalDomain, AssetExternalDomainIp
+from api.platform.sync_queue.models import SyncStep
 from api.timeutil import utcnow
 
 
@@ -68,3 +69,37 @@ def synchronize(db, handle):
     db.commit()
     return {'status': 'partial' if errors else 'done', 'candidates': len(names), 'public': published,
             'dns_errors': errors, 'message': f'Проверено имён: {len(names)}, внешних доменов: {published}, с ошибками DNS: {errors}'}
+
+
+def domain_addresses(db, names):
+    addresses = defaultdict(list)
+    if names:
+        stmt = select(AssetExternalDomainIp.domain, AssetExternalDomainIp.address).where(
+            AssetExternalDomainIp.domain.in_(names)).order_by(AssetExternalDomainIp.address)
+        for name, address in db.execute(stmt):
+            addresses[name].append(address)
+    return addresses
+
+
+def inventory_details(db, names, *, include_sources=False):
+    if not names:
+        return {}
+    rows = {row.name: row for row in db.scalars(select(AssetExternalDomain).where(AssetExternalDomain.name.in_(names)))}
+    addresses = domain_addresses(db, names)
+    details = {}
+    for name in names:
+        row = rows.get(name)
+        item = {'name': name, 'addresses': addresses[name], 'dns_current': row is not None,
+                'dns': row.dns if row else {'zone': None, 'records': {}, 'errors': []},
+                'partial': row.partial if row else False, 'checked_at': row.checked_at if row else None,
+                'verified_at': row.verified_at if row else None}
+        if include_sources:
+            item['sources'] = row.sources if row else []
+        details[name] = item
+    return details
+
+
+def sync_status(db):
+    latest = db.scalar(select(SyncStep).where(SyncStep.key == 'radar/external_domains/0')
+        .order_by(SyncStep.id.desc()).limit(1))
+    return {'run_id': latest.run_id, 'status': latest.status} if latest else None

@@ -10,13 +10,13 @@ type Status = { domains: number; scanner_available: boolean; imports: { id: numb
 type Imported = { id: number; unchanged: boolean; targets: number; domains: number; missing_targets: number }
 
 export function ExternalDomainsSection() {
-  const { write } = useCan('assets')
+  const { write } = useCan('radar')
   const client = useQueryClient()
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState('')
-  const status = useQuery({ queryKey: ['external-domain-collection'], queryFn: () => api.get<Status>('/api/assets/external-domains/collection') })
+  const status = useQuery({ queryKey: ['external-domain-collection'], queryFn: () => api.get<Status>('/api/radar/external-domains/collection') })
   const prepare = useMutation({ mutationFn: async () => {
-    const response = await fetch('/api/assets/external-domains/collection/prepare', { method: 'POST', credentials: 'include' })
+    const response = await fetch('/api/radar/external-domains/collection/prepare', { method: 'POST', credentials: 'include' })
     if (!response.ok) {
       const body = await response.json().catch(() => null)
       throw new Error(body?.detail ? formatDetail(body.detail) : `Ошибка подготовки: ${response.status}`)
@@ -29,13 +29,13 @@ export function ExternalDomainsSection() {
   } })
   const upload = useMutation({ mutationFn: () => {
     const form = new FormData(); form.append('file', file!)
-    return api.postForm<Imported>('/api/assets/external-domains/collection/import', form)
+    return api.postForm<Imported>('/api/radar/external-domains/collection/import', form)
   }, onSuccess: () => {
-    for (const key of ['external-domain-collection', 'assets-external-domains', 'external-domain-reports']) client.invalidateQueries({ queryKey: [key] })
+    for (const key of ['external-domain-collection', 'assets-external-domains', 'radar-domain-reports', 'radar-external-domains', 'radar-domain-latest']) client.invalidateQueries({ queryKey: [key] })
   } })
   const busy = prepare.isPending || upload.isPending
   const error = fileError || status.error?.message || prepare.error?.message || upload.error?.message
-  return <Section id="external-domains" title="External domains" about={<>Сбор веб-стека и TLS для доменов из <Link className="text-primary hover:underline" to="/assets/external-domains">реестра External domains</Link>. Сканирование выполняется на Kali, результаты загружаются сюда.</>}>
+  return <Section id="external-domains" title="External domains" about={<>Сбор веб-стека и TLS для доменов из <Link className="text-primary hover:underline" to="/radar/domains">реестра External domains</Link>. Сканирование выполняется на Kali, результаты загружаются сюда.</>}>
     <div className="space-y-3 text-xs">
       <p className="text-text-secondary">В комплект попадут HTTP и HTTPS всех текущих внешних доменов{status.data ? ` (${status.data.domains})` : ''}.</p>
       {write && <Button loading={prepare.isPending} disabled={busy || !status.data?.domains || !status.data.scanner_available} onClick={() => prepare.mutate()}>Подготовить данные для сбора</Button>}
@@ -61,7 +61,7 @@ export function ExternalDomainsSection() {
       {upload.data && <div role="status" className="rounded border border-grid p-3">
         <p>{upload.data.unchanged ? 'Этот отчёт уже загружен.' : 'Отчёты импортированы.'} Доменов: {upload.data.domains}, адресов HTTP/HTTPS: {upload.data.targets}.</p>
         {upload.data.missing_targets > 0 && <p className="text-kind-2">Нет результатов для {upload.data.missing_targets} адресов задания. Доступные результаты сохранены.</p>}
-        <Link className="text-primary hover:underline" to="/assets/external-domains">Открыть External domains</Link>
+        <Link className="text-primary hover:underline" to="/radar/domains">Открыть External domains</Link>
       </div>}
       {error && <p role="alert" className="text-danger">{error}</p>}
       {!!status.data?.imports.length && <div className="border-t border-grid pt-3"><h3 className="mb-2 font-semibold">Последние загрузки</h3>
