@@ -53,6 +53,18 @@ def test_page_snapshot_change_and_missing_page_rejected():
             client.pages('/devices/x/interfaces', page_size=1)
 
 
+def test_firewall_pages_pin_set_and_detect_policy_header_changes():
+    set_id = 'set-0101010101010101'
+    def handler(req):
+        assert req.url.params.get('snapshot_set_id') == set_id
+        offset = int(req.url.params['offset'])
+        return httpx.Response(200, json={'snapshot_set_id': set_id, 'total': 2, 'offset': offset,
+                                         'items': [{'id': str(offset)}], 'snapshot': {'id': 'policy'},
+                                         'complete': offset == 0})
+    with make(handler) as client, pytest.raises(NettraceError, match='Страницы'):
+        client.pages('/devices/x/firewall-rules', page_size=1, snapshot_set_id=set_id)
+
+
 def test_no_redirects_secret_echo_and_retry_after():
     calls, sleeps = [], []
     def handler(req):

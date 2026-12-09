@@ -1,0 +1,56 @@
+import { useState } from 'react'
+import { dateText } from './api'
+import { Link } from '@/lib/router'
+import { accessLabels, firewallRulesUrl, type FirewallAccess, type FirewallStatus } from './firewall'
+import type { PublicationGroup, PublicationRow } from './pathApi'
+
+const accessColors: Record<FirewallStatus, string> = {
+  all: 'text-kind-1', subset: 'text-kind-2', blocked: 'text-text', unknown: 'text-text-secondary',
+}
+
+export function FirewallEvidence({ access, device }: { access?: FirewallAccess; device: number }) {
+  const collected = access?.collected_at ?? access?.snapshot?.collected_at
+  const policy = access?.package ?? access?.policy_source?.name
+  return <div className="space-y-1 break-words">
+    {(collected || policy) && <p className="text-text-secondary">{[policy && 'Пакет ' + policy, collected && 'Снимок ' + dateText(collected)].filter(Boolean).join(' · ')}</p>}
+    {access?.reason ? <p>{access.reason}</p> : !access && <p>В сохранённой выгрузке отсутствует анализ правил firewall.</p>}
+    {!!access?.interfaces?.length && <p>Внешний вход · {access.interfaces.join(', ')}</p>}
+    {access?.segments?.map((segment, i) => <div className="border-l border-grid pl-2" key={i}>
+      <p className="font-medium">{segment.protocol === 'other' ? 'Другие IP-протоколы' : segment.protocol.toUpperCase() + '/' + segment.ports} · {segment.status === 'subset' ? 'Часть внешних источников' : accessLabels[segment.status]}</p>
+      {!!segment.sources.length && <p>Источники · {segment.sources.map(v => v === '0.0.0.0/0' ? 'Все внешние IPv4' : v).join(', ')}</p>}
+      {!!segment.exclusions.length && <p>Исключения · {segment.exclusions.join(', ')}</p>}
+      {segment.reasons.map(r => <p key={r}>{r}</p>)}
+      {!!segment.rule_ids.length && <div className="space-y-0.5">{segment.rule_ids.map(id => {
+        const rule = segment.rules?.find(r => r.rule_id === id)
+        return <div key={id}><Link to={firewallRulesUrl(device, id)} className="break-words text-primary underline">
+          {rule ? [rule.layer, rule.number && '№' + rule.number, rule.name || rule.rule_id].filter(Boolean).join(' · ') : 'Правило ' + id}
+        </Link></div>
+      })}</div>}
+    </div>)}
+    <Link className="inline-block py-1 text-primary underline" to={firewallRulesUrl(device)}>Правила устройства</Link>
+  </div>
+}
+
+export function FirewallAccessCell({ item }: { item: PublicationGroup | PublicationRow }) {
+  const [open, setOpen] = useState(false)
+  const statuses = new Set<FirewallStatus>()
+  if ('mappings' in item) {
+    for (const m of item.mappings) for (const s of m.sources) statuses.add(s.firewall_access?.status ?? 'unknown')
+  } else statuses.add(item.firewall_access?.status ?? 'unknown')
+  const [status = 'unknown'] = statuses
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className={`cursor-pointer rounded-sm py-1 text-sm focus-visible:outline ${statuses.size > 1 ? 'text-text' : accessColors[status]}`}>
+      {statuses.size > 1 ? 'Разные результаты' : accessLabels[status]}
+    </summary>
+    {open && <div className="mt-1 min-w-44 space-y-3 text-xs">
+      {'mappings' in item ? item.mappings.map(m => <div className="space-y-1" key={JSON.stringify(m.publication)}>
+        <p className="font-medium">{m.publication.external} → {m.publication.internal} · {m.publication.protocol.toUpperCase()}/{m.publication.ports}</p>
+        {m.sources.map(s => <div key={s.device_row_id + '/' + s.publication_index} className="space-y-1 border-l border-grid pl-2">
+          <Link className="break-words text-primary underline" to={`/radar/access/${s.device_row_id}/${s.publication_index}`}>{s.source_name} · запись {s.publication_index + 1}</Link>
+          <p>{accessLabels[s.firewall_access?.status ?? 'unknown']}</p>
+          <FirewallEvidence device={s.device_row_id} access={s.firewall_access} />
+        </div>)}
+      </div>) : <FirewallEvidence device={item.device_row_id} access={item.firewall_access} />}
+    </div>}
+  </details>
+}

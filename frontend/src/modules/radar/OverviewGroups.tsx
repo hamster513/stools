@@ -1,3 +1,4 @@
+import { FirewallAccessCell } from './FirewallAccess'
 import { useState, type ReactNode } from 'react'
 import { Link } from '@/lib/router'
 import { LEVEL_LABELS } from '@/modules/vm/api/types'
@@ -139,6 +140,7 @@ export function OverviewGroupRows({ groups, vmReadable }: { groups: PublicationG
       </div>)} /></td>
       <td className="p-2"><CompactList items={group.servers.map(server => <div key={server.source + server.id} className="mb-1">
         <PublicationHost server={server} overview vmReadable={vmReadable} /></div>)} /></td>
+      <td className="p-2"><FirewallAccessCell item={group} /></td>
       <td className="p-2"><DestinationServers item={group} vmReadable={vmReadable} /></td>
     </tr>
   })}</tbody>

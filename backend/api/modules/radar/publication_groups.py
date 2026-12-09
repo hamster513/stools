@@ -71,6 +71,7 @@ def _summarize(key, rows):
         sources = mappings[route]['sources']
         ref = row['device_row_id'], row['publication_index']
         sources[ref] = {k: row[k] for k in ('device_row_id', 'publication_index', 'source_name', 'device_name')}
+        sources[ref]['firewall_access'] = row['firewall_access']
         if row['nginx_destination_reasons']:
             sources[ref]['reason_indices'] = [reason_indices.setdefault(reason, len(reason_indices))
                                               for reason in row['nginx_destination_reasons']]

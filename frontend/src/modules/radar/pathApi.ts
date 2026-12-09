@@ -1,3 +1,4 @@
+import type { FirewallAccess } from './firewall'
 import type { RiskLevel } from '@/modules/vm/api/types'
 import type { PathRequest } from './nettraceApi'
 import type { Directive, Target } from './api'
@@ -14,10 +15,10 @@ export interface DestinationReason {
   code: 'variable' | 'invalid_target' | 'no_targets' | 'unknown_handler' | 'internal_route' | 'listener_protocol' | 'address_hint' | 'nat_port' | 'cycle' | 'catalog_limit'
   server: string; site: string; location: string; file: string; line: number; detail: string
 }
-export interface PublicationRow { nginx_destination_reasons?: DestinationReason[]; nginx_destination_hosts?: DestinationHost[]; nginx_destinations?: string[]; nginx_incomplete?: boolean; servers?: PublicationServer[]; latest_check?: { id: number; request: PathRequest; verdict: string; finished_at: string; zone: string }; device_row_id: number; device_name: string; publication_index: number; publication: Record<string, unknown> }
+export interface PublicationRow { firewall_access?: FirewallAccess; nginx_destination_reasons?: DestinationReason[]; nginx_destination_hosts?: DestinationHost[]; nginx_destinations?: string[]; nginx_incomplete?: boolean; servers?: PublicationServer[]; latest_check?: { id: number; request: PathRequest; verdict: string; finished_at: string; zone: string }; device_row_id: number; device_name: string; publication_index: number; publication: Record<string, unknown> }
 export interface PublicationMapping {
   publication: { external: string; internal: string; protocol: string; ports: string }
-  sources: { device_row_id: number; publication_index: number; device_name: string; source_name: string; reason_indices?: number[] }[]
+  sources: { device_row_id: number; publication_index: number; device_name: string; source_name: string; firewall_access?: FirewallAccess; reason_indices?: number[] }[]
 }
 export interface PublicationGroup { nginx_destination_reasons: DestinationReason[]; key: string; mappings: PublicationMapping[]; servers: PublicationServer[]; nginx_destination_hosts: DestinationHost[]; nginx_incomplete: boolean }
 export interface PublicationList { groups?: PublicationGroup[]; configured: boolean; total: number; incomplete_devices: number; items: PublicationRow[]; snapshot: { id: number; snapshot_set_id: string; collected_at: string; warnings: string[] } | null }
@@ -28,5 +29,5 @@ export const candidateKey = (items: Candidate[], total: number) => JSON.stringif
 
 export const overviewFields = [
   ['external_ip', 'Внешний адрес'], ['internal_ip', 'Внутренний адрес'], ['protocol_filter', 'Протокол'],
-  ['port_filter', 'Порт'], ['firewall', 'Firewall или кластер'], ['severity_filter', 'Критичность сервера'],
+  ['port_filter', 'Порт'], ['firewall', 'Firewall или кластер'], ['severity_filter', 'Критичность сервера'], ['firewall_access', 'Доступ по firewall'],
 ] as const

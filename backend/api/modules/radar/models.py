@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, Text
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -64,6 +64,24 @@ class NettraceDevice(Base):
     device_id: Mapped[str] = mapped_column(String(64), index=True)
     name: Mapped[str] = mapped_column(String(255))
     document: Mapped[dict[str, Any]] = mapped_column(JSONType)
+
+
+class FirewallEntry(Base):
+    __tablename__ = 'radar_firewall_entry'
+    device_row_id: Mapped[int] = mapped_column(ForeignKey('radar_nettrace_device.id', ondelete='CASCADE'), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), primary_key=True)
+    ref: Mapped[str] = mapped_column(Text, primary_key=True)
+    ordinal: Mapped[int]
+    data: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    __table_args__ = (Index('ix_radar_firewall_entry_order', 'device_row_id', 'kind', 'ordinal'),)
+
+
+class PublicationAccess(Base):
+    __tablename__ = 'radar_publication_access'
+    device_row_id: Mapped[int] = mapped_column(ForeignKey('radar_nettrace_device.id', ondelete='CASCADE'), primary_key=True)
+    publication_index: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(String(12), index=True)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONType)
 
 
 class NettraceEvaluation(Base):

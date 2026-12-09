@@ -14,14 +14,17 @@ from api.db.base import get_db
 from api.db.models import AppUser
 from api.deps import get_current_user
 from api.modules.radar import clusters
+from api.modules.radar.firewall_store import LEGACY_ACCESS, rule_page
 from api.modules.radar.models import (
     NettraceConfig,
     NettraceDevice,
     NettraceEvaluation,
     NettraceSnapshot,
+    PublicationAccess,
 )
 from api.modules.radar.nettrace_client import (
     NettraceError,
+    NettraceHttpError,
     PathRequest,
     StrictModel,
     snapshot_set,
@@ -121,12 +124,22 @@ def test_connection(db: DB, access: Rights) -> dict[str, Any]:
             snap = snapshot_set(client.request('GET', '/snapshot-set'))
             # Probe NAT scope without calculating or claiming path:evaluate scope.
             client.request('GET', '/devices', params={'limit': 1, 'offset': 0})
+            firewall_scope = 'unknown'
             if snap['devices']:
                 from uuid import UUID
                 device_id = str(UUID(snap['devices'][0]['device']['id']))
                 client.request('GET', f'/devices/{device_id}/nat-rules', params={'limit': 1, 'offset': 0})
+                try:
+                    client.request('GET', f'/devices/{device_id}/firewall-rules',
+                                   params={'limit': 1, 'offset': 0, 'snapshot_set_id': snap['id']})
+                    firewall_scope = 'ok'
+                except NettraceHttpError as exc:
+                    if exc.status_code not in (403, 404):
+                        raise
+                    firewall_scope = 'no_scope' if exc.status_code == 403 else 'unavailable'
         config(db, generation)
         return {'ok': True, 'devices': len(snap['devices']), 'snapshot_set_id': snap['id'],
+                'firewall_scope': firewall_scope,
                 'message': 'Подключение проверено. Право path:evaluate проверяется при первом расчёте.'}
     except (NettraceError, ValueError):
         raise HTTPException(400, 'Проверка NetTrace не прошла. Проверьте адрес, TLS, ключ и права nat:read; расчёты требуют path:evaluate') from None
@@ -225,6 +238,21 @@ def device(device_id: int, db: DB, grouped: bool = False) -> dict[str, Any]:
     return item.document
 
 
+@router.get('/devices/{device_id}/firewall-rules')
+def firewall_rules(device_id: int, db: DB, q: str = Query('', max_length=255),
+                   offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
+                   rule_id: str | None = Query(None, max_length=255)) -> dict[str, Any]:
+    device = db.execute(select(NettraceDevice.name, NettraceDevice.device_id, NettraceSnapshot.snapshot_set_id,
+                               NettraceDevice.document['firewall']).join(NettraceSnapshot)
+                        .where(NettraceDevice.id == device_id)).one_or_none()
+    if device is None:
+        raise HTTPException(404, 'Устройство отсутствует в сохранённых снимках NetTrace')
+    name, external_id, snapshot_set_id, meta = device
+    return {'status': 'not_collected', 'rules_meta': {}, 'objects_meta': {}, **(meta or {}),
+            'device': {'id': external_id, 'name': name}, 'snapshot_set_id': snapshot_set_id,
+            **rule_page(db, device_id, q, offset, limit, rule_id)}
+
+
 @router.post('/evaluations', status_code=202)
 def create_evaluation(payload: PathRequest, db: DB, access: Rights, user: User) -> dict[str, int]:
     try:
@@ -257,6 +285,11 @@ def evaluation_view(db: Session, item: NettraceEvaluation, *, full: bool = False
               'connection_changed': not row or row.generation != item.generation}
     if full:
         result.update(response=item.response, snapshot_set=item.snapshot_set)
+        snapshot_id = db.scalar(select(NettraceSnapshot.id).where(
+            NettraceSnapshot.generation == item.generation, NettraceSnapshot.snapshot_set_id == item.snapshot_set_id
+        ).order_by(NettraceSnapshot.id.desc()).limit(1))
+        result['device_rows'] = dict(db.execute(select(NettraceDevice.device_id, NettraceDevice.id)
+                                                .where(NettraceDevice.snapshot_id == snapshot_id)).all())
     return result
 
 
@@ -313,7 +346,9 @@ def internet_publication(device_id: int, index: int, db: DB) -> dict[str, Any]:
             recent.append(evaluation_view(db, row))
             if len(recent) == 10:
                 break
+    assessment = db.get(PublicationAccess, (device.id, index))
     return {'configured': connection_ready(cfg), 'device_id': device.device_id, 'device_name': clusters.display_name(db, cfg, device), 'source_device_name': device.name, 'publication': pub, 'snapshot_set_id': snap.snapshot_set_id,
+            'firewall_access': assessment.data if assessment else LEGACY_ACCESS,
             'interfaces': interfaces, 'known_ports': bool(ranges), 'recent': recent}
 
 

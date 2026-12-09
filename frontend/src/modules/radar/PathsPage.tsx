@@ -1,3 +1,4 @@
+import { FirewallAccessCell } from './FirewallAccess'
 import { useState } from 'react'
 import { OverviewFilters } from './OverviewFilters'
 import { DestinationServers, OverviewGroupRows, PublicationHost } from './OverviewGroups'
@@ -163,7 +164,7 @@ export function PathsPage({ section }: { section: string }) {
               {secondary.map(f => sortButton(f, f === 'severity' ? 'Критичность' : f === 'protocol' ? 'Протокол' : 'Порты'))}
             </div>}
           </th>
-        })}{overview && <th scope="col" className="p-2 align-top">Конечные серверы</th>}{access && <th scope="col" className="p-2">Недавняя проверка потока</th>}</tr></thead>
+        })}{overview && <><th scope="col" className="p-2 align-top">Доступ по firewall</th><th scope="col" className="p-2 align-top">Конечные серверы</th></>}{access && <th scope="col" className="p-2">Недавняя проверка потока</th>}</tr></thead>
         {overview && query.data.groups && <OverviewGroupRows groups={query.data.groups} vmReadable={vmReadable} />}
         {query.data.items.map(item => {
           const key = `${item.device_row_id}/${item.publication_index}`, pub = item.publication
@@ -180,6 +181,7 @@ export function PathsPage({ section }: { section: string }) {
               </>}
               <td className="px-2 py-1"><PublicationHost server={server} overview={overview} vmReadable={vmReadable} /></td>
               {!overview && assetsReadable && <td className="whitespace-nowrap px-2 py-1"><HostSeverity server={server} vmReadable={vmReadable} /></td>}
+              {overview && index === 0 && <td rowSpan={span} className="p-2"><FirewallAccessCell item={item} /></td>}
               {overview && index === 0 && <td rowSpan={span} className="p-2">
                 <DestinationServers item={item} vmReadable={vmReadable} />
               </td>}

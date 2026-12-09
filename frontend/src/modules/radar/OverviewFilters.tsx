@@ -1,3 +1,4 @@
+import { accessLabels, type FirewallStatus } from './firewall'
 import { overviewFields } from './pathApi'
 import { FIELD } from '@/components/ui/Field'
 import { FilterChips, FiltersButton } from '@/platform/filters/FiltersBar'
@@ -11,7 +12,7 @@ export function OverviewFilters({ params, setParam, assetsReadable, vmReadable }
   const visibleSeverity = vmReadable || params.get('severity_filter') === 'critical' ? params.get('severity_filter') : ''
   const chips = fields.flatMap(([key, label]) => {
     const value = key === 'severity_filter' ? visibleSeverity : params.get(key)
-    return value ? [{ label: label + ' · ' + (key === 'severity_filter' ? severityOptions[value] : value), clear: () => setParam(key, '') }] : []
+    return value ? [{ label: label + ' · ' + (key === 'severity_filter' ? severityOptions[value] : key === 'firewall_access' ? accessLabels[value as FirewallStatus] ?? value : value), clear: () => setParam(key, '') }] : []
   })
   return <div className="border-b border-grid bg-surface">
     <div className="flex flex-wrap items-center gap-3 px-3 py-2.5">
@@ -28,7 +29,9 @@ export function OverviewFilters({ params, setParam, assetsReadable, vmReadable }
     </div>
     {panel.open && <div className="grid gap-2 border-t border-grid p-3 sm:grid-cols-2 xl:grid-cols-6">
       {fields.map(([key, label]) => <label key={key} className="grid gap-1 text-xs text-text-secondary">{label}
-        {key === 'severity_filter' ? <select className={FIELD} value={visibleSeverity ?? ''} onChange={e => setParam(key, e.target.value)}>
+        {key === 'firewall_access' ? <select className={FIELD} value={params.get(key) ?? ''} onChange={e => setParam(key, e.target.value)}>
+          <option value="">Все</option>{Object.entries(accessLabels).map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+        </select> : key === 'severity_filter' ? <select className={FIELD} value={visibleSeverity ?? ''} onChange={e => setParam(key, e.target.value)}>
           <option value="">Все</option>{Object.entries(severityOptions).filter(([v]) => vmReadable || v === 'critical')
             .map(([v, name]) => <option key={v} value={v}>{name}</option>)}
         </select> : key === 'protocol_filter' ? <select className={FIELD} value={params.get(key) ?? ''} onChange={e => setParam(key, e.target.value)}>

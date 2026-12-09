@@ -16,6 +16,7 @@ from api.db.base import get_db
 from api.modules.radar import clusters
 from api.modules.radar.catalog import catalog_asset, nginx_catalog
 from api.modules.radar.destinations import DestinationIndex, DestinationReason
+from api.modules.radar.firewall_store import LEGACY_ACCESS
 from api.modules.radar.models import (
     NettraceConfig,
     NettraceDevice,
@@ -168,7 +169,10 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
                  firewall: Annotated[str, Query(max_length=255)] = '',
                  protocol_filter: Literal['tcp', 'udp', 'icmp', 'any'] | None = None,
                  port_filter: Annotated[int | None, Query(ge=1, le=65535)] = None,
-                 severity_filter: Literal['critical', 'high', 'medium', 'low', 'clean', 'unknown'] | None = None) -> dict[str, Any]:
+                 severity_filter: Literal['critical', 'high', 'medium', 'low', 'clean', 'unknown'] | None = None,
+                 firewall_access: Literal['all', 'subset', 'blocked', 'unknown'] | None = None) -> dict[str, Any]:
+    if firewall_access and not overview:
+        raise HTTPException(422, 'Отбор по доступу firewall доступен в Обзоре.')
     if group_by and (not overview or with_checks):
         raise HTTPException(422, 'Группировка доступна в обзоре публикаций.')
     if severity_filter and not group_by:
@@ -192,16 +196,22 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
     members = clusters.membership(clusters.directory(db, cfg)['groups'])
     if members:
         params['members'] = json.dumps(members)
-        prefix = '''WITH roster AS (
+        # A cluster can publish the same tuple with different member policies.
+        distinguish_access = overview and not group_by
+        access_partition = "coalesce(member_access.status, 'unknown')," if distinguish_access else ''
+        member_join = ('LEFT JOIN radar_publication_access member_access ON member_access.device_row_id=r.id '
+                       'AND member_access.publication_index=p.idx-1') if distinguish_access else ''
+        prefix = f'''WITH roster AS (
           SELECT d.id,d.device_id,d.name,CAST(:members AS jsonb)->>d.device_id AS cluster
           FROM radar_nettrace_device d WHERE d.snapshot_id=:sid
         ), entries AS (
           SELECT r.id,r.device_id,coalesce(r.cluster,r.name) AS name,r.name AS source_name,r.cluster,p.value,p.idx,
-            row_number() OVER (PARTITION BY r.cluster,
+            row_number() OVER (PARTITION BY r.cluster, {access_partition}
               CASE WHEN r.cluster IS NULL THEN r.id END, CASE WHEN r.cluster IS NULL THEN p.idx END,
               (p.value - 'nat_rule_id') ORDER BY r.id,p.idx) AS copy_number
           FROM roster r JOIN radar_nettrace_device raw ON raw.id=r.id
           CROSS JOIN LATERAL jsonb_array_elements(raw.document->'publications') WITH ORDINALITY AS p(value,idx)
+          {member_join}
           WHERE raw.document->'publications_meta'->>'status'='ok'
         ) '''
         source = 'FROM entries d CROSS JOIN LATERAL (SELECT d.value,d.idx) p'
@@ -222,7 +232,12 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
         source += " LEFT JOIN publication_hosts h ON h.raw = p.value->>'internal'"
     if expand_servers:
         source += " LEFT JOIN LATERAL jsonb_array_elements(h.servers) AS member(value) ON true"
+    if overview:
+        source += ' LEFT JOIN radar_publication_access fa ON fa.device_row_id=d.id AND fa.publication_index=p.idx-1'
     clause = source + restriction
+    if firewall_access:
+        clause += " AND coalesce(fa.status,'unknown')=:firewall_access"
+        params['firewall_access'] = firewall_access
 
     for name, value in [('external', external_ip), ('internal', internal_ip)]:
         if value.strip():
@@ -272,6 +287,8 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
     select_servers = ", coalesce(h.servers, '[]'::jsonb) AS servers" if global_hosts else ''
     if expand_servers:
         select_servers = ", CASE WHEN member.value IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(member.value - 'alias') END AS servers"
+    if overview:
+        select_servers += ', fa.data AS firewall_access'
     if group_by:
         page, total = grouped_page(db, prefix, clause, params, order, server_groups, select_servers, bool(members))
     else:
@@ -287,6 +304,9 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
     if not global_hosts:
         enrich_page(db, page, assets_readable)
     if overview and page:
+        for row in page:
+            if row['firewall_access'] is None:
+                row['firewall_access'] = LEGACY_ACCESS
         _overview_destinations(db, access or {}, page)
     if assets_readable:
         hosts = [h for row in page for h in row['servers'] if h['source'] == 'asset']

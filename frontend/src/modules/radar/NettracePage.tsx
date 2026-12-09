@@ -5,12 +5,15 @@ import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { FIELD } from '@/components/ui/Field'
 import { useCan } from '@/lib/can'
-import { useRouter, useSearchParams } from '@/lib/router'
+import { firewallRulesUrl } from './firewall'
+import { FirewallRulesPage } from './FirewallRulesPage'
+import { Link, useRouter, useSearchParams } from '@/lib/router'
 import { ClusterEditor } from './ClusterEditor'
 import { dateText } from './api'
 import { NETTRACE, active, display, offlineNotice, object, objects, statuses, verdicts, nettraceSync, type Device, type Evaluation, type Inventory, type PathRequest } from './nettraceApi'
 
 const LIMITATIONS: Record<string, string> = {
+  unresolved_rules_skipped: 'Правила с неразрешёнными ячейками пропущены при расчёте',
   single_source_address: 'Один IPv4-адрес источника', source_port_not_evaluated: 'Исходный порт не проверяется',
   return_path_not_evaluated: 'Обратный путь не проверяется', connection_state_not_modelled: 'Состояние соединения не моделируется', translated_port_not_computed: 'Порт после NAT не вычисляется',
 }
@@ -36,6 +39,7 @@ function DeviceDetail({ device, ruleId }: { device: Pick<Device, 'id' | 'name'>;
         <h4 className="mb-2 font-semibold">Правило NAT · {ruleId}</h4>
         {requested ? <Values value={requested} nat /> : <p role="alert">Правило не найдено в этом снимке. Откройте свежую карточку актива.</p>}
       </section>}
+      {!Array.isArray(doc.sources) && <Link className="text-primary underline" to={firewallRulesUrl(device.id)}>Правила firewall</Link>}
       <Entries title="Интерфейсы" value={doc.interfaces} /><Entries title="Правила NAT" value={doc.rules} nat />
       <Entries title="Публикации NAT" value={doc.publications} nat />
       {Array.isArray(doc.sources) ? <Entries title="Снимки участников" value={doc.sources} />
@@ -77,6 +81,35 @@ function Packet({ value }: { value: unknown }) {
   const packet = object(value)
   return <span className="break-all">{display(packet.source)} → {display(packet.destination)} · {display(packet.protocol)}:{packet.destination_port == null ? 'порт неизвестен' : display(packet.destination_port)}</span>
 }
+function FlowRules({ hop, deviceRow }: { hop: Record<string, unknown>; deviceRow?: number }) {
+  const fallback = object(hop.default_policy)
+  return <div className="my-2 space-y-2">
+    {objects(hop.matched_rules).map((r, i) => {
+      const rule = r.rule_id ?? r.id
+      const caption = [r.policy, r.number == null ? null : '№' + display(r.number), r.name, r.action]
+        .filter(value => typeof value === 'string' && value.length).join(' · ') || display(rule)
+      const role = r.role === 'deciding' ? 'Решающее правило' : r.role === 'intermediate' ? 'Промежуточное правило' : 'Правило'
+      return <div key={i} className="border-l border-grid pl-2">
+        <p>{role}{r.direction === 'egress' ? ' · выход' : r.direction === 'ingress' ? ' · вход' : ''}</p>
+        {deviceRow && typeof rule === 'string' && r.kind === 'firewall' && typeof r.policy_id === 'string'
+          ? <Link className="break-all text-primary underline" to={firewallRulesUrl(deviceRow,rule)}>{caption}</Link>
+          : <p>{caption}</p>}
+        {r.stage != null && <p>{r.stage === 'pre_nat' ? 'До NAT' : r.stage === 'post_dnat' ? 'После DNAT' : display(r.stage)}</p>}
+        {r.stage_reason != null && <p>Стадия фильтрации неизвестна · {display(r.stage_reason)}</p>}
+        {!!r.packet_at_filter && <p>Пакет на фильтре · <Packet value={r.packet_at_filter} /></p>}
+        {r.source_port_condition === true && <p>Правило ограничивает исходный порт.</p>}
+      </div>
+    })}
+    {objects(hop.transformations).filter(t => t.type === 'destination_nat').map((t, i) =>
+      <p key={i} className="break-all">Трансляция назначения · {display(t.external)}
+        {'external_port' in t && ':' + (t.external_port == null ? 'порт неизвестен' : display(t.external_port))}
+        {' → '}{display(t.internal)}
+        {'internal_port' in t && ':' + (t.internal_port == null ? 'порт неизвестен' : display(t.internal_port))}</p>)}
+    {fallback.policy_id != null && <p>По умолчанию в слое {display(fallback.policy_id)} · {display(fallback.default_action)}
+      {fallback.default_action_source === 'platform_default' && ' · допущение модели'}</p>}
+  </div>
+}
+
 export function EvaluationDetail({ id, publication, deviceId }: { id: number; publication?: Record<string, unknown>; deviceId?: string }) {
   const { write } = useCan('radar')
   const qc = useQueryClient()
@@ -89,7 +122,8 @@ export function EvaluationDetail({ id, publication, deviceId }: { id: number; pu
   const paths = objects(response?.paths)
   const matchedPaths = publication && paths.filter(p => objects(p.hops).some(h => object(h.device).id === deviceId &&
     objects(h.transformations).some(t => t.type === 'destination_nat' && t.external === publication.external &&
-      t.internal === publication.internal && (!publication.nat_rule_id || t.nat_rule_id === publication.nat_rule_id))))
+      t.internal === publication.internal && (!publication.nat_rule_id || t.nat_rule_id === publication.nat_rule_id) &&
+      (!('external_port' in t) || t.external_port === data.request.destination.port))))
   return <section className="space-y-3 rounded border border-border bg-panel p-4">
     <div className="flex flex-wrap items-center gap-3"><h2 className="font-semibold">Расчёт №{id}</h2><span role="status">{statuses[data.status] ?? data.status}</span>{write && active(data.status) && data.run_id && <Button loading={cancel.isPending} onClick={() => cancel.mutate(data.run_id!)}>Отменить</Button>}</div>
     <p className="break-all text-sm">{data.request.source.address} → {data.request.destination.address}:{data.request.destination.port} · {data.request.protocol.toUpperCase()}</p>
@@ -104,7 +138,7 @@ export function EvaluationDetail({ id, publication, deviceId }: { id: number; pu
       {data.warnings.map(w => <p key={w} className="text-sm text-kind-2">{w}</p>)}
       <p className="break-all text-xs text-text-secondary">Оригинальный вердикт NetTrace: {display(response.verdict)} · рассчитан: {display(response.evaluated_at)} · полный: {response.complete === true ? 'да' : 'нет'} · усечён: {response.truncated === true ? 'да' : 'нет'}{data.cached_from != null && ` · повторно использован расчёт №${data.cached_from} (кэш до 15 минут)`}</p>
       <details><summary className="cursor-pointer text-sm">Ограничения и причины</summary><ul className="my-2 list-disc pl-5 text-sm">{(Array.isArray(response.limitations) ? response.limitations : []).map((l, i) => <li key={i}>{LIMITATIONS[display(l)] ?? display(l)}</li>)}</ul><Values value={{ reasons: response.reasons, missing_data: response.missing_data, entry_points: response.entry_points }} /></details>
-      {paths.map((path, i) => <details key={i} open={paths.length === 1} className="rounded border border-border p-3"><summary className="cursor-pointer text-sm">Путь {display(path.path_id) === '—' ? i + 1 : display(path.path_id)} · {verdicts[display(path.verdict)] ?? display(path.verdict)} · шагов: {objects(path.hops).length}</summary><div className="mt-3 overflow-x-auto"><div className="flex min-w-max items-start gap-3">{objects(path.hops).map((hop, n) => <div className="flex items-start gap-3" key={n}>{n > 0 && <span className="mt-4 text-primary" aria-hidden>→</span>}<article className="w-80 space-y-2 rounded border border-border p-3 text-xs"><h3 className="break-all font-semibold">{n + 1}. {display(object(hop.device).name)}</h3><p>Решение: {display(hop.decision)}</p><p className="break-all">{display(hop.message)}</p><p className="break-all">Вход: {display(object(hop.ingress).interface)} → выход: {display(object(hop.egress).interface)}</p><p>До: <Packet value={hop.packet_before} /></p><p>После: <Packet value={hop.packet_after} /></p><details><summary className="cursor-pointer">Правила, NAT, маршрут и снимки</summary><Values value={{ rules: hop.matched_rules, NAT: hop.transformations, route: hop.route, snapshots: hop.snapshots, reason_code: hop.reason_code }} /></details></article></div>)}</div></div><div className="mt-3"><Values value={{ reasons: path.reasons, missing_data: path.missing_data }} /></div></details>)}
+      {paths.map((path, i) => <details key={i} open={paths.length === 1} className="rounded border border-border p-3"><summary className="cursor-pointer text-sm">Путь {display(path.path_id) === '—' ? i + 1 : display(path.path_id)} · {verdicts[display(path.verdict)] ?? display(path.verdict)} · шагов: {objects(path.hops).length}</summary><div className="mt-3 overflow-x-auto"><div className="flex min-w-max items-start gap-3">{objects(path.hops).map((hop, n) => <div className="flex items-start gap-3" key={n}>{n > 0 && <span className="mt-4 text-primary" aria-hidden>→</span>}<article className="w-80 space-y-2 rounded border border-border p-3 text-xs"><h3 className="break-all font-semibold">{n + 1}. {display(object(hop.device).name)}</h3><p>Решение: {display(hop.decision)}</p><p className="break-all">{display(hop.message)}</p><p className="break-all">Вход: {display(object(hop.ingress).interface)} → выход: {display(object(hop.egress).interface)}</p><p>До: <Packet value={hop.packet_before} /></p><p>После: <Packet value={hop.packet_after} /></p><details><summary className="cursor-pointer">Правила, NAT, маршрут и снимки</summary><FlowRules hop={hop} deviceRow={data.device_rows?.[String(object(hop.device).id)]} /><Values value={{ NAT: hop.transformations, route: hop.route, snapshots: hop.snapshots, reason_code: hop.reason_code }} /></details></article></div>)}</div></div><div className="mt-3"><Values value={{ reasons: path.reasons, missing_data: path.missing_data }} /></div></details>)}
       {!paths.length && <p className="text-sm">NetTrace не вернул шагов пути. Смотрите причины и недостающие данные.</p>}
       <details><summary className="cursor-pointer text-sm">Сохранённые снимки и идентификаторы</summary><Values value={{ snapshot_set_id: data.snapshot_set_id, evaluation_id: response.evaluation_id, snapshots: response.snapshots, requested_set: data.snapshot_set }} /></details>
     </>}
@@ -153,6 +187,9 @@ function SavedDevicePage({ snapshotId, deviceId }: { snapshotId: string; deviceI
 
 export function NettracePage() {
   const { path } = useRouter()
+  const params = useSearchParams()
+  const rules = /^\/radar\/nettrace\/firewall\/([1-9]\d*)$/.exec(path)
+  if (rules) return <FirewallRulesPage key={path + params.get('rule_id')} device={Number(rules[1])} selected={params.get('rule_id') ?? ''} />
   const saved = /^\/radar\/nettrace\/snapshots\/([1-9]\d*)\/devices\/([\w-]+)$/.exec(path)
   if (saved) return <SavedDevicePage key={path} snapshotId={saved[1]} deviceId={saved[2]} />
   if (path.startsWith('/radar/nettrace/snapshots/')) return <p role="alert">Некорректная ссылка на снимок NetTrace.</p>
@@ -195,12 +232,12 @@ function CurrentNettracePage() {
         <tbody>{inventory.data.items.map(d => <tr className="border-t border-border" key={d.id}>
           <td className="break-all p-2"><button className="text-primary underline" onClick={() => setSelected(d)}>{d.name}</button>
             {d.members && <details className="mt-1"><summary className="cursor-pointer text-xs text-text-secondary">Участники · {d.members.length}</summary>
-              <ul>{d.members.map(m => <li key={m.id} className="my-1 flex items-center justify-between gap-2">{m.name}
+              <ul>{d.members.map(m => <li key={m.id} className="my-1 flex items-center justify-between gap-2">{m.name} <Link className="text-primary underline" to={firewallRulesUrl(m.id)}>Правила firewall</Link>
                 {write && <Button onClick={() => setEntry(m)}>Выбрать вход</Button>}</li>)}</ul></details>}</td>
           <td className="p-2">{d.interfaces_count}</td><td className="p-2">{d.rules_count}</td>
           <td className="p-2">{d.publications_status === 'partial' ? d.publications_count + ' · неполные данные'
             : d.publications_status === 'ok' ? d.publications_count : publicationStatuses[d.publications_status] ?? d.publications_status}</td>
-          <td className="p-2">{write && !d.members && <Button onClick={() => setEntry(d)}>Выбрать вход</Button>}</td></tr>)}</tbody>
+          <td className="space-y-1 p-2">{!d.members && <div><Link className="text-primary underline" to={firewallRulesUrl(d.id)}>Правила firewall</Link></div>}{write && !d.members && <Button onClick={() => setEntry(d)}>Выбрать вход</Button>}</td></tr>)}</tbody>
       </table></div>}
       {inventory.data.total > 50 && <div className="flex gap-3"><Button disabled={!offset} onClick={() => setOffset(offset - 50)}>Назад</Button><span>Страница {offset / 50 + 1}</span><Button disabled={offset + 50 >= inventory.data.total} onClick={() => setOffset(offset + 50)}>Далее</Button></div>}
     </section>}

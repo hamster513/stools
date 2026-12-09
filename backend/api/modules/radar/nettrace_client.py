@@ -19,6 +19,12 @@ class NettraceError(ValueError):
     pass
 
 
+class NettraceHttpError(NettraceError):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class SnapshotChanged(NettraceError):
     pass
 
@@ -122,7 +128,7 @@ class NettraceClient:
 
     def request(self, method: str, path: str, *, body: dict[str, Any] | None = None,
                 params: dict[str, Any] | None = None) -> dict[str, Any]:
-        if not re.fullmatch(r'/(snapshot-set|devices|path-evaluations|devices/[a-zA-Z0-9-]+/(interfaces|nat-rules|nat-publications))', path):
+        if not re.fullmatch(r'/(snapshot-set|devices|path-evaluations|devices/[a-zA-Z0-9-]+/(interfaces|nat-rules|nat-publications|firewall-rules|firewall-objects))', path):
             raise NettraceError('Недопустимый путь запроса NetTrace')
         try:
             for attempt in range(4):
@@ -133,7 +139,9 @@ class NettraceClient:
                     if code == 429 and attempt < 3:
                         header = response.headers.get('Retry-After', '60')
                         delay = int(header) if header.isdigit() else 60
-                        self.wait(max(1, min(60, delay)))
+                        if delay > 300:
+                            raise NettraceHttpError(429, f'Лимит NetTrace: повторите через {delay} с')
+                        self.wait(max(1, delay))
                         continue
                     if code == 409:
                         raise SnapshotChanged('Набор снимков NetTrace изменился')
@@ -141,7 +149,7 @@ class NettraceClient:
                         detail = {401: 'Ключ NetTrace отклонён или истёк', 403: 'Недостаточно прав ключа NetTrace',
                                   404: 'Устройство не найдено или недоступно ключу', 422: 'NetTrace отклонил параметры или точку входа',
                                   429: 'Лимит NetTrace: повторите позже'}.get(code, f'NetTrace вернул HTTP {code}')
-                        raise NettraceError(detail)
+                        raise NettraceHttpError(code, detail)
                     raw = bytearray()
                     for chunk in response.iter_bytes(chunk_size=64 * 1024):
                         if len(raw) + len(chunk) > self.response_limit:
@@ -164,26 +172,36 @@ class NettraceClient:
             raise NettraceError('Не удалось прочитать ответ NetTrace: проверьте соединение, TLS и формат API') from None
         raise NettraceError('Лимит повторов запроса NetTrace')
 
-    def pages(self, path: str, *, page_size: int = 1000) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def pages(self, path: str, *, page_size: int = 1000, snapshot_set_id: str | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         items: list[dict[str, Any]] = []
         first: dict[str, Any] | None = None
         byte_count = 0
         for _ in range(100):
-            data = self.request('GET', path, params={'limit': page_size, 'offset': len(items)})
+            params: dict[str, Any] = {'limit': page_size, 'offset': len(items)}
+            if snapshot_set_id:
+                params['snapshot_set_id'] = snapshot_set_id
+            data = self.request('GET', path, params=params)
+            # Older NAT APIs omit the set ID. The synchronizer still verifies their
+            # per-device snapshots and re-reads the whole set before committing.
+            if snapshot_set_id and 'snapshot_set_id' in data and data['snapshot_set_id'] != snapshot_set_id:
+                raise SnapshotChanged('Страница относится к другому набору снимков NetTrace')
+            if 'offset' in data and data['offset'] != len(items):
+                raise NettraceError('NetTrace вернул страницу с другим смещением')
             total, page = data.get('total'), data.get('items')
             if (type(total) is not int or not 0 <= total <= 20000 or not isinstance(page, list)
                     or len(page) > page_size or any(not isinstance(row, dict) for row in page)):
                 raise NettraceError('Некорректная или слишком большая страница NetTrace')
+            meta = {k: v for k, v in data.items() if k not in ('items', 'limit', 'offset')}
             if first is None:
-                first = data
-            if data.get('snapshot') != first.get('snapshot') or total != first['total'] or data.get('status') != first.get('status'):
+                first = meta
+            if meta != first:
                 raise SnapshotChanged('Страницы NetTrace относятся к разным снимкам или составам данных')
-            byte_count += len(json.dumps(page).encode())
+            byte_count += len(json.dumps(page, ensure_ascii=False).encode())
             if byte_count > 16 * 1024 * 1024:
                 raise NettraceError('Набор данных NetTrace превышает 16 МиБ')
             items.extend(page)
             if len(items) == total:
-                return items, {k: v for k, v in first.items() if k != 'items'}
+                return items, first
             if not page or len(items) > total:
                 raise NettraceError('Неполная или противоречивая пагинация NetTrace')
         raise NettraceError('Превышен предел страниц NetTrace')

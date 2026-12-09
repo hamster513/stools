@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 
 from api.crypto import decrypt
 from api.jobs import JobCancelled, JobHandle
+from api.modules.radar.firewall_access import FirewallPolicy
+from api.modules.radar.firewall_store import save_firewall
 from api.modules.radar.models import (
     NettraceConfig,
     NettraceDevice,
@@ -22,13 +24,14 @@ from api.modules.radar.models import (
 from api.modules.radar.nettrace_client import (
     NettraceClient,
     NettraceError,
+    NettraceHttpError,
     PathRequest,
     SnapshotChanged,
     snapshot_set,
 )
 
 ALWAYS_LIMITATIONS = ['single_source_address', 'source_port_not_evaluated', 'return_path_not_evaluated',
-                      'connection_state_not_modelled', 'translated_port_not_computed']
+                      'connection_state_not_modelled', 'unresolved_rules_skipped']
 
 
 def connection_ready(row: NettraceConfig | None) -> bool:
@@ -92,72 +95,143 @@ def _set_map(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {row['device']['id']: row for row in data['devices']}
 
 
+def _firewall_catalog(client: NettraceClient, device_id: str, entry: dict, set_id: str) -> dict:
+    path = f'/devices/{device_id}'
+    try:
+        objects, om = client.pages(path+'/firewall-objects', snapshot_set_id=set_id)
+        rules, rm = client.pages(path+'/firewall-rules', snapshot_set_id=set_id)
+    except NettraceHttpError as exc:
+        if exc.status_code not in (403, 404):
+            raise
+        return {'status': 'no_scope' if exc.status_code == 403 else 'unavailable',
+                'rules': [], 'objects': [], 'policies': [], 'rules_meta': {}, 'objects_meta': {}}
+    for meta in (om, rm):
+        if (meta.get('snapshot_set_id') != set_id or _id(meta.get('device')) != device_id
+                or _id(meta.get('snapshot')) != _id(entry['policy_snapshot'])
+                or ('policy_source' in entry and _id(entry['policy_source']) != _id(meta.get('policy_source')))):
+            raise SnapshotChanged('Каталог firewall относится к другому устройству или снимку')
+        if (meta.get('status') not in ('ok', 'no_snapshot', 'unsupported_platform')
+                or type(meta.get('complete')) is not bool or not isinstance(meta.get('incomplete_reasons'), list)):
+            raise NettraceError('Некорректная полнота или статус каталога firewall NetTrace')
+    if om['status'] != rm['status'] or _id(om.get('policy_source')) != _id(rm.get('policy_source')):
+        raise SnapshotChanged('Правила и объекты NetTrace относятся к разным политикам')
+    policies = rm.pop('policies', [] if rm['status'] != 'ok' else None)
+    if not isinstance(policies, list) or any(not isinstance(layer, dict) for layer in policies):
+        raise NettraceError('Некорректный список слоёв firewall NetTrace')
+    for records, field in ((rules, 'rule_id'), (objects, 'id'), (policies, 'id')):
+        ids = [item.get(field) for item in records]
+        if any(not isinstance(uid, str) or not uid for uid in ids) or len(set(ids)) != len(ids):
+            raise NettraceError('У правил, слоёв или объектов NetTrace отсутствуют или повторяются ID')
+    return {'status': rm['status'], 'objects': objects, 'rules': rules, 'policies': policies,
+            'rules_meta': rm, 'objects_meta': om}
+
+
+def _nat_inventory(client: NettraceClient, device: dict, entry: dict, set_id: str) -> dict:
+    path = f"/devices/{device['id']}"
+    interfaces, tm = client.pages(path+'/interfaces', snapshot_set_id=set_id)
+    rules, rm = client.pages(path+'/nat-rules', snapshot_set_id=set_id)
+    publications, pm = client.pages(path+'/nat-publications', snapshot_set_id=set_id)
+    if (_id(tm.get('snapshot')) != _id(entry['topology_snapshot'])
+            or _id(rm.get('snapshot')) != _id(entry['policy_snapshot'])
+            or _id(pm.get('snapshot')) != _id(entry['policy_snapshot'])):
+        raise SnapshotChanged('Данные устройства относятся к другому снимку')
+    if pm.get('status') not in ('ok', 'no_snapshot', 'no_topology', 'unsupported_platform'):
+        raise NettraceError('Неизвестный статус NAT-публикаций NetTrace')
+    return {'device': device, 'interfaces': interfaces, 'rules': rules, 'publications': publications,
+            'interfaces_meta': tm, 'rules_meta': rm, 'publications_meta': pm}
+
+
+def _store_catalog(db: Session, row: NettraceDevice, fw: dict) -> None:
+    doc = row.document
+    nat_by_id = {rule['id']: rule for rule in doc['rules'] if rule.get('id')}
+    policy = FirewallPolicy(fw, doc['interfaces'])
+    assessments = [policy.publication_access(pub, nat_by_id.get(pub.get('nat_rule_id'))) for pub in doc['publications']]
+    row.document = {**doc, 'firewall': {key: fw[key] for key in ('status', 'rules_meta', 'objects_meta')}}
+    save_firewall(db, row, fw, assessments)
+
+
+def _synchronize_set(db: Session, client: NettraceClient, generation: int, handle: JobHandle | None) -> dict[str, Any]:
+    # Request pacing and progress reporting commit their own session. All inventory
+    # writes here are in a separate transaction, invisible until the set is verified.
+    before = snapshot_set(client.request('GET', '/snapshot-set'))
+    row = config(db, generation)
+    previous_id, previous_check = row.latest_snapshot_id, row.synced_at
+    previous = saved_snapshot(db, row)
+    set_id = before['id']
+    expected = _set_map(before)
+    if len(expected) > 1000:
+        raise NettraceError('В NetTrace больше 1000 устройств: сузьте область доступа ключа')
+    same_set = previous is not None and previous.snapshot_set_id == set_id
+    if same_set and previous is not None:
+        snap = previous
+        statuses = dict(db.execute(select(NettraceDevice.device_id, NettraceDevice.document['firewall']['status'].as_string())
+                                   .where(NettraceDevice.snapshot_id == snap.id)).all())
+        if set(statuses) != set(expected):
+            raise NettraceError('Состав сохранённого снимка NetTrace не совпадает с набором')
+        devices = [v['device'] for key, v in expected.items() if statuses[key] in (None, 'no_scope', 'unavailable')]
+    else:
+        devices, _ = client.pages('/devices')
+        if len(devices) != len(expected) or {d.get('id') for d in devices} != set(expected):
+            raise SnapshotChanged('Изменился состав видимых устройств NetTrace')
+        snap = NettraceSnapshot(generation=generation, snapshot_set_id=set_id, snapshot_set=before,
+                                device_count=len(devices), warnings=['NAT-публикации могут содержать неполные списки адресов или портов.'])
+        db.add(snap)
+        db.flush()
+    scope_denied = None
+    changed = not same_set
+    nat_bytes = 0
+    for index, device in enumerate(devices):
+        try:
+            device_id = str(UUID(device['id']))
+        except (ValueError, KeyError, TypeError):
+            raise NettraceError('Некорректный идентификатор устройства NetTrace') from None
+        if not isinstance(device.get('name'), str) or len(device['name']) > 255:
+            raise NettraceError('Некорректное имя устройства NetTrace')
+        entry = expected[device_id]
+        if same_set:
+            target = db.execute(select(NettraceDevice).where(NettraceDevice.snapshot_id == snap.id,
+                                NettraceDevice.device_id == device_id)).scalar_one()
+        else:
+            doc = _nat_inventory(client, device, entry, set_id)
+            nat_bytes += len(json.dumps(doc, ensure_ascii=False).encode())
+            if nat_bytes > 64 * 1024 * 1024:
+                raise NettraceError('Данные NAT NetTrace превышают 64 МиБ: сузьте область ключа')
+            target = NettraceDevice(snapshot_id=snap.id, device_id=device_id, name=device['name'], document=doc)
+            db.add(target)
+            db.flush()
+        fw = scope_denied or _firewall_catalog(client, device_id, entry, set_id)
+        if fw['status'] == 'no_scope':
+            scope_denied = fw
+        if not same_set or target.document.get('firewall', {}).get('status') != fw['status']:
+            _store_catalog(db, target, fw)
+            db.flush()
+            changed = True
+        if handle:
+            handle.tick(index+1, message=f'NetTrace: устройств {index+1}/{len(devices)}', total=len(devices))
+    if (devices or not same_set) and snapshot_set(client.request('GET', '/snapshot-set')) != before:
+        raise SnapshotChanged('Набор снимков изменился во время синхронизации')
+    if handle and handle.cancelled():
+        raise JobCancelled()
+    row = config(db, generation, locked=True)
+    if row.latest_snapshot_id != previous_id or row.synced_at != previous_check:
+        raise SnapshotChanged('Другая синхронизация обновила снимок NetTrace')
+    row.latest_snapshot_id, row.synced_at = snap.id, dt.datetime.now(dt.UTC)
+    outcome = {'snapshot_id': snap.id, 'devices': snap.device_count, 'unchanged': not changed}
+    db.commit()
+    return outcome
+
+
 def synchronize(db: Session, handle: JobHandle | None = None) -> dict[str, Any]:
     row = config(db)
     generation = row.generation
     with make_client(db, row, handle) as client:
         for attempt in range(2):
             try:
-                before = snapshot_set(client.request('GET', '/snapshot-set'))
-                row = config(db, generation)
-                previous = db.get(NettraceSnapshot, row.latest_snapshot_id) if row.latest_snapshot_id else None
-                if previous and previous.generation == generation and previous.snapshot_set_id == before['id']:
-                    row = config(db, generation, locked=True)
-                    row.synced_at = dt.datetime.now(dt.UTC)
-                    db.commit()
-                    return {'snapshot_id': previous.id, 'devices': previous.device_count, 'unchanged': True}
-                devices, _ = client.pages('/devices')
-                if len(devices) > 1000:
-                    raise NettraceError('В NetTrace больше 1000 устройств: сузьте область доступа ключа')
-                expected = _set_map(before)
-                if {d.get('id') for d in devices} != set(expected) or len(devices) != len(expected):
-                    raise SnapshotChanged('Изменился состав видимых устройств NetTrace')
-                documents: list[dict[str, Any]] = []
-                byte_count = 0
-                warnings = ['NAT-публикации имеют ограничения: возможна обрезка адресов/портов; изменение только порта не распознаётся.']
-                for index, device in enumerate(devices):
-                    try:
-                        device_id = str(UUID(device['id']))
-                    except (ValueError, KeyError, TypeError):
-                        raise NettraceError('Некорректный идентификатор устройства NetTrace') from None
-                    topology, tm = client.pages(f'/devices/{device_id}/interfaces')
-                    rules, rm = client.pages(f'/devices/{device_id}/nat-rules')
-                    publications, pm = client.pages(f'/devices/{device_id}/nat-publications')
-                    entry = expected[device_id]
-                    if (_id(tm.get('snapshot')) != _id(entry['topology_snapshot'])
-                            or _id(rm.get('snapshot')) != _id(entry['policy_snapshot'])
-                            or _id(pm.get('snapshot')) != _id(entry['policy_snapshot'])):
-                        raise SnapshotChanged('Данные устройства относятся к другому снимку')
-                    if pm.get('status') not in ('ok', 'no_snapshot', 'no_topology', 'unsupported_platform'):
-                        raise NettraceError('Неизвестный статус NAT-публикаций NetTrace')
-                    if not isinstance(device.get('name'), str) or len(device['name']) > 255:
-                        raise NettraceError('Некорректное имя устройства NetTrace')
-                    document: dict[str, Any] = {'device': device, 'interfaces': topology, 'rules': rules, 'publications': publications,
-                                'interfaces_meta': tm, 'rules_meta': rm, 'publications_meta': pm}
-                    byte_count += len(json.dumps(document).encode())
-                    if byte_count > 64 * 1024 * 1024:
-                        raise NettraceError('Данные NetTrace превышают 64 МиБ: сузьте область ключа')
-                    documents.append(document)
-                    if handle:
-                        handle.tick(index+1, message=f'NetTrace: устройств {index+1}/{len(devices)}', total=len(devices))
-                after = snapshot_set(client.request('GET', '/snapshot-set'))
-                if before != after:
-                    raise SnapshotChanged('Набор снимков изменился во время синхронизации')
-                row = config(db, generation, locked=True)
-                snap = NettraceSnapshot(generation=generation, snapshot_set_id=before['id'], snapshot_set=before,
-                                        device_count=len(documents), warnings=warnings)
-                db.add(snap)
-                db.flush()
-                for document in documents:
-                    db.add(NettraceDevice(snapshot_id=snap.id, device_id=document['device']['id'],
-                                          name=document['device']['name'], document=document))
-                if handle and handle.cancelled():
-                    raise JobCancelled()
-                row.latest_snapshot_id, row.synced_at = snap.id, dt.datetime.now(dt.UTC)
-                db.commit()
-                return {'snapshot_id': snap.id, 'devices': len(documents), 'unchanged': False}
+                with Session(bind=db.get_bind()) as inventory:
+                    outcome = _synchronize_set(inventory, client, generation, handle)
+                db.expire_all()
+                return outcome
             except SnapshotChanged:
-                db.rollback()
                 if attempt:
                     raise NettraceError('Снимки NetTrace меняются во время сбора. Предыдущие данные сохранены') from None
     raise NettraceError('Синхронизация NetTrace не завершена')
@@ -235,7 +309,8 @@ def assess(before: dict[str, Any], after: dict[str, Any], response: dict[str, An
         warnings.append('Разрешение не подтверждено для всех вариантов или порт после трансляции неизвестен.')
     # Even complete=true does not remove the documented permanent limitations.
     warnings.append('Проверен один IPv4-источник и прямое направление; исходный порт, обратный путь и состояние соединения не проверены.')
-    warnings.append('Порт после NAT может быть неизвестен; изменение только порта при сохранении IP не распознаётся NetTrace.')
+    if uncertain_port:
+        warnings.append('Порт назначения после трансляции не определён.')
     return verdict, consistent, warnings
 
 

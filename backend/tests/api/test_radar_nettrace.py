@@ -11,7 +11,7 @@ from api.modules.radar.models import (
     NettraceEvaluation,
     NettraceSnapshot,
 )
-from api.modules.radar.nettrace_client import SnapshotChanged
+from api.modules.radar.nettrace_client import NettraceError, NettraceHttpError, SnapshotChanged
 from api.platform.sync_queue import worker
 from api.platform.sync_queue.models import SyncRun
 
@@ -42,6 +42,7 @@ class Fake:
         self.changed = False
         self.race = False
         self.conflict_once = False
+        self.firewall_http_status = None
         self.path_calls = 0
         self.snap = copy.deepcopy(SNAP)
 
@@ -66,8 +67,16 @@ class Fake:
         return {'total': 1, 'items': []}
 
     def pages(self, path, **kwargs):
+        self.calls.append(('pages', path))
         if path == '/devices':
             return [{'id': DEVICE, 'name': 'edge', 'platform': 'asa'}], {'total': 1}
+        assert kwargs['snapshot_set_id'] == self.snap['id']
+        if '/firewall-' in path:
+            if self.firewall_http_status:
+                raise NettraceHttpError(self.firewall_http_status, 'test')
+            return [], {'snapshot_set_id': self.snap['id'], 'device': {'id': DEVICE}, 'snapshot': {'id': 'p1'},
+                        'policy_source': {'id': DEVICE}, 'status': 'unsupported_platform',
+                        'complete': False, 'incomplete_reasons': ['unsupported_platform'], 'policies': []}
         if path.endswith('/interfaces'):
             return [{'name': 'outside', 'ip': '203.0.113.1', 'network': '203.0.113.0/24'}], {'snapshot': {'id': 't1'}}
         return [], {'snapshot': {'id': 'p2' if self.changed else 'p1'}, 'status': 'ok'}
@@ -242,6 +251,8 @@ def test_real_client_contract_feeds_atomic_sync(auth_client, db_session, monkeyp
     from api.modules.radar.nettrace_client import NettraceClient
     configure(auth_client)
     requested = []
+    wildcard = {'any': True, 'negated': False, 'items': []}
+    original = {'resolved': True, 'truncated': False, 'value': 'Original', 'addresses': []}
     def handler(req):
         requested.append(req.url.path)
         assert req.headers['authorization'] == 'Bearer ntk_fixture'
@@ -250,16 +261,81 @@ def test_real_client_contract_feeds_atomic_sync(auth_client, db_session, monkeyp
             data = SNAP
         elif suffix == '/devices':
             data = {'total': 1, 'items': [{'id': DEVICE, 'name': 'edge'}]}
+        elif '/firewall-' in suffix:
+            assert req.url.params['snapshot_set_id'] == SET
+            data = {'snapshot_set_id': SET, 'device': SNAP['devices'][0]['device'], 'snapshot': {'id': 'p1'},
+                    'policy_source': {'id': DEVICE}, 'status': 'ok', 'complete': True, 'incomplete_reasons': [],
+                    'policies': [], 'total': 0, 'items': []}
+            if suffix.endswith('/firewall-rules'):
+                data.update(policies=[{'id': 'layer', 'name': 'L', 'position': 1, 'kind': 'ordered',
+                                       'default_action': 'deny', 'default_action_source': 'platform_default'}],
+                            total=1, items=[{'rule_id': 'rule', 'policy_id': 'layer', 'parent_rule_id': None,
+                                             'position': 1, 'action': 'allow', 'enabled': True, 'complete': True,
+                                             'source': wildcard, 'destination': wildcard, 'service': wildcard}])
         elif suffix.endswith('/interfaces'):
-            data = {'snapshot': {'id': 't1'}, 'total': 1, 'items': [{'name': 'outside'}]}
+            data = {'snapshot': {'id': 't1'}, 'total': 1, 'items': [{'name': 'outside', 'zone_class': 'internet'}]}
+        elif suffix.endswith('/nat-rules'):
+            data = {'snapshot': {'id': 'p1'}, 'total': 1, 'items': [{'id': 'nat1', 'service': 'Original',
+                    'source': {'original': {**original, 'value': 'Any'}, 'translated': original},
+                    'destination': {'original': {**original, 'value': 'pub', 'addresses': ['203.0.113.15']},
+                                    'translated': {**original, 'value': 'app', 'addresses': ['10.0.0.5']}}}]}
+        elif suffix.endswith('/nat-publications'):
+            data = {'snapshot': {'id': 'p1'}, 'status': 'ok', 'total': 1, 'items': [
+                {'external': '203.0.113.15', 'internal': '10.0.0.5', 'protocol': 'tcp', 'ports': '443',
+                 'kind': 'static', 'ingress_interface': 'outside', 'nat_rule_id': 'nat1'}]}
         else:
-            data = {'snapshot': {'id': 'p1'}, 'status': 'ok', 'total': 0, 'items': []}
+            pytest.fail(f'Unexpected request: {suffix}')
         return httpx.Response(200, json=data)
     monkeypatch.setattr(service, 'make_client', lambda *args: NettraceClient('https://nettrace.example', 'ntk_fixture', transport=httpx.MockTransport(handler)))
     outcome = service.synchronize(db_session)
     assert outcome['devices'] == 1
-    assert len(requested) == 6
+    assert len(requested) == 8
     assert auth_client.get(BASE + '/inventory').json()['items'][0]['interfaces_count'] == 1
+    page = auth_client.get('/api/radar/paths/publications', params={'overview': True, 'firewall_access': 'all'}).json()
+    item, = page['items']
+    assert item['firewall_access']['status'] == 'all'
+    rule, = auth_client.get(BASE + f"/devices/{item['device_row_id']}/firewall-rules").json()['items']
+    assert rule['rule_id'] == 'rule'
+
+
+@pytest.mark.parametrize('missing', [403, 404])
+def test_firewall_upgrade_enriches_existing_device_without_nat_reload(auth_client, db_session, fake, missing):
+    configure(auth_client)
+    fake.firewall_http_status = missing
+    first = service.synchronize(db_session)
+    device = db_session.scalar(select(NettraceDevice).limit(1))
+    device_id = device.id
+    assert device.document['firewall']['status'] == ('no_scope' if missing == 403 else 'unavailable')
+    fake.calls.clear()
+    again = service.synchronize(db_session)
+    assert again['unchanged'] and again['snapshot_id'] == first['snapshot_id']
+    assert not any('nat-' in path for _, path in fake.calls)
+
+    # Losing a prior connection after the scope is granted must keep the old snapshot.
+    fake.firewall_http_status = 500
+    with pytest.raises(NettraceError):
+        service.synchronize(db_session)
+    assert db_session.get(NettraceConfig, 1).latest_snapshot_id == first['snapshot_id']
+
+    fake.firewall_http_status = None
+    enriched = service.synchronize(db_session)
+    assert not enriched['unchanged'] and enriched['snapshot_id'] == first['snapshot_id']
+    assert db_session.get(NettraceDevice, device_id).document['firewall']['status'] == 'unsupported_platform'
+    assert db_session.scalar(select(func.count()).select_from(NettraceSnapshot)) == 1
+    fake.calls.clear()
+    assert service.synchronize(db_session)['unchanged']
+    assert not any('/firewall-' in path for _, path in fake.calls)
+
+
+def test_legacy_device_without_firewall_document_backfills_in_place(auth_client, db_session, fake):
+    configure(auth_client)
+    first = service.synchronize(db_session)
+    device = db_session.scalar(select(NettraceDevice).limit(1))
+    device.document = {k: v for k, v in device.document.items() if k != 'firewall'}
+    db_session.commit()
+    enriched = service.synchronize(db_session)
+    assert not enriched['unchanged'] and enriched['snapshot_id'] == first['snapshot_id']
+    assert device.document['firewall']['status'] == 'unsupported_platform'
 
 
 def test_radar_schedule_uses_radar_rights(client_as):
