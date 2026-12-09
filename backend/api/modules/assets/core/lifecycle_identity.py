@@ -30,7 +30,7 @@ def _client_key(major: str, release: str, build: str, edition: str) -> str:
 
 def _linux_cycle(product: str, version: str) -> str:
     parts = version.split(".")
-    if product in ("ubuntu", "astra", "redos") or product == "debian" and int(parts[0]) <= 6:
+    if product in ("ubuntu", "astra", "redos", "rhel") or product == "debian" and int(parts[0]) <= 6:
         if product == "redos" and parts[1:2] == ["0"]:
             return parts[0]
         return ".".join(parts[:2])
@@ -50,7 +50,11 @@ def identify(label: str) -> tuple[str, str]:
                 release = _linux_cycle(product, number[0])
                 additional = re.search(r"·\s*v?(\d+(?:\.\d+)*)\b", name[m.end():])
                 if additional and _linux_cycle(product, additional[1]) != release:
-                    return "", ""
+                    detail = _linux_cycle(product, additional[1])
+                    if product == "rhel" and "." not in release and detail.startswith(release + "."):
+                        release = detail
+                    else:
+                        return "", ""
                 if product == "astra":
                     part = re.search(r"русб\.\s*(\d{5}-\d{2})(?!\d)", name)
                     if part and part[1] != "10015-01":
@@ -91,6 +95,8 @@ def identify(label: str) -> tuple[str, str]:
 def release_aliases(product: str, rows: Iterable[tuple[str, str | None]]) -> dict[str, str]:
     candidates: dict[str, set[str]] = defaultdict(set)
     for cycle, build in rows:
+        if product == "rhel" and "." not in cycle:
+            continue  # Major alone cannot determine a point-release support stream.
         candidates[cycle].add(cycle)
         if product == "debian":
             candidates[cycle.split(".")[0]].add(cycle)

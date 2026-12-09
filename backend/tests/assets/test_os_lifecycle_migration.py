@@ -58,3 +58,23 @@ def test_missing_version_bootstraps_legacy_assets_without_catalog(scratch):  # n
     with engine.connect() as conn:
         assert "version_reported" not in {column["name"] for column in inspect(conn).get_columns("asset_os_lifecycle_identity")}
         assert conn.scalar(text("SELECT count(*) FROM asset_observation")) == 2
+
+
+def test_rhel_upgrade_preserves_evidence_and_old_contracts(scratch):  # noqa: F811
+    engine,cfg=scratch
+    command.upgrade(cfg,'7e85036c9a42')
+    with Session(engine) as db:
+        asset=Asset(name='rhel');db.add(asset);db.flush();aid=asset.id
+        db.add(AssetObservation(asset_id=aid,source='vm',source_key='rhel',os='rhel',extra={'os_version':'8.10'},seen_at=utcnow()))
+        db.execute(text("INSERT INTO asset_os_lifecycle_identity(asset_id,product,key,version_reported) VALUES (:id,'rhel','8',true)"),{'id':aid})
+        db.execute(text("INSERT INTO asset_os_lifecycle_entitlement(asset_id,product,cycle,confirmed,covered_until,verified_at,verified_by) VALUES (:id,'rhel','8',true,'2030-01-01',now(),'analyst')"),{'id':aid})
+        db.commit()
+    command.upgrade(cfg,'90e7f203ac41')
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT key FROM asset_os_lifecycle_identity WHERE asset_id=:id LIMIT 1"),{'id':aid})=='8.10'
+        assert conn.scalar(text("SELECT extra->>'os_version' FROM asset_observation WHERE asset_id=:id LIMIT 1"),{'id':aid})=='8.10'
+        assert conn.scalar(text("SELECT cycle FROM asset_os_lifecycle_entitlement WHERE asset_id=:id LIMIT 1"),{'id':aid})=='8'
+    command.downgrade(cfg,'7e85036c9a42')
+    with engine.connect() as conn:
+        assert conn.scalar(text('SELECT count(*) FROM asset_observation'))==1
+        assert conn.scalar(text('SELECT count(*) FROM asset_os_lifecycle_entitlement'))==1

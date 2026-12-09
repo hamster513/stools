@@ -173,6 +173,7 @@ class LifecycleRelease(Base):
     extended_until: Mapped[dt.date | None] = mapped_column(Date)
     extension: Mapped[str] = mapped_column(String(16))
     state: Mapped[str] = mapped_column(String(16))
+    support_options: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, server_default=text("'{}'"))
 
 
 class LifecycleAlias(Base):
@@ -197,6 +198,7 @@ class LifecycleEntitlement(Base):
     covered_until: Mapped[dt.date | None] = mapped_column(Date)
     verified_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
     verified_by: Mapped[str] = mapped_column(String(255))
+    program: Mapped[str | None] = mapped_column(String(32))
 
 
 class AssetObservation(Base):

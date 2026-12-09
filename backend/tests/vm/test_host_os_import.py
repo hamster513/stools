@@ -65,3 +65,15 @@ def test_vm_preserves_finding_os_and_uses_version_from_other_vm_inventory(auth_c
         card = auth_client.get(f"/api/assets/assets/{asset.id}").json()
         assert card["reported_os"] == {"source": "vm", "label": expected.pop(row.source_key)}
     assert not expected
+
+
+def test_rhel_minor_version_reaches_lifecycle_identity(auth_client, db_session):
+    row = {'host':'rhel.example.test','os_name':'rhel','os_version':'8.10','cve':'CVE-2025-56789'}
+    assert _upload(auth_client,'rhel.json',json.dumps([row]).encode())['status']=='done'
+    observation, = observations_from_vm(db_session)
+    asset,_ = apply_observation(db_session,observation)
+    db_session.commit()
+    detail=auth_client.get(f'/api/assets/assets/{asset.id}').json()
+    assert detail['reported_os']['label']=='rhel 8.10'
+    assert detail['os_lifecycle']['identified_release']=='8.10'
+    assert detail['os_lifecycle']['reason_code']=='catalog_unavailable'

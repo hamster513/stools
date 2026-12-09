@@ -69,7 +69,7 @@ export function usePatchAsset(id: number) {
 
 export function useVerifyOsSupport(id: number) {
   const qc = useQueryClient()
-  return useAssetMutation<{ product: string; cycle: string; confirmed: boolean | null; covered_until: string | null }>(
+  return useAssetMutation<{ product: string; cycle: string; confirmed: boolean | null; covered_until: string | null; program?: string | null }>(
     async (body) => {
       const asset = await api.put<AssetDetail>(`/api/assets/assets/${id}/os-support`, body)
       await refreshAfterWrite(qc, OS_LIFECYCLE_VIEW_KEYS)

@@ -379,13 +379,14 @@ class OsSupportIn(BaseModel):
     cycle: str = Field(min_length=1, max_length=64)
     confirmed: bool | None
     covered_until: dt.date | None = None
+    program: str | None = Field(default=None, max_length=32)
 
 
 @router.put("/assets/{asset_id}/os-support")
 def verify_os_support(asset_id: int, payload: OsSupportIn, request: Request, db: Session = Depends(get_db),
                       user: AppUser = Depends(get_current_user), access: dict[str, str] = Depends(current_access)) -> dict[str, Any]:
     _errors(os_lifecycle.set_entitlement, db, asset_id, payload.product, payload.cycle, payload.confirmed,
-            payload.covered_until, user.login)
+            payload.covered_until, user.login, payload.program)
     decision = {True: "подтверждена", False: "отсутствует", None: "не проверена"}[payload.confirmed]
     request.state.audit_summary = f"Поддержка ОС актива #{asset_id}, {payload.product} {payload.cycle}: {decision}"
     db.commit()

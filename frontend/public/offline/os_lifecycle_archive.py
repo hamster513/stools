@@ -16,6 +16,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+try:
+    from . import rhel_lifecycle as rhel
+except ImportError:  # Standalone offline kit.
+    import rhel_lifecycle as rhel
+
 MANIFEST_NAME = "os-lifecycle.json"
 KIND = "stools-os-lifecycle"
 MAX_ARCHIVE_BYTES = 1024 * 1024
@@ -39,7 +44,7 @@ SOURCES = {
     "astra": "https://astra.ru/info/certificates-licenses/",
 }
 UBUNTU_POLICY_DATA = "https://git.launchpad.net/ubuntu/+source/distro-info-data/plain/ubuntu.csv"
-FETCH_URLS = frozenset((*SOURCES.values(), UBUNTU_POLICY_DATA))
+FETCH_URLS = frozenset((*SOURCES.values(), UBUNTU_POLICY_DATA, *rhel.FETCH_URLS))
 _POLICIES = {
     "windows": "https://learn.microsoft.com/lifecycle/products/?terms=Windows",
     "windows-server": "https://learn.microsoft.com/windows/release-health/windows-server-release-info",
@@ -56,7 +61,7 @@ _CYCLES = {
     "windows-server": r"(?:20[0-9]{2}(?:-r2)?(?:-sp[1-9])?|(?:[0-9]{2}h[12]|[0-9]{4})-(?:ac|sac))",
     "debian": r"[1-9][0-9]?(?:\.[0-9])?",
     "ubuntu": r"[1-9][0-9]?\.(?:04|06|10)",
-    "rhel": r"[1-9][0-9]?",
+    "rhel": r"[1-9][0-9]?(?:\.[0-9]{1,2})?",
     "centos": r"[1-9][0-9]?",
     "centos-stream": r"[1-9][0-9]?",
     "redos": r"[1-9][0-9]?(?:\.[0-9]{1,2})?",
@@ -338,7 +343,7 @@ def _safe_text(value: Any) -> bool:
 
 
 _REQUIRED = {"product", "cycle", "standard_until", "extended_until", "extension", "state", "source_url"}
-_OPTIONAL = {"build", "source_note", "limited_after"}
+_OPTIONAL = {"build", "source_note", "limited_after", "support_options"}
 
 
 def _validate_source(source: dict[str, Any]) -> None:
@@ -374,6 +379,19 @@ def _validate_source(source: dict[str, Any]) -> None:
             raise _Invalid("Неверная базовая сборка Windows.")
         if "source_note" in r and not _safe_text(r["source_note"]):
             raise _Invalid("Неверное пояснение к срокам поддержки.")
+        options = r.get("support_options", {})
+        if not isinstance(options, dict) or options and product != "rhel" or set(options) - rhel.PROGRAMS.keys():
+            raise _Invalid("Неверные программы поддержки выпуска.")
+        if options and r["extension"] != "entitlement":
+            raise _Invalid("Программы поддержки требуют подтверждения подписки.")
+        for name, option in options.items():
+            if (not isinstance(option, dict) or set(option) != {"until", "source_url"}
+                    or option["source_url"] not in (rhel.LEGACY_URL, rhel.POLICY_URL)):
+                raise _Invalid("Неверные условия программы поддержки.")
+            if option["until"] is not None:
+                _date(option["until"])
+            elif name != "ll":
+                raise _Invalid("Отсутствует срок программы поддержки.")
         standard, extended, limited_after = r["standard_until"], r["extended_until"], r.get("limited_after")
         for value in (standard, extended, limited_after):
             if value is not None:
@@ -440,6 +458,12 @@ def collect(fetch: Callable[[str], bytes]) -> dict[str, Any]:
                 source["records"] = _api_records(product, raw, stamp.date().isoformat(), ubuntu)
             else:
                 source["records"] = _vendor_records(product, raw)
+            if product == "rhel":
+                try:
+                    source["records"] = rhel.enrich_rhel(source["records"], download(rhel.RELEASES_URL),
+                        download(rhel.LEGACY_URL), stamp.date(), policy_raw=download(rhel.POLICY_URL))
+                except rhel.InvalidRhel as exc:
+                    raise _Invalid(str(exc)) from exc
             _validate_source(source)
         except (ValueError, KeyError, TypeError, csv.Error, IndexError) as exc:
             source["records"] = []

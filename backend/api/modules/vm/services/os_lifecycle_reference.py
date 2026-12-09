@@ -59,7 +59,7 @@ def download(db: Session, handle: JobHandle, http_factory: Callable[[], httpx.Cl
     with (
         tempfile.TemporaryDirectory(prefix="os-lifecycle-") as directory,
         (http_factory() if http_factory else httpx.Client(
-            follow_redirects=False, **client_options(load_proxy(db).url_for("updates"))
+            follow_redirects=False, headers={"User-Agent": "STools-lifecycle/1", "Accept": "text/html,application/json"}, **client_options(load_proxy(db).url_for("updates"))
         )) as client,
     ):
         transport = ReferenceTransport(client, handle, Path(directory))

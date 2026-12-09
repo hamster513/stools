@@ -9,7 +9,7 @@ from api.modules.assets.core.lifecycle_identity import inventory_identity
 from api.modules.assets.core.matching import Observed
 
 
-def backfill_os_identities(conn: Connection) -> None:
+def backfill_os_identities(conn: Connection, *, rebuild: bool = False) -> None:
     # Keep the SQL independent of later ORM schema changes. Old rows may have
     # an unmapped product even when inventory did supply an OS release.
     cursor = 0
@@ -17,8 +17,8 @@ def backfill_os_identities(conn: Connection) -> None:
         ids = list(conn.scalars(text("""
             SELECT a.id FROM asset a LEFT JOIN asset_os_lifecycle_identity i ON i.asset_id = a.id
             WHERE a.id > :cursor AND (a.merged_into IS NULL OR i.asset_id IS NOT NULL)
-              AND i.version_reported IS NULL ORDER BY a.id LIMIT 500 FOR KEY SHARE OF a
-        """), {"cursor": cursor}))
+              AND (:rebuild OR i.version_reported IS NULL) ORDER BY a.id LIMIT 500 FOR UPDATE OF a
+        """), {"cursor": cursor, "rebuild": rebuild}))
         if not ids:
             return
         rows: dict[int, list[Observed]] = defaultdict(list)
@@ -36,7 +36,7 @@ def backfill_os_identities(conn: Connection) -> None:
             SELECT * FROM unnest(CAST(:ids AS integer[]), CAST(:products AS text[]),
                                  CAST(:keys AS text[]), CAST(:reported AS boolean[]))
             ON CONFLICT (asset_id) DO UPDATE SET product=excluded.product, key=excluded.key,
-                version_reported=excluded.version_reported WHERE i.version_reported IS NULL
-        """), {"ids": ids, "products": [p for p, _, _ in matches], "keys": [k for _, k, _ in matches],
+                version_reported=excluded.version_reported WHERE :rebuild OR i.version_reported IS NULL
+        """), {"ids": ids, "rebuild": rebuild, "products": [p for p, _, _ in matches], "keys": [k for _, k, _ in matches],
                 "reported": [report is not None for _, _, report in matches]})
         cursor = ids[-1]

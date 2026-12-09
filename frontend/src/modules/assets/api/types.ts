@@ -265,6 +265,9 @@ export interface AssetLinks {
 
 export interface AssetDetail extends AssetItem {
   os_lifecycle?: {
+    reason_code?: string | null; reason?: string | null; catalog_error?: string | null
+    identified_product?: string | null; identified_release?: string | null; program?: string | null
+    support_options?: Record<string, { until: string | null; source_url: string }> | null
     status: OsSupport; product: string | null; cycle: string | null; standard_until: string | null
     extended_until: string | null; limited_after: string | null; source_url: string | null; source_note: string | null
     extension: 'none' | 'entitlement' | 'limited' | null; confirmed: boolean | null; covered_until: string | null

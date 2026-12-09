@@ -70,6 +70,7 @@ def apply_catalog(db: Session, catalog: dict[str, Any]) -> dict[str, Any]:
         for record in data["records"]:
             product, cycle = record["product"], record["cycle"]
             values = {k: record.get(k) for k in ("extension", "state", "source_note", "source_url", "build")}
+            values["support_options"] = record.get("support_options", {})
             for key in ("standard_until", "extended_until", "limited_after"):
                 values[key] = dt.date.fromisoformat(record[key]) if record.get(key) else None
             release = existing.get((product, cycle))
