@@ -6,6 +6,7 @@ from secrets import compare_digest
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 from api.db.models import AccessGroup, AccessMembership, AccessRoleLevel, AppUser
 from api.deps import get_current_user, get_db
 from api.platform.services.access import access_for, allows
+from api.routers import irp_vm_feed as feed
 from api.routers.irp_enrichment import EnrichmentRequest, EnrichmentResult, enrich
 from api.routers.irp_owners import OwnersRequest, OwnersResponse, asset_owners
 from api.routers.irp_software import AssetSearchRequest, AssetSearchResponse, search_assets
@@ -103,13 +105,26 @@ class EnrichmentResponse(BaseModel):
 
 
 class _EnrichmentRoute(APIRoute):
+    require_feed = False
+
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handle = super().get_route_handler()
 
         async def authenticate(request: Request) -> Response:
             # FastAPI's handler decodes JSON before it resolves route dependencies.
-            request.state.irp_enrichment_scopes = _service_scopes(await BEARER(request), get_settings())
-            response = await handle(request)
+            settings = get_settings()
+            scopes = _service_scopes(await BEARER(request), settings)
+            request.state.irp_enrichment_scopes = scopes
+            if self.require_feed:
+                if "vm_findings" not in scopes:
+                    raise HTTPException(403, "vm_findings_scope_required")
+                request.state.feed_settings = settings
+            try:
+                response = await handle(request)
+            except RequestValidationError:
+                if self.require_feed:
+                    raise HTTPException(422, "invalid_request") from None
+                raise
             response.headers.update(NO_STORE)
             return response
 
@@ -141,3 +156,25 @@ def asset_search(request: Request, payload: AssetSearchRequest, db: Session = De
 
 
 router.include_router(service_router)
+
+
+class _FeedRoute(_EnrichmentRoute):
+    require_feed = True
+
+
+feed_router = APIRouter(route_class=_FeedRoute, dependencies=[Depends(BEARER)], responses=feed.ERRORS)
+
+
+@feed_router.post("/vm-findings", response_model=feed.Page)
+def vm_findings(request: Request, payload: feed.Start | feed.Continue) -> Response:
+    """Read an immutable snapshot. Requires the explicit vm_findings scope."""
+    return feed.page(payload, request.state.feed_settings)
+
+
+@feed_router.post("/vm-finding-details", response_model=feed.Details)
+def vm_finding_details(request: Request, payload: feed.DetailRequest) -> Response:
+    """Read ordered contexts from the specified snapshot with vm_findings."""
+    return feed.details(payload, request.state.feed_settings)
+
+
+router.include_router(feed_router)

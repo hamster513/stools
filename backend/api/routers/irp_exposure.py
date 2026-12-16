@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from ipaddress import ip_address
@@ -250,7 +250,7 @@ LEFT JOIN LATERAL (
                     THEN parsed.internal END AS internal
     ) AS ips
     WHERE roster.valid AND ips.external IS NOT NULL AND (
-           ips.external = ANY(CAST(:outside AS inet[]))
+           :all_publications OR ips.external = ANY(CAST(:outside AS inet[]))
         OR ips.internal = ANY(CAST(:inside AS inet[]))
         OR lower(rtrim(btrim(p.value->>'name'), '.')) = :name
     )
@@ -261,12 +261,13 @@ LEFT JOIN LATERAL (
 
 def _publication_rows(
     db: Session, snapshot: NettraceSnapshot, outside: set[str], inside: set[str], name: str | None,
+    *, all_publications: bool = False,
 ) -> Iterator[dict[str, Any]]:
     if not 0 <= snapshot.device_count <= DEVICE_LIMIT:
         raise UnusableSnapshot()
     params = {
         "snapshot_id": snapshot.id, "device_count": snapshot.device_count, "device_limit": DEVICE_LIMIT + 1,
-        "outside": sorted(outside), "inside": sorted(inside), "name": name,
+        "outside": sorted(outside), "inside": sorted(inside), "name": name, "all_publications": all_publications,
     }
     rows = db.execute(PUBLICATIONS.execution_options(yield_per=32), params).mappings()
     for row in rows:
@@ -275,7 +276,11 @@ def _publication_rows(
         if row["external"] is not None:
             yield dict(row)
 
-def exposure(db: Session, kind: str, value: str) -> tuple[ExposureStatus, dict[str, Any], datetime | None]:
+PublicationLookup = Callable[[set[str], set[str], str | None], Iterator[dict[str, Any]]]
+
+
+def exposure(db: Session, kind: str, value: str, *, lookup: PublicationLookup | None = None,
+             ) -> tuple[ExposureStatus, dict[str, Any], datetime | None]:
     if kind not in {"ip", "host", "domain"}:
         return "not_configured", {}, None
 
@@ -311,7 +316,9 @@ def exposure(db: Session, kind: str, value: str) -> tuple[ExposureStatus, dict[s
             displayed_keys = set()
             target_ips = set()
             requested_name = _publication_name(value) if kind != "ip" else None
-            for row in _publication_rows(db, snapshot, outside, inside, requested_name):
+            rows = (lookup(outside, inside, requested_name) if lookup is not None
+                    else _publication_rows(db, snapshot, outside, inside, requested_name))
+            for row in rows:
                 external, internal = row["external"], row["internal"]
                 name = _publication_name(row["name"])
                 view = _publication_view(external, name, row, snapshot.collected_at)

@@ -1,0 +1,1037 @@
+{
+  "components": {
+    "schemas": {
+      "Component": {
+        "properties": {
+          "evidence": {
+            "maxLength": 500,
+            "title": "Evidence",
+            "type": "string"
+          },
+          "fixed_version": {
+            "anyOf": [
+              {
+                "maxLength": 150,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixed Version"
+          },
+          "installed_version": {
+            "anyOf": [
+              {
+                "maxLength": 150,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed Version"
+          },
+          "product": {
+            "maxLength": 250,
+            "minLength": 1,
+            "title": "Product",
+            "type": "string"
+          }
+        },
+        "required": [
+          "product",
+          "installed_version",
+          "fixed_version",
+          "evidence"
+        ],
+        "title": "Component",
+        "type": "object"
+      },
+      "Continue": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Cursor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cursor"
+        ],
+        "title": "Continue",
+        "type": "object"
+      },
+      "Coverage": {
+        "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "inventory_checked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inventory Checked"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "scan_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan At"
+          },
+          "scan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Id"
+          },
+          "scan_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Status"
+          },
+          "source": {
+            "enum": [
+              "vm",
+              "sbom"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "time_source": {
+            "title": "Time Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "source",
+          "observed_at",
+          "time_source",
+          "complete",
+          "reason",
+          "scan_at",
+          "scan_id"
+        ],
+        "title": "Coverage",
+        "type": "object"
+      },
+      "Detail": {
+        "additionalProperties": true,
+        "properties": {
+          "asset": {
+            "additionalProperties": true,
+            "title": "Asset",
+            "type": "object"
+          },
+          "components": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Components"
+          },
+          "cve_context": {
+            "additionalProperties": true,
+            "title": "Cve Context",
+            "type": "object"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "finding_status": {
+            "title": "Finding Status",
+            "type": "string"
+          },
+          "floor": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Floor",
+            "type": "integer"
+          },
+          "key": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Missing",
+            "type": "array"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Reasons",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "risk_view": {
+            "additionalProperties": true,
+            "title": "Risk View",
+            "type": "object"
+          },
+          "service_exposed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Exposed"
+          },
+          "status": {
+            "const": "ok",
+            "title": "Status",
+            "type": "string"
+          },
+          "vector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector"
+          }
+        },
+        "required": [
+          "key",
+          "status",
+          "revision",
+          "floor",
+          "reasons",
+          "missing",
+          "asset",
+          "description",
+          "cve_context",
+          "finding_status",
+          "evidence",
+          "risk_view",
+          "service_exposed",
+          "vector"
+        ],
+        "title": "Detail",
+        "type": "object"
+      },
+      "DetailRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "keys": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Keys",
+            "type": "array"
+          },
+          "snapshot_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Snapshot Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "keys"
+        ],
+        "title": "DetailRequest",
+        "type": "object"
+      },
+      "Details": {
+        "properties": {
+          "contract_version": {
+            "const": "1.2",
+            "default": "1.2",
+            "title": "Contract Version",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Detail"
+                },
+                {
+                  "$ref": "#/components/schemas/Missing"
+                }
+              ]
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "items"
+        ],
+        "title": "Details",
+        "type": "object"
+      },
+      "FeedError": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "FeedError",
+        "type": "object"
+      },
+      "Finding": {
+        "additionalProperties": true,
+        "properties": {
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "component_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Component Count"
+          },
+          "components": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Component"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Components"
+          },
+          "components_truncated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Components Truncated"
+          },
+          "components_unknown_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Components Unknown Reason"
+          },
+          "confidential_data": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidential Data"
+          },
+          "criticality": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Criticality"
+          },
+          "cve": {
+            "pattern": "^CVE-[0-9]{4}-[0-9]{4,20}$",
+            "title": "Cve",
+            "type": "string"
+          },
+          "cvss": {
+            "anyOf": [
+              {
+                "maximum": 10.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cvss"
+          },
+          "epss": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epss"
+          },
+          "evidence": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "fqdn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fqdn"
+          },
+          "host": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]+$",
+            "title": "Host",
+            "type": "string"
+          },
+          "internet_access": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Internet Access"
+          },
+          "ip": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ip"
+          },
+          "kev": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kev"
+          },
+          "key": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "mapping": {
+            "enum": [
+              "matched",
+              "unmatched",
+              "ambiguous"
+            ],
+            "title": "Mapping",
+            "type": "string"
+          },
+          "model_version": {
+            "title": "Model Version",
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "os": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Os"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "risk": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Risk",
+            "type": "integer"
+          },
+          "risk_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Risk Until"
+          },
+          "source": {
+            "enum": [
+              "vm",
+              "sbom"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "enum": [
+                "vm",
+                "sbom"
+              ],
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "stored_model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Model Version"
+          },
+          "time_source": {
+            "enum": [
+              "import",
+              "sbom_scan"
+            ],
+            "title": "Time Source",
+            "type": "string"
+          },
+          "zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zone"
+          },
+          "zone_marked": {
+            "title": "Zone Marked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "asset_id",
+          "mapping",
+          "host",
+          "ip",
+          "cve",
+          "source",
+          "sources",
+          "status",
+          "observed_at",
+          "revision",
+          "risk",
+          "level",
+          "cvss",
+          "epss",
+          "kev",
+          "published",
+          "zone_marked",
+          "model_version",
+          "stored_model_version",
+          "time_source",
+          "fqdn",
+          "addresses",
+          "zone",
+          "internet_access",
+          "confidential_data",
+          "criticality",
+          "os",
+          "risk_until",
+          "evidence"
+        ],
+        "title": "Finding",
+        "type": "object"
+      },
+      "Missing": {
+        "properties": {
+          "key": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "status": {
+            "const": "not_found",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "status"
+        ],
+        "title": "Missing",
+        "type": "object"
+      },
+      "Page": {
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "title": "As Of",
+            "type": "string"
+          },
+          "complete": {
+            "const": true,
+            "default": true,
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "contract_version": {
+            "const": "1.2",
+            "default": "1.2",
+            "title": "Contract Version",
+            "type": "string"
+          },
+          "coverage": {
+            "items": {
+              "$ref": "#/components/schemas/Coverage"
+            },
+            "title": "Coverage",
+            "type": "array"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "source_states": {
+            "additionalProperties": true,
+            "title": "Source States",
+            "type": "object"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "as_of",
+          "expires_at",
+          "source_states",
+          "items",
+          "coverage",
+          "next_cursor"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
+      "Start": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "Start",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "STools VM findings for TheWASP",
+    "version": "1.2"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/integrations/irp/v1/vm-finding-details": {
+      "post": {
+        "description": "Read ordered contexts from the specified snapshot with vm_findings.",
+        "operationId": "vm_finding_details_api_integrations_irp_v1_vm_finding_details_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DetailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Details"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "Service Bearer missing or invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "vm_findings scope required or Origin rejected"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "snapshot_expired — restart with limit"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "Request or result too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "Invalid request or cursor"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "Service authentication or snapshot unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Vm Finding Details",
+        "tags": [
+          "TheWASP integration"
+        ]
+      }
+    },
+    "/api/integrations/irp/v1/vm-findings": {
+      "post": {
+        "description": "Read an immutable snapshot. Requires the explicit vm_findings scope.",
+        "operationId": "vm_findings_api_integrations_irp_v1_vm_findings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Start"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Continue"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "Service Bearer missing or invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "vm_findings scope required or Origin rejected"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "snapshot_expired — restart with limit"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "Request or result too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "Invalid request or cursor"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            },
+            "description": "Service authentication or snapshot unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Vm Findings",
+        "tags": [
+          "TheWASP integration"
+        ]
+      }
+    }
+  }
+}

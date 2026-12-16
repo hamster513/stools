@@ -51,15 +51,16 @@ from api.modules.siem.hunting.dispatcher import ensure_hunting_schedules
 from api.modules.vm.services.scoring import ensure_vm_rescored
 from api.origin import OriginMiddleware
 from api.platform import router as settings_router
+from api.platform.change_analysis.router import router as change_router
 from api.platform.diagnostics.router import router as diagnostics_router
 from api.platform.findings.expiry import ensure_platform_schedules
 from api.platform.findings.router import router as findings_router
 from api.platform.scheduler import Scheduler
-from api.platform.change_analysis.router import router as change_router
 from api.platform.search.router import router as search_router
 from api.platform.services.access import ensure_builtin
 from api.rbac import require_access
 from api.routers import auth, irp_integration, oidc
+from api.routers.irp_vm_feed import NoStore
 from api.settings import get_settings
 
 #: Планировщик платформы (api/platform/scheduler.py): один на процесс, живёт между стартом и остановкой.
@@ -84,13 +85,15 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     from api.collector_routes import spawn
     from api.modules.vm.services.trends.analyze import resume_pending
     spawn(resume_pending)
-    from api.modules.vm.services import host_sbom_worker
+    from api.modules.vm.services import host_sbom_worker, irp_feed_store
     stop_host_sbom = host_sbom_worker.start(get_sessionmaker(), get_settings().data_dir)
+    stop_vm_feed = irp_feed_store.start(get_sessionmaker(), get_settings())
     from api.platform.search.index_worker import start as start_search_index
     stop_search = start_search_index(get_sessionmaker(), get_settings().data_dir)
     try:
         yield
     finally:
+        stop_vm_feed()
         stop_search()
         stop_host_sbom()
         scheduler.stop()
@@ -113,6 +116,7 @@ def create_app() -> FastAPI:
     app.add_middleware(AuditMiddleware)
     #: Последней — значит, снаружи всех остальных.
     app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(NoStore)
     if settings.request_timing_enabled:
         from api.platform.request_timing import RequestTimingMiddleware
         app.add_middleware(RequestTimingMiddleware)
