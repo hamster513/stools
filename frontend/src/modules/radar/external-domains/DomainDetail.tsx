@@ -5,6 +5,8 @@ import { X } from 'lucide-react'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { Link, useRouter } from '@/lib/router'
+import { DossierGraphLink } from '../DossierGraphLink'
+import { isDiagnosticRadar } from '@/lib/radarScope'
 import { useCan } from '@/lib/can'
 import { ApplicationPaths } from '../ApplicationPaths'
 import { day, when, TABS, TLS, SCAN, ISSUES, techEmpty, domainHref, reportReasons, type Tab } from './model'
@@ -32,12 +34,14 @@ function Overview({ item, onTab }: { item: Domain; onTab: (tab: Tab) => void }) 
 }
 export function DomainDetail({ name, initial, tab, onTab, onClose }: { name: string; initial?: Domain; tab: Tab; onTab: (tab: Tab) => void; onClose: () => void }) {
   const { read: assets } = useCan('assets')
+  const { search } = useRouter()
+  const offline = isDiagnosticRadar(search)
   const query = useQuery({ queryKey: ['radar-domain-summary', name], queryFn: () => api.get<Registry>(`/api/radar/external-domains?domain=${encodeURIComponent(name)}`), enabled: !initial })
   const item = initial ?? query.data?.items[0]
   const reports = useQuery({ queryKey: ['radar-domain-latest', name], queryFn: () => api.get<Reports>(`/api/radar/external-domains/${encodeURIComponent(name)}/latest`), enabled: ['technologies', 'tls'].includes(tab) })
   return <article className="min-w-0 bg-surface" aria-label={`Домен ${name}`}>
     <header className="sticky top-0 z-10 border-b border-grid bg-surface px-4 pt-4"><div className="flex items-start gap-3"><div className="min-w-0 flex-1"><h2 className="break-all text-lg font-semibold">{name}</h2><p className="mt-1 text-xs text-text-secondary">{item ? `${SCAN[item.scan_state] ?? item.scan_state} · ${when(item.last_scanned_at)}` : 'Загрузка…'}</p></div><button aria-label="Закрыть карточку домена" className="rounded p-1 text-text-secondary hover:bg-row-hover focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={onClose}><X size={20} /></button></div>
-      <div className="my-3 flex flex-wrap gap-4 text-xs"><WebsiteLink url={`https://${name}`} />{assets && item?.dns_current && <Link className={LINK} to={`/assets/external-domains?domain=${encodeURIComponent(name)}`}>Домен в активах</Link>}</div>
+      <div className="my-3 flex flex-wrap gap-4 text-xs"><DossierGraphLink value={name} domain /><WebsiteLink url={`https://${name}`} />{assets && !offline && item?.dns_current && <Link className={LINK} to={`/assets/external-domains?domain=${encodeURIComponent(name)}`}>Домен в активах</Link>}</div>
       <div role="tablist" aria-label="Данные домена" className="flex gap-4 overflow-x-auto">{Object.entries(TABS).map(([key, title]) => <button key={key} role="tab" id={`domain-tab-${key}`} aria-selected={tab === key} aria-controls={`domain-panel-${key}`} tabIndex={tab === key ? 0 : -1} className={`whitespace-nowrap border-b-2 pb-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${tab === key ? 'border-primary font-semibold text-text' : 'border-transparent text-text-secondary hover:text-text'}`} onClick={() => onTab(key as Tab)} onKeyDown={e => {
         const keys = Object.keys(TABS) as Tab[], index = keys.indexOf(tab)
         const next = e.key === 'ArrowRight' ? keys[(index + 1) % keys.length] : e.key === 'ArrowLeft' ? keys[(index + keys.length - 1) % keys.length] : e.key === 'Home' ? keys[0] : e.key === 'End' ? keys[keys.length - 1] : null

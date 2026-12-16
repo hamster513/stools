@@ -20,9 +20,9 @@ def verified_original(encrypted: str, checksum: str) -> str | None:
     return None
 
 
-def snapshot_document(snapshot: RadarSnapshot) -> dict[str, Any]:
+def snapshot_document(snapshot: RadarSnapshot, *, stored_only: bool = False) -> dict[str, Any]:
     stored = snapshot.document
-    if stored.get('parser_version', 0) < PARSER_VERSION:
+    if not stored_only and stored.get('parser_version', 0) < PARSER_VERSION:
         source = verified_original(snapshot.original_encrypted, snapshot.sha256)
         if source is not None:
             try:

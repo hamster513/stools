@@ -1,3 +1,4 @@
+import { radarRequestUrl } from '@/lib/radarScope'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, FilterX, Search, Settings } from 'lucide-react'
@@ -80,7 +81,7 @@ export function ExternalDomainsPage() {
   }
   const detail = selected ? <DomainDetail key={selected} name={selected} initial={data?.items.find(i => i.name === selected)} tab={tab} onTab={t => update({ tab: t }, true)} onClose={onClose} /> : null
   return <section className="space-y-3" aria-label="External domains">
-    <header className="flex flex-wrap items-center gap-3"><h1 className="mr-1 text-xl font-semibold">External domains</h1><FiltersButton open={filters.open} onToggle={filters.toggle} count={chips.length} /><ExportButton total={data?.total} disabled={list.isFetching || !data || q !== debouncedQ} href={format => { const p = new URLSearchParams(queryParams); p.delete('offset'); p.delete('limit'); p.set('format', format); return `/api/radar/external-domains/export?${p}` }} />
+    <header className="flex flex-wrap items-center gap-3"><h1 className="mr-1 text-xl font-semibold">External domains</h1><FiltersButton open={filters.open} onToggle={filters.toggle} count={chips.length} /><ExportButton total={data?.total} disabled={list.isFetching || !data || q !== debouncedQ} href={format => { const p = new URLSearchParams(queryParams); p.delete('offset'); p.delete('limit'); p.set('format', format); return radarRequestUrl(`/api/radar/external-domains/export?${p}`, window.location) }} />
       <label className="relative min-w-48 flex-1"><Search size={16} className="pointer-events-none absolute left-3 top-2.5 text-text-secondary" /><input className={`${FIELD} pl-9`} aria-label="Поиск доменов" placeholder="Домен, IP, технология или версия" value={q} onChange={e => update({ q: e.target.value, offset: null }, true)} /></label>
       {(chips.length > 0 || q) && <button className="flex items-center gap-1 text-xs text-text-secondary hover:text-text" onClick={() => update(Object.fromEntries(['q', 'offset', ...Object.keys(FILTERS)].map(k => [k, null])))}><FilterX size={15} />Сбросить</button>}
       <span className="text-xs text-text-secondary" aria-live="polite">{data ? `${data.total} доменов` : 'Загрузка…'}</span>

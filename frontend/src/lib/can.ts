@@ -1,5 +1,6 @@
 import { useMe } from '@/api/auth'
 import { useRouter } from '@/lib/router'
+import { isDiagnosticRadar, isRadarPath } from './radarScope'
 import { AREAS, atLeast, type Access, type Area, type Level } from '@/platform/access/types'
 import { findModule } from '@/platform/modules'
 
@@ -37,17 +38,18 @@ function areaOfPath(path: string): Area | null {
  */
 export function useCan(area?: Area): Can {
   const { data } = useMe()
-  const { path } = useRouter()
+  const { path, search } = useRouter()
   const access: Access | undefined = data?.access
   const target = area ?? areaOfPath(path)
   const level: Level = access && target ? (access[target] ?? 'deny') : 'deny'
   const has = (a: Area, l: Level) => (access ? atLeast(access, a, l) : false)
+  const offline = target === 'radar' && isRadarPath(path) && isDiagnosticRadar(search)
   return {
     area: target,
     level,
     read: target ? has(target, 'read') : false,
-    write: target ? has(target, 'write') : false,
-    admin: target ? has(target, 'admin') : false,
+    write: target && !offline ? has(target, 'write') : false,
+    admin: target && !offline ? has(target, 'admin') : false,
     platform: { read: has('platform', 'read'), admin: has('platform', 'admin') },
     anyRead: MODULE_AREAS.some((a) => has(a, 'read')),
     anyWrite: MODULE_AREAS.some((a) => has(a, 'write')),

@@ -17,6 +17,7 @@ import {
   type AnchorHTMLAttributes,
   type ReactNode,
 } from 'react'
+import { radarNavigationUrl } from './radarScope'
 
 interface RouterValue {
   path: string
@@ -40,6 +41,7 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const navigate = useCallback((to: string, opts?: { replace?: boolean }) => {
+    to = radarNavigationUrl(to, window.location.pathname, window.location.search)
     if (opts?.replace) {
       window.history.replaceState({}, '', to)
     } else {
@@ -93,10 +95,11 @@ interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'
 }
 
 export function Link({ to, children, onNavigate, ...rest }: LinkProps) {
-  const { navigate } = useRouter()
+  const { navigate, path, search } = useRouter()
+  const href = radarNavigationUrl(to, path, search)
   return (
     <a
-      href={to}
+      href={href}
       {...rest}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return

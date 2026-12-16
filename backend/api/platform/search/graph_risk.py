@@ -26,7 +26,7 @@ def _count(n: int, one: str, many: str) -> str:
 def _host_risks(db: Session, ids: set[int], *, include_vm: bool) -> dict[int, GraphRisk]:
     levels = load_settings(db).weights.levels
     risks = {}
-    scores = host_risk_scores(ids, levels.critical, include_vm=include_vm, counts=levels)
+    scores = host_risk_scores(ids, levels.critical, include_vm=include_vm, counts=levels, as_of=db.info.get("radar_as_of"))
     for row in db.execute(scores):
         if row.eol:
             reason = f"EoL · поддержка ОС завершена · риск {'≥ ' if not include_vm else ''}{row.score}"

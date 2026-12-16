@@ -17,7 +17,7 @@ function hostViewId(node: GraphNode) {
   const asset = roleHost(node)
   if (asset) return asset.id
   // Only a listener belongs to the nginx snapshot. An upstream can cite the very same configuration.
-  const snapshot = node.kind === 'proxy' && node.row?.href.match(/^\/radar\/nginx\/([1-9]\d*)$/)
+  const snapshot = node.kind === 'proxy' && node.row?.href.split('?')[0].match(/^\/radar\/nginx\/([1-9]\d*)$/)
   return snapshot ? 'radar:nginx-host:' + snapshot[1] : node.id
 }
 

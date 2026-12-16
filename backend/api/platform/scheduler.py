@@ -194,6 +194,7 @@ def tick(db: Session, now: dt.datetime, *, period_s: float = 60, tz: str = "UTC"
         if queued:
             from fastapi import HTTPException
 
+            from api.platform.radar_bundle.runtime import RadarReadOnly
             from api.platform.sync_queue.catalog import resolve
             from api.platform.sync_queue.service import enqueue, schedule_failure
             try:
@@ -204,6 +205,9 @@ def tick(db: Session, now: dt.datetime, *, period_s: float = 60, tz: str = "UTC"
                 sched.next_run_at = nxt
                 db.commit()
                 started.append(run.id)
+            except RadarReadOnly:
+                # Keep the due schedule and its last run for resumption after restoring the live Radar.
+                db.rollback()
             except HTTPException as exc:
                 db.rollback()
                 sched = db.get(PlatformSchedule, schedule_id)

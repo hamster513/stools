@@ -12,7 +12,7 @@ export function roleAddress(node: GraphNode, root?: Pick<GraphNode, 'id' | 'titl
 
   // Local addresses identify different endpoints on different nginx hosts.
   if (ip.startsWith('127.') || ip.startsWith('169.254.') || ip === '::1' || /^fe[89ab][0-9a-f]:/.test(ip)) {
-    const scope = node.row.href.match(/^\/radar\/nginx\/([1-9]\d*)$/)?.[1]
+    const scope = node.row.href.split('?')[0].match(/^\/radar\/nginx\/([1-9]\d*)$/)?.[1]
     if (!scope) return
     return { id: `radar:ip:${ip}@nginx:${scope}`, ip }
   }

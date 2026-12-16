@@ -1,4 +1,5 @@
 import { queuedPost } from '../platform/syncQueue/client.ts'
+import { radarRequestUrl } from '../lib/radarScope.ts'
 /**
  * Тонкая обёртка над fetch. Все запросы идут с cookie сессии и разбирают
  * ошибку контракта {"detail": "текст"} в понятное исключение.
@@ -33,7 +34,8 @@ export function formatDetail(detail: unknown): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const url = typeof window === 'undefined' ? path : radarRequestUrl(path, window.location)
+  const res = await fetch(url, {
     ...init,
     credentials: 'include',
     headers: {

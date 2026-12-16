@@ -7,7 +7,6 @@ from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from api.db.base import get_db
 from api.db.models import AppUser
 from api.deps import get_current_user
 from api.modules.assets.core.external_dns import fqdn
@@ -22,9 +21,10 @@ from api.modules.assets.services.external_domains import (
 )
 from api.modules.radar.external_domains import Filters, external_domain_rows
 from api.platform.export import Column, export_response
+from api.platform.radar_bundle.runtime import radar_db
 
 router = APIRouter(prefix='/external-domains', tags=['radar'])
-Database = Annotated[Session, Depends(get_db)]
+Database = Annotated[Session, Depends(radar_db)]
 DomainFilters = Annotated[Filters, Depends()]
 
 
@@ -34,7 +34,7 @@ def domains(db: Database, filters: DomainFilters,
     rows, facets = external_domain_rows(db, filters)
     page = rows[offset:offset + limit]
     details = inventory_details(db, [row['name'] for row in page], include_sources=True)
-    return {'total': len(rows), 'facets': facets, 'sync': sync_status(db),
+    return {'total': len(rows), 'facets': facets, 'sync': None if db.info.get('radar_package') else sync_status(db),
             'items': [{**details[row['name']], **row} for row in page]}
 
 
@@ -65,7 +65,7 @@ def export_domains(db: Database, filters: DomainFilters, format: str = 'csv'):
 def collection_status(db: Database):
     rows = db.scalars(select(ScanImport).order_by(ScanImport.id.desc()).limit(10))
     return {'domains': db.scalar(select(func.count()).select_from(Domain)),
-            'scanner_available': all((collection.ROOT / name).is_file() for name in collection.FILES),
+            'scanner_available': not db.info.get('radar_package') and all((collection.ROOT / name).is_file() for name in collection.FILES),
             'imports': [{'id': row.id, 'filename': row.filename, 'imported_at': row.imported_at,
                          'imported_by': row.imported_by, 'bundle_id': row.bundle_id} for row in rows]}
 

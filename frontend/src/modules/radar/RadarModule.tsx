@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { DossierGraphLink } from './DossierGraphLink'
+import { RadarDataset } from './RadarDataset'
 import { Cable, Globe, List, Network, Radar, Server, Settings, type LucideIcon } from 'lucide-react'
 import { AppShell } from '@/components/layout/AppShell'
 import { Button } from '@/components/ui/Button'
@@ -61,13 +62,13 @@ export function RadarModule() {
     })}</nav>
     {write && <Link to="/settings/radar" title="Настройки Радара" aria-label="Настройки Радара" className="m-1 mt-3 flex items-center gap-2 border-t border-grid px-2.5 py-3 text-sm text-text-secondary hover:text-text"><Settings size={16} /><span className="hidden sm:inline">Настройки</span></Link>}
   </aside>}>
-    <div className="h-full min-h-0 overflow-auto p-4 md:p-6"><div className={section.to === '/radar/domains' ? 'space-y-4' : 'mx-auto max-w-7xl space-y-4'}>
+    <RadarDataset><div className="h-full min-h-0 overflow-auto p-4 md:p-6"><div className={section.to === '/radar/domains' ? 'space-y-4' : 'mx-auto max-w-7xl space-y-4'}>
       {!nginx && section.to !== '/radar/domains' && <h1 className="text-xl font-semibold">{scanHosts ? 'Хосты ScanFactory' : section.label}</h1>}
       {scanHosts ? <ScanFactoryPage /> : nginx ? <SnapshotPage key={nginx[1]} id={Number(nginx[1])} />
         : check ? <InternetPublication key={path} device={Number(check[1])} index={Number(check[2])} />
         : section.to === '/radar/domains' ? <DomainsPage />
         : section.to === '/radar/nginx' ? <ServersPage /> : section.to === '/radar/nettrace' ? <NettracePage />
         : <PathsPage key={section.to} section={section.to} />}
-    </div></div>
+    </div></div></RadarDataset>
   </AppShell>
 }

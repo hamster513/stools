@@ -58,7 +58,10 @@ export function SearchPage() {
   const search = useSearch(lookup)
   const data = search.data
   const dossier = data?.dossier
-  const mode = view?.mode ?? (dossier?.external_access ? 'graph' : 'dossier')
+  const packageId = data?.radar_package ?? (lookup?.radar_package === 'live' ? undefined : lookup?.radar_package)
+  const canShowChanges = !packageId && dossier?.entity.id.startsWith('host:')
+  const mode = view?.mode === 'changes' && !canShowChanges ? 'graph'
+    : view?.mode ?? (dossier?.external_access ? 'graph' : 'dossier')
   function go(next: View, replace = false) {
     const handle = 'platform-search:' + crypto.getRandomValues(new Uint32Array(2)).join('-')
     writeViewState(client, handle, owner, next)
@@ -75,7 +78,7 @@ export function SearchPage() {
     go({ lookup: input, page: { filters: {}, offset: 0 } })
   }
   function openLookup(input: SearchInput) { go({ lookup: input, nested: true }) }
-  function open(entity: Entity) { openLookup({ query: entity.title, kind: entity.kind, entity_id: entity.id }) }
+  function open(entity: Entity) { openLookup({ query: entity.title, kind: entity.kind, entity_id: entity.id, radar_package: packageId }) }
   function setMode(mode: Mode) { if (view) go({ ...view, mode }, true) }
   const groups = data?.groups.filter(g => g.items.length) ?? []
   return <div className="h-full overflow-y-auto p-4 sm:p-6"><div className={`mx-auto w-full min-w-0 space-y-6 ${dossier && !view?.page && mode === 'graph' ? '' : 'max-w-7xl'}`}>
@@ -85,8 +88,13 @@ export function SearchPage() {
     {view?.nested && <button onClick={() => window.history.back()} className="inline-flex items-center gap-1 text-sm text-primary hover:underline"><ArrowLeft size={14} aria-hidden />Назад к результату</button>}
     {view?.page && dossier && <section className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-grid py-3">
       <ObjectIcon kind={dossier.entity.kind} /><span className="text-sm">{TYPES[dossier.entity.kind]} · <strong>{dossier.entity.title}</strong></span>
-      <Button onClick={() => openLookup(view.lookup)}>Открыть досье и граф</Button>
+      <Button onClick={() => openLookup({ ...view.lookup, radar_package: packageId })}>Открыть досье и граф</Button>
     </section>}
+    {view && data?.matching_radar_package && <section className="flex flex-wrap items-center gap-3 border-y border-grid py-3">
+      <span>Совпадение в диагностическом срезе Радара</span>
+      <Button onClick={() => go({ lookup: { ...view.lookup, radar_package: data.matching_radar_package! }, nested: true, mode: 'graph' })}>Открыть срез</Button>
+    </section>}
+    {packageId && <p className="text-sm text-text-secondary">Диагностический срез Радара · Только чтение</p>}
     {view?.page && <IndexResults query={view.lookup.query} page={view.page} onPage={(page, replace) => go({ ...view, page }, replace)} onOpen={openLookup} />}
     {view && search.isError && <section><h2 className="mb-2 font-medium">Поиск объекта для досье</h2><ErrorState message={search.error.message} onRetry={() => { void search.refetch() }} /></section>}
     {view && search.isPending && <p role="status" className="text-sm text-text-secondary">Собираем досье из доступных источников…</p>}
@@ -100,16 +108,16 @@ export function SearchPage() {
         {data.has_more && <p className="text-xs text-text-secondary">Показаны первые 20 объектов. Уточните домен, UPN или SID.</p>}
       </section>}
       {dossier && !view.page && <>
-        <section className="border-y border-grid py-4"><div className="flex flex-wrap items-baseline gap-3"><ObjectIcon kind={dossier.entity.kind} /><span className="text-xs text-text-secondary">{TYPES[dossier.entity.kind]}</span><h2 className="break-all text-lg font-semibold">{dossier.entity.title}</h2><Link to={dossier.entity.href} className="text-xs text-primary hover:underline">Открыть источник ↗</Link></div>
+        <section className="border-y border-grid py-4"><div className="flex flex-wrap items-baseline gap-3"><ObjectIcon kind={dossier.entity.kind} /><span className="text-xs text-text-secondary">{TYPES[dossier.entity.kind]}</span><h2 className="break-all text-lg font-semibold">{dossier.entity.title}</h2>{dossier.entity.href && <Link to={dossier.entity.href} className="text-xs text-primary hover:underline">Открыть источник ↗</Link>}</div>
           <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-sm">{[...(dossier.entity.domain ? [{label:'Домен',value:dossier.entity.domain}] : []),...dossier.entity.facts].map(f => <div key={f.label}><dt className="inline text-text-secondary">{f.label}: </dt><dd className="inline break-all">{f.value}</dd></div>)}</dl>
         </section>
         <div role="group" aria-label="Режим просмотра" className="flex flex-wrap gap-2">
           <Button aria-pressed={mode === 'dossier'} variant={mode === 'dossier' ? 'primary' : 'secondary'} onClick={() => setMode('dossier')}><FileText size={15} />Досье</Button>
-          {dossier.entity.kind === 'host' && <Button aria-pressed={mode === 'changes'} variant={mode === 'changes' ? 'primary' : 'secondary'} onClick={() => setMode('changes')}>Изменения</Button>}
+          {canShowChanges && <Button aria-pressed={mode === 'changes'} variant={mode === 'changes' ? 'primary' : 'secondary'} onClick={() => setMode('changes')}>Изменения</Button>}
           <Button aria-pressed={mode === 'graph'} variant={mode === 'graph' ? 'primary' : 'secondary'} onClick={() => setMode('graph')}><Network size={15} />Граф</Button>
         </div>
-        {mode === 'changes' && dossier.entity.kind === 'host' && <ChangeHistory key={dossier.entity.id} hostId={Number(dossier.entity.id.split(':')[1])} />}
-        <div hidden={mode !== 'graph'}><GraphWorkspace key={dossier.entity.id} dossier={dossier} /></div>
+        {mode === 'changes' && canShowChanges && <ChangeHistory key={dossier.entity.id} hostId={Number(dossier.entity.id.split(':')[1])} />}
+        <div hidden={mode !== 'graph'}><GraphWorkspace key={`${packageId ?? 'live'}:${dossier.entity.id}`} dossier={dossier} packageId={packageId} /></div>
         <div hidden={mode !== 'dossier'} className="space-y-6">
         <DossierSections key={`${dossier.entity.id}:${search.dataUpdatedAt}`} dossier={dossier} onOpen={open} />
         </div>

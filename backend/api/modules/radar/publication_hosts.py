@@ -1,5 +1,6 @@
 """Resolve the destination after NAT using local inventory. Subnets never identify a host."""
-from functools import cache
+from datetime import date
+from functools import lru_cache
 from ipaddress import ip_address
 from typing import Any
 
@@ -46,23 +47,23 @@ def _postgres_sql(statement: Select[Any]) -> str:
     return str(statement.compile(dialect=dialect, compile_kwargs={'literal_binds': True}))
 
 
-@cache
-def _unnamed_eol_sql() -> str:
+@lru_cache(maxsize=64)
+def _unnamed_eol_sql(as_of: date | None) -> str:
     assets = table('named_assets', column('id'), column('name'))
-    eol = eol_asset_ids().subquery()
+    eol = eol_asset_ids(as_of).subquery()
     unnamed = select(assets.c.id).where(assets.c.name.is_(None))
     return _postgres_sql(select(eol.c.asset_id).where(eol.c.asset_id.in_(unnamed)))
 
 
-@cache
-def _sort_scores_sql(critical: int, include_vm: bool) -> str:
-    # Sorting and filtering run before pagination. Dates remain SQL CURRENT_DATE.
+@lru_cache(maxsize=64)
+def _sort_scores_sql(critical: int, include_vm: bool, as_of: date | None) -> str:
     assets = table('named_assets', column('id'))
-    return _postgres_sql(host_risk_scores(select(assets.c.id), critical, include_vm=include_vm))
+    return _postgres_sql(host_risk_scores(select(assets.c.id), critical, include_vm=include_vm, as_of=as_of))
 
 
 def host_ctes(address_query: str, assets_readable: bool, *, critical: int | None = None,
-              include_vm: bool = False, with_alias: bool = False, include_unnamed: bool = False) -> str:
+              include_vm: bool = False, with_alias: bool = False, include_unnamed: bool = False,
+              as_of: date | None = None) -> str:
     # address_query is one of the two application-owned SELECTs. Only local
     # nginx bindings are joined for a reader without access to Assets.
     asset_ctes = _ASSETS if assets_readable else ''
@@ -71,7 +72,7 @@ def host_ctes(address_query: str, assets_readable: bool, *, critical: int | None
     alias_field = " || jsonb_build_object('alias',h.alias)" if with_alias else ''
     scores = score_join = score_field = score_sort = ''
     if critical is not None and assets_readable:
-        scores = f'host_scores AS ({_sort_scores_sql(critical, include_vm)}),'
+        scores = f'host_scores AS ({_sort_scores_sql(critical, include_vm, as_of)}),'
         score_join = "LEFT JOIN host_scores v ON h.source='asset' AND v.asset_id=h.id"
         score_field = """ || CASE WHEN v.asset_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('host_score',v.score) END
                           || CASE WHEN v.eol THEN jsonb_build_object('os_eol',true) ELSE '{}'::jsonb END"""
@@ -84,7 +85,7 @@ def host_ctes(address_query: str, assets_readable: bool, *, critical: int | None
         # nginx fallback for other publications without a named inventory host.
         criteria = ''
         if not include_unnamed:
-            eol_ids = 'SELECT asset_id FROM host_scores WHERE eol' if scores else _unnamed_eol_sql()
+            eol_ids = 'SELECT asset_id FROM host_scores WHERE eol' if scores else _unnamed_eol_sql(as_of)
             criteria = f'WHERE name IS NOT NULL OR id IN ({eol_ids})'
         visible_assets = f'visible_assets AS (SELECT ip,coalesce(name,ip) AS name,alias,id,vip FROM named_assets {criteria}),'
     return f"""
@@ -131,7 +132,8 @@ def host_ctes(address_query: str, assets_readable: bool, *, critical: int | None
 def hosts_by_ip(db: Session, addresses: set[str], assets_readable: bool, *, include_unnamed: bool = False) -> dict:
     if not addresses:
         return {}
-    ctes = host_ctes('SELECT unnest(CAST(:ips AS text[]))', assets_readable, include_unnamed=include_unnamed)
+    ctes = host_ctes('SELECT unnest(CAST(:ips AS text[]))', assets_readable, include_unnamed=include_unnamed,
+                     as_of=db.info.get('radar_as_of'))
     return dict(db.execute(text('WITH ' + ctes + 'SELECT raw,servers FROM publication_hosts'),
                            {'ips': sorted(addresses)}).all())
 
@@ -229,7 +231,7 @@ def enrich_host_risk(db: Session, servers: list[dict[str, Any]], *, include_vm: 
     with_counts = counts and include_vm
     if with_counts or not prescored:
         query = host_risk_scores({h['id'] for h in servers}, levels.critical, include_vm=include_vm,
-                                 counts=levels if with_counts else None)
+                                 counts=levels if with_counts else None, as_of=db.info.get('radar_as_of'))
         scores = {row.asset_id: row for row in db.execute(query)}
         for host in servers:
             row = scores.get(host['id'])

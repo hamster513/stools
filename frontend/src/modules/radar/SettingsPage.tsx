@@ -8,9 +8,14 @@ import { useCan } from '@/lib/can'
 import { useRouter } from '@/lib/router'
 import { ScanFactorySettings } from './ScanFactory'
 import { NettraceSettings } from './NettraceSettings'
+import { RadarDataset } from './RadarDataset'
 import { sendFiles, type Preview, type Snapshot } from './api'
 
 export function RadarSettingsPage() {
+  return <RadarDataset><Settings /></RadarDataset>
+}
+
+function Settings() {
   useScrollToAnchor(true)
   const { write } = useCan('radar')
   const { navigate } = useRouter()

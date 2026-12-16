@@ -38,7 +38,7 @@ def missing_version(asset_id: Any) -> Any:
 
 
 def states_query(as_of: dt.date | None = None) -> Any:
-    day = literal(as_of) if as_of else func.current_date()
+    day = cast(as_of, Date) if as_of else func.current_date()
     r, a, e = LifecycleRelease, LifecycleAlias, LifecycleEntitlement
     program_until = r.support_options[e.program]["until"].as_string()
     program_valid = or_(r.product != "rhel", r.support_options == cast(literal("{}"), JSONB),
@@ -106,14 +106,14 @@ def eol_asset_ids(as_of: dt.date | None = None) -> Any:
 def status_by_asset(db: Session, ids: list[int]) -> dict[int, tuple[str, bool]]:
     if not ids:
         return {}
-    states = states_query().subquery()
+    states = states_query(db.info.get("radar_as_of")).subquery()
     result = db.execute(select(states.c.asset_id, states.c.status, states.c.os_version_missing)
                         .where(states.c.asset_id == any_(literal(ids, type_=ARRAY(Integer)))))
     return {aid: (status, missing) for aid, status, missing in result}
 
 
 def lifecycle_detail(db: Session, asset_id: int, as_of: dt.date | None = None) -> dict[str, Any]:
-    row = db.execute(states_query(as_of).where(Asset.id == asset_id)).mappings().one_or_none()
+    row = db.execute(states_query(as_of or db.info.get("radar_as_of")).where(Asset.id == asset_id)).mappings().one_or_none()
     if not row:
         return {"status": "unknown"}
     result = {k: v.isoformat() if isinstance(v, dt.date) else v for k, v in row.items() if k != "asset_id"}

@@ -18,7 +18,7 @@ function hostFor(node: GraphNode | undefined) {
   const subject = node?.entity ?? node?.row?.target
   return subject?.kind === 'host' && subject.id.startsWith('host:') ? subject : undefined
 }
-export function GraphWorkspace({ dossier }: { dossier: Dossier }) {
+export function GraphWorkspace({ dossier, packageId }: { dossier: Dossier; packageId?: string }) {
   const rootId = dossier.entity.id
   const [loaded, setDossiers] = useState<Record<string, Dossier>>({})
   const dossiers = useMemo(() => ({ [rootId]: dossier, ...loaded }), [rootId, dossier, loaded])
@@ -67,9 +67,9 @@ export function GraphWorkspace({ dossier }: { dossier: Dossier }) {
     try {
       let next = dossiers[entity.id]
       if (!next || (action === 'users' && next.sections.some(s => s.id === 'users' && s.has_more))) {
-        const result = await api.post<SearchResult>('/api/search', { query: entity.title.slice(0, 255) || entity.id, kind: entity.kind, entity_id: entity.id, all_host_users: action === 'users' })
+        const result = await api.post<SearchResult>('/api/search', { query: entity.title.slice(0, 255) || entity.id, kind: entity.kind, entity_id: entity.id, radar_package: packageId, all_host_users: action === 'users' })
         if (!alive.current) return
-        if (!result.dossier || result.dossier.entity.id !== entity.id) throw new Error('Объект больше не доступен в собранных данных или по вашим правам.')
+        if (!result.dossier || result.dossier.entity.id !== entity.id || (result.radar_package ?? undefined) !== packageId) throw new Error('Объект больше не доступен в собранных данных или по вашим правам.')
         next = result.dossier
         setDossiers(cache => ({ ...cache, [entity.id]: next }))
       }

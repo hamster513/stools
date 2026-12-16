@@ -26,17 +26,29 @@ function lookup(value: unknown, assetId?: number): SearchInput | null {
   return ip ? { query: ip, kind: 'ip', radar_address: true } : { query: host, kind: 'host' }
 }
 
-export function dossierGraphUrl(value: unknown, assetId?: number): string | null {
+export function dossierGraphUrl(value: unknown, assetId?: number, domain = false): string | null {
   const request = lookup(value, assetId)
   if (!request) return null
   const params = new URLSearchParams({ view: 'graph', q: request.query })
+  if (domain && request.kind === 'host' && !request.entity_id) params.set('kind', 'domain')
   if (request.entity_id) params.set('asset', String(assetId))
   return '/search?' + params
 }
 
 export function readGraphLookup(params: URLSearchParams): SearchInput | null {
   if (params.get('view') !== 'graph') return null
+  const packageId = params.get('radar_package')
+  if (packageId !== null && packageId !== 'live' && !/^[0-9a-f]{32}$/.test(packageId)) return null
+  const entity = params.get('entity')
+  if (entity !== null) {
+    const query = params.get('q')
+    if (!packageId || !query || query.length > 255 || !/^(?:(host|user|group):[1-9]\d{0,18}|kscgroup:[1-9]\d{0,18}:\d{1,19})$/.test(entity)) return null
+    const kind = entity.startsWith('host:') ? 'host' : entity.startsWith('user:') ? 'user' : 'group'
+    return { query, kind, entity_id: entity, radar_package: packageId }
+  }
   const rawId = params.get('asset')
   if (rawId !== null && (!/^[1-9]\d*$/.test(rawId) || !Number.isSafeInteger(Number(rawId)))) return null
-  return lookup(params.get('q'), rawId === null ? undefined : Number(rawId))
+  const input = lookup(params.get('q'), rawId === null ? undefined : Number(rawId))
+  if (input?.kind === 'host' && !input.entity_id && params.get('kind') === 'domain') input.kind = 'domain'
+  return input && packageId ? { ...input, radar_package: packageId } : input
 }

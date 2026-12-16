@@ -215,7 +215,8 @@ def search(db, payload, access, data_dir: Path):
     q = payload.query.strip()
     if not q or any(ord(c) < 32 for c in q):
         raise HTTPException(422, "Введите идентификатор или имя объекта.")
-    result = SearchResult(query=q)
+    package_id = db.info.get("radar_package")
+    result = SearchResult(query=q, radar_package=package_id)
     if payload.entity_id and payload.entity_id.startswith("kscgroup:"):
         if not allows(access, "ksc", "read"):
             raise HTTPException(403, "Нет доступа к AV.")
@@ -267,7 +268,7 @@ def search(db, payload, access, data_dir: Path):
             else:
                 if kind in ("ip", "name", "host", "domain") and allows(access, "radar", "read"):
                     result.dossier = exposure.radar_dossier(db, access, normalized)
-                if not (payload.radar_address and kind == "ip" and result.dossier):
+                if not package_id and not (payload.radar_address and kind == "ip" and result.dossier):
                     result.groups = lookup(db, normalized, kind, access).groups
     if result.dossier is not None:
         enrich_graph_risks(db, result.dossier, access)

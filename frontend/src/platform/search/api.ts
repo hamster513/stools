@@ -33,8 +33,8 @@ export interface ExposureGraph {
   anchors: string[]
 }
 export interface Dossier { entity: Entity; sections: Section[]; notes: string[]; external_access?: ExposureGraph | null }
-export interface SearchInput { query: string; kind: Kind; entity_id?: string; radar_address?: boolean }
-export interface SearchResult { query: string; matches: Entity[]; dossier: Dossier | null; groups: LookupGroup[]; has_more: boolean; notes: string[] }
+export interface SearchInput { query: string; kind: Kind; entity_id?: string; radar_address?: boolean; radar_package?: string }
+export interface SearchResult { query: string; matches: Entity[]; dossier: Dossier | null; groups: LookupGroup[]; has_more: boolean; notes: string[]; radar_package?: string | null; matching_radar_package?: string | null }
 const searchOptions = { gcTime: 0, retry: false, refetchOnWindowFocus: false } as const
 
 export function useSearch(input: SearchInput | null) {

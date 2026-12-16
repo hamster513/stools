@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { radarNavigationUrl, radarRequestUrl } from '../../../lib/radarScope.ts'
 import { dossierGraphUrl, readGraphLookup, singleIp } from './dossierLink.ts'
 
 function follow(value: string, assetId?: number) {
@@ -27,4 +28,32 @@ test('pools, networks and object names do not identify a single NAT IP', () => {
   for (const raw of ['Any', 'Original', 'NAT_POOL']) assert.equal(singleIp(raw), null)
   assert.equal(readGraphLookup(new URLSearchParams({ q: 'a' })), null)
   assert.equal(readGraphLookup(new URLSearchParams({ view: 'graph', q: 'a', asset: '-8' })), null)
+})
+
+test('Radar links, source IDs, exports and graph expansion keep the original package', () => {
+  const id = '0123456789abcdef'.repeat(2)
+  const scope = '?radar_package=' + id
+  const path = '/radar/paths'
+  const read = (href: string) => readGraphLookup(new URL(href, 'https://stools.example').searchParams)
+  for (const value of ['dns.slice.test', '203.0.113.8']) {
+    const link = radarNavigationUrl(dossierGraphUrl(value)!, path, scope)
+    assert.equal(read(link)?.query, value)
+    assert.equal(read(link)?.radar_package, id)
+  }
+  const asset = radarNavigationUrl('/assets/list?asset=7', path, scope)
+  assert.deepEqual(read(asset), { query: 'host:7', kind: 'host', entity_id: 'host:7', radar_package: id })
+  assert.equal(radarNavigationUrl('/vm/vulns?asset_id=7', path, scope), asset)
+  assert.equal(radarNavigationUrl('/radar/nginx/1', path, scope), '/radar/nginx/1' + scope)
+  assert.equal(radarNavigationUrl('/assets', path, scope), '/assets')
+  assert.equal(read(radarNavigationUrl(dossierGraphUrl('dns.slice.test', undefined, true)!, path, scope))?.kind, 'domain')
+  assert.equal(radarNavigationUrl('/radar/nettrace?device=7', '/assets/list', ''), '/radar/nettrace?device=7&radar_package=live')
+  assert.equal(read(radarNavigationUrl(dossierGraphUrl('edge.test')!, '/radar', ''))?.radar_package, 'live')
+  assert.equal(read('/search?view=graph&q=Operator&entity=user:1&radar_package=' + id)?.entity_id, 'user:1')
+  assert.equal(read('/search?view=graph&q=Operator&entity=user:1'), null)
+  assert.equal(read('/search?view=graph&q=Operator&radar_package=public'), null)
+  assert.equal(radarRequestUrl('/api/radar/external-domains/export?format=csv', { pathname: path, search: scope }),
+    '/api/radar/external-domains/export?format=csv&radar_package=' + id)
+  assert.equal(radarRequestUrl('/api/radar/context', { pathname: path, search: scope }), '/api/radar/context')
+  assert.equal(radarRequestUrl('/api/radar/nettrace/test', { pathname: path, search: '' }),
+    '/api/radar/nettrace/test?radar_package=live')
 })

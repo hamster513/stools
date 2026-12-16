@@ -9,20 +9,25 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from api.crypto import encrypt
-from api.db.base import get_db
 from api.db.models import AppUser
 from api.deps import get_current_user
 from api.modules.assets.models import Asset
-from api.modules.radar.models import RadarServer, RadarSnapshot
 from api.modules.radar.config_upload import is_archive, preview_item, read_configs
+from api.modules.radar.models import RadarServer, RadarSnapshot
 from api.modules.radar.parser import PARSER_VERSION
 from api.modules.radar.snapshot_document import snapshot_document, verified_original
+from api.platform.radar_bundle.runtime import radar_db
 from api.platform.services.access import Access, allows
 from api.platform.sync_queue import service as queue
 from api.rbac import current_access
 from api.settings import get_settings
 
-router = APIRouter(prefix='/api/radar', tags=['radar'])
+router = APIRouter(prefix='/api/radar', tags=['radar'], dependencies=[Depends(radar_db)])
+
+
+@router.get('/context')
+def radar_context(db: Annotated[Session, Depends(radar_db)]) -> dict[str, str | None]:
+    return {'package_id': db.info.get('radar_package')}
 
 
 def _summary(snapshot: RadarSnapshot, doc: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -43,7 +48,7 @@ def preview(files: Annotated[list[UploadFile], File()]) -> dict[str, Any]:
 
 
 @router.post('/nginx/import')
-def import_configs(request: Request, files: Annotated[list[UploadFile], File()], db: Annotated[Session, Depends(get_db)],
+def import_configs(request: Request, files: Annotated[list[UploadFile], File()], db: Annotated[Session, Depends(radar_db)],
                    user: Annotated[AppUser, Depends(get_current_user)], access: Annotated[Access, Depends(current_access)]) -> dict[str, Any]:
     if not get_settings().session_secret:
         raise HTTPException(503, 'Для хранения конфигураций требуется настроенный ключ шифрования STools')
@@ -95,7 +100,7 @@ def import_configs(request: Request, files: Annotated[list[UploadFile], File()],
 
 
 @router.get('/nginx/servers')
-def servers(db: Annotated[Session, Depends(get_db)], q: str = Query('', max_length=255),
+def servers(db: Annotated[Session, Depends(radar_db)], q: str = Query('', max_length=255),
             limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)) -> dict[str, Any]:
     condition = RadarServer.search_text.contains(q.strip().lower(), autoescape=True)
     total = db.scalar(select(func.count()).select_from(RadarServer).where(condition)) or 0
@@ -105,14 +110,14 @@ def servers(db: Annotated[Session, Depends(get_db)], q: str = Query('', max_leng
 
 
 @router.get('/nginx/servers/{server_id}/snapshots')
-def history(server_id: int, db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
+def history(server_id: int, db: Annotated[Session, Depends(radar_db)]) -> dict[str, Any]:
     rows = db.scalars(select(RadarSnapshot).where(RadarSnapshot.server_id == server_id)
                       .order_by(RadarSnapshot.id.desc()).limit(50)).all()
     return {'items': [_summary(s) for s in rows]}
 
 
 @router.get('/nginx/snapshots/{snapshot_id}/original')
-def original(snapshot_id: int, request: Request, response: Response, db: Annotated[Session, Depends(get_db)],
+def original(snapshot_id: int, request: Request, response: Response, db: Annotated[Session, Depends(radar_db)],
              access: Annotated[Access, Depends(current_access)]) -> dict[str, str]:
     request.state.audit_summary = f'Просмотр оригинала nginx, снимок {snapshot_id}'
     if not allows(access, 'radar', 'write'):
@@ -129,7 +134,7 @@ def original(snapshot_id: int, request: Request, response: Response, db: Annotat
 
 
 @router.get('/nginx/snapshots/{snapshot_id}')
-def detail(snapshot_id: int, db: Annotated[Session, Depends(get_db)], access: Annotated[Access, Depends(current_access)]) -> dict[str, Any]:
+def detail(snapshot_id: int, db: Annotated[Session, Depends(radar_db)], access: Annotated[Access, Depends(current_access)]) -> dict[str, Any]:
     snapshot = db.get(RadarSnapshot, snapshot_id)
     if snapshot is None:
         raise HTTPException(404, 'Снимок не найден')
@@ -141,5 +146,5 @@ def detail(snapshot_id: int, db: Annotated[Session, Depends(get_db)], access: An
                             (func.lower(Asset.fqdn) == hostname) | (func.lower(Asset.name) == hostname))
                             .order_by(Asset.id).limit(2)).all()
     asset = {'id': assets[0].id, 'name': assets[0].name} if len(assets) == 1 else None
-    doc = snapshot_document(snapshot)
+    doc = snapshot_document(snapshot, stored_only=bool(db.info.get('radar_package')))
     return {**_summary(snapshot, doc), 'document': doc, 'asset': asset, 'asset_ambiguous': len(assets) > 1}

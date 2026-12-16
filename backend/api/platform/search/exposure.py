@@ -1,25 +1,35 @@
 """Reverse lookup of an asset in the current, locally collected Radar publication paths."""
 from collections import defaultdict
-from ipaddress import ip_address, ip_interface
+from collections.abc import Iterable
+from datetime import datetime
 from hashlib import sha256
+from ipaddress import ip_address, ip_interface
 from urllib.parse import quote
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Session
 
-from api.modules.assets.models import Asset, AssetObservation
+from api.modules.assets.external_scan_models import ExternalScanResult
+from api.modules.assets.models import (
+    Asset,
+    AssetExternalDomain,
+    AssetExternalDomainIp,
+    AssetObservation,
+)
 from api.modules.assets.topology_models import HostEndpoint, HostLinkMember
 from api.modules.radar import clusters
 from api.modules.radar.catalog import nginx_catalog
 from api.modules.radar.destinations import DestinationIndex
-from api.modules.radar.models import NettraceConfig
+from api.modules.radar.models import NettraceConfig, RadarServer, RadarSnapshot
 from api.modules.radar.nettrace_service import saved_snapshot
 from api.modules.radar.paths import nat_preserves_port, port_ranges
 from api.modules.radar.publication_checks import latest_checks
 from api.modules.radar.publication_hosts import destination_hosts
 from api.modules.radar.scanfactory import host_snapshot
 from api.modules.toolbox.services.lookup_types import facts
-from api.platform.services.access import allows
+from api.platform.services.access import Access, allows
 
 from .models import Dossier, Entity, ExposureGraph, RadarEdge, RadarNode, RadarService, Row, Section
 from .relations import entity
@@ -38,16 +48,16 @@ def network_services(protocol, ports):
     return [(transport, lo, hi) for lo, hi in port_ranges(str(ports)) or ()]
 
 
-def normal(value):
-    value = str(value or "").strip().rstrip(".").lower()
+def normal(value: object) -> str:
+    token = str(value or "").strip().rstrip(".").lower()
     try:
-        interface = ip_interface(value)
+        interface = ip_interface(token)
     except ValueError:
-        return value
+        return token
     return str(interface.ip if interface.network.prefixlen == interface.max_prefixlen else interface.network)
 
 
-def node_id(kind, *parts):
+def node_id(kind: str, *parts: object) -> str:
     return "radar:" + ":".join([kind, *(quote(str(v), safe="") for v in parts)])
 
 
@@ -138,9 +148,11 @@ def exact_rule_ips(term):
     return ips
 
 
-def asset_exposure(db, access, *, asset=None, query=""):
+def asset_exposure(db: Session, access: Access, *, asset: Asset | None = None, query: str = "",
+                   dns_addresses: Iterable[str] = ()) -> tuple[Section, ExposureGraph | None]:
     """Build the complete upstream/downstream slice without traversing unrelated siblings."""
     wanted = aliases(db, asset) if asset is not None else {normal(query)}
+    wanted.update(dns_addresses)
     section, graph = publication_exposure(db, access, asset, wanted.copy())
     scans = host_snapshot(db)
     by_address = defaultdict(list)
@@ -394,12 +406,89 @@ def publication_exposure(db, access, asset, wanted):
                if (a in upstream and b in upstream) or (a in downstream and b in downstream)])
 
 
-def radar_dossier(db, access, query):
-    section, graph = asset_exposure(db, access, query=query)
+def radar_dossier(db: Session, access: Access, query: str) -> Dossier | None:
+    # A saved DNS answer can identify the public side even when nginx never saw the
+    # name. Keep the DNS record and each published service separately evidenced.
+    packaged = bool(db.info.get("radar_package"))
+    dns = db.execute(select(AssetExternalDomainIp.address, AssetExternalDomain.checked_at)
+        .join(AssetExternalDomain, AssetExternalDomain.name == AssetExternalDomainIp.domain)
+        .where(AssetExternalDomainIp.domain == normal(query)).order_by(AssetExternalDomainIp.address)).all() if packaged else []
+    section, graph = asset_exposure(db, access, query=query, dns_addresses=[row.address for row in dns])
     if graph is None:
-        return None
+        return standalone_radar_dossier(db, query) if packaged else None
+    if dns:
+        _add_dns(section, graph, normal(query), dns[0].checked_at, [row.address for row in dns])
     subject = Entity(id=node_id("query", query), kind="host", title=query,
-                     href=next((row.href for row in section.items if row.href.startswith("/radar/nettrace?")), None)
+                     href=("/radar/domains?domain=" + quote(normal(query), safe="") if dns else None)
+                     or next((row.href for row in section.items if row.href.startswith("/radar/nettrace?")), None)
                      or ("/radar/paths?q=" + quote(query, safe="") if any(n.kind == "nat" for n in graph.nodes) else "/radar/scanfactory"),
+                     facts=facts(Источник=SOURCE))
+    return Dossier(entity=subject, sections=[section], external_access=graph)
+
+
+def _add_dns(section: Section, graph: ExposureGraph, name: str, checked: datetime, addresses: Iterable[str]) -> None:
+    href = "/radar/domains?domain=" + quote(name, safe="")
+    key = node_id("domain", name)
+    row = Row(id=key, title=name, href=href, source="DNS", reason="Домен присутствует в реестре DNS.",
+              observed_at=checked, date_label="Проверка DNS")
+    section.items.append(row)
+    graph.nodes.append(RadarNode(**row.model_dump(), kind="endpoint"))
+    graph.anchors.append(key)
+    by_ip: defaultdict[str, list[RadarNode]] = defaultdict(list)
+    for node in graph.nodes:
+        if node.kind in ("entry", "sensor"):
+            by_ip[node.title].append(node)
+    for address in addresses:
+        entries = [node.id for node in by_ip[address] if node.kind == "entry"]
+        if not entries:
+            target = node_id("dns-ip", address)
+            graph.nodes.append(RadarNode(id=target, title=address, kind="entry", href=href, source="DNS",
+                reason="Адрес из сохранённого ответа DNS.", observed_at=checked, date_label="Проверка DNS"))
+            entries = [target]
+            graph.edges.extend(RadarEdge(source=node.id, target=target, label="Наблюдался IP") for node in by_ip[address])
+        graph.edges.extend(RadarEdge(source=key, target=entry, label="Адрес DNS") for entry in entries)
+
+
+def standalone_radar_dossier(db: Session, query: str) -> Dossier | None:
+    """Show saved DNS, reports or listeners even when no NAT path or asset proves a link."""
+    query = normal(query)
+    names = select(AssetExternalDomainIp.domain).where(AssetExternalDomainIp.address == query)
+    domains = db.execute(select(AssetExternalDomain.name, AssetExternalDomain.checked_at).where(or_(
+        AssetExternalDomain.name == query, AssetExternalDomain.name.in_(names)
+    )).order_by(AssetExternalDomain.name).limit(21)).all()
+    observed = db.scalar(select(func.max(ExternalScanResult.scanned_at)).where(ExternalScanResult.domain == query))
+    hosts = db.execute(select(RadarSnapshot.id, RadarServer.hostname, RadarSnapshot.imported_at)
+        .join(RadarServer, RadarServer.latest_snapshot_id == RadarSnapshot.id)
+        .where(or_(func.lower(RadarServer.hostname) == query,
+                   RadarSnapshot.document.cast(JSONB).contains({"servers": [{"names": [query]}]})))
+        .order_by(RadarServer.id).limit(21)).all()
+    if not domains and observed is None and not hosts:
+        return None
+    section = Section(id="radar_observations", title="Наблюдения Радара", note="По сохранённым DNS, отчётам и конфигурациям nginx.",
+                      has_more=len(domains) > 20 or len(hosts) > 20)
+    graph = ExposureGraph(nodes=[], edges=[], anchors=[])
+    for name, checked in domains[:20]:
+        addresses = select(AssetExternalDomainIp.address).where(AssetExternalDomainIp.domain == name)
+        if name != query:
+            addresses = addresses.where(AssetExternalDomainIp.address == query)
+        _add_dns(section, graph, name, checked, db.scalars(addresses.order_by(AssetExternalDomainIp.address)))
+    if observed:
+        key = node_id("external-report", query)
+        row = Row(id=key, title=query, href="/radar/domains?domain=" + quote(query, safe=""), source="External domains",
+                  reason="Для домена сохранён отчёт External domains.", observed_at=observed, date_label="Сканирование")
+        section.items.append(row)
+        graph.nodes.append(RadarNode(**row.model_dump(), kind="sensor"))
+        if (domain_key := node_id("domain", query)) in graph.anchors:
+            graph.edges.append(RadarEdge(source=key, target=domain_key, label="Наблюдение домена"))
+        else:
+            graph.anchors.append(key)
+    for snapshot_id, hostname, imported_at in hosts[:20]:
+        key = node_id("nginx-host", snapshot_id)
+        row = Row(id=key, title=hostname, href=f"/radar/nginx/{snapshot_id}", source=SOURCE,
+                  reason="Имя найдено в конфигурации nginx.", observed_at=imported_at, date_label="Импорт")
+        section.items.append(row)
+        graph.nodes.append(RadarNode(**row.model_dump(), kind="proxy"))
+        graph.anchors.append(key)
+    subject = Entity(id=node_id("query", query), kind="host", title=query, href=section.items[0].href,
                      facts=facts(Источник=SOURCE))
     return Dossier(entity=subject, sections=[section], external_access=graph)

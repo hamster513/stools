@@ -10,7 +10,6 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from api.crypto import encrypt
-from api.db.base import get_db
 from api.db.models import AppUser
 from api.deps import get_current_user
 from api.modules.radar import clusters
@@ -39,6 +38,7 @@ from api.modules.radar.nettrace_service import (
     saved_snapshot,
 )
 from api.modules.radar.paths import port_ranges, public_source, publication_interfaces
+from api.platform.radar_bundle.runtime import radar_db
 from api.platform.services.access import Access, allows
 from api.platform.sync_queue import service as queue
 from api.platform.sync_queue.models import SyncRun, SyncStep
@@ -46,7 +46,7 @@ from api.rbac import current_access
 from api.settings import get_settings
 
 router = APIRouter(prefix='/nettrace', tags=['radar'])
-DB = Annotated[Session, Depends(get_db)]
+DB = Annotated[Session, Depends(radar_db)]
 Rights = Annotated[Access, Depends(current_access)]
 User = Annotated[AppUser, Depends(get_current_user)]
 
@@ -275,11 +275,13 @@ def _enqueue(payload: PathRequest, cfg: NettraceConfig, db: Session, access: Acc
 
 
 def evaluation_view(db: Session, item: NettraceEvaluation, *, full: bool = False) -> dict[str, Any]:
-    step = db.scalar(select(SyncStep).where(SyncStep.key == f'radar/nettrace_path/{item.id}').order_by(SyncStep.id.desc()).limit(1))
+    packaged = bool(db.info.get('radar_package'))
+    step = None if packaged else db.scalar(select(SyncStep).where(
+        SyncStep.key == f'radar/nettrace_path/{item.id}').order_by(SyncStep.id.desc()).limit(1))
     run = db.get(SyncRun, step.run_id) if step else None
     row = db.get(NettraceConfig, 1)
     result = {'id': item.id, 'request': item.request, 'created_at': item.created_at, 'finished_at': item.finished_at,
-              'run_id': run.id if run else item.run_id, 'status': run.status if run else 'done' if item.response else 'failed',
+              'run_id': None if packaged else run.id if run else item.run_id, 'status': run.status if run else 'done' if item.response else 'failed',
               'message': step.message if step else '', 'verdict': item.verdict, 'consistent': item.consistent,
               'snapshot_set_id': item.snapshot_set_id, 'warnings': item.warnings, 'cached_from': item.cache_source_id,
               'connection_changed': not row or row.generation != item.generation}

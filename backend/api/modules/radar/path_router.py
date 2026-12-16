@@ -12,7 +12,6 @@ from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from api.db.base import get_db
 from api.modules.radar import clusters
 from api.modules.radar.catalog import catalog_asset, nginx_catalog
 from api.modules.radar.destinations import DestinationIndex, DestinationReason
@@ -45,11 +44,12 @@ from api.modules.radar.publication_hosts import (
 from api.modules.radar.snapshot_document import snapshot_document
 from api.modules.vm.services.query import level_bounds
 from api.modules.vm.services.settings import load_settings as load_vm_settings
+from api.platform.radar_bundle.runtime import radar_db
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
 
 router = APIRouter(tags=['radar'])
-DB = Annotated[Session, Depends(get_db)]
+DB = Annotated[Session, Depends(radar_db)]
 Rights = Annotated[Access, Depends(current_access)]
 MAX_CANDIDATES = 200
 
@@ -228,7 +228,8 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
                      CROSS JOIN LATERAL jsonb_array_elements(raw.document->'publications') AS j(value)
                      WHERE raw.snapshot_id=:sid AND raw.document->'publications_meta'->>'status'='ok'"""
         prefix = (prefix.rstrip() + ', ' if prefix else 'WITH ') + host_ctes(
-            targets, assets_readable, critical=levels.critical if levels else None, include_vm=vm_readable, with_alias=expand_servers)
+            targets, assets_readable, critical=levels.critical if levels else None, include_vm=vm_readable,
+            with_alias=expand_servers, as_of=db.info.get('radar_as_of'))
         source += " LEFT JOIN publication_hosts h ON h.raw = p.value->>'internal'"
     if expand_servers:
         source += " LEFT JOIN LATERAL jsonb_array_elements(h.servers) AS member(value) ON true"
@@ -353,7 +354,7 @@ def publication_path(device_row_id: int, publication_index: int, db: DB, access:
 @router.get('/paths/nginx/{snapshot_id}/{site_index}')
 def nginx_path(snapshot_id: int, site_index: int, db: DB, access: Rights, route_index: int | None = Query(None, ge=0)) -> dict[str, Any]:
     snapshot = db.get(RadarSnapshot, snapshot_id)
-    doc = snapshot_document(snapshot) if snapshot is not None else None
+    doc = snapshot_document(snapshot, stored_only=bool(db.info.get('radar_package'))) if snapshot is not None else None
     if doc is None or not 0 <= site_index < len(doc['servers']):
         raise HTTPException(404, 'Виртуальный сервер nginx не найден')
     site = doc['servers'][site_index]

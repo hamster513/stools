@@ -11,6 +11,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
+from api.platform.radar_bundle.runtime import RadarReadOnly, active_package
 from api.platform.services.access import Access, allows
 
 from .catalog import Task, authorized, resolve
@@ -145,6 +146,8 @@ def enqueue(db: Session, roots: list[dict[str, Any]], *, actor: str, user_id: in
             visit(edge["key"])
     for key in requests:
         visit(key)
+    if any(task.module == "radar" for task in plan.values()) and active_package(db):
+        raise RadarReadOnly()
     fingerprint = hashlib.sha256(json.dumps(
         {"roots": requests, "user_id": user_id, "origin": origin}, sort_keys=True
     ).encode()).hexdigest()

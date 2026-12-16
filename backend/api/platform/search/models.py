@@ -9,6 +9,7 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=255)
     all_host_users: bool = False
     radar_address: bool = False
+    radar_package: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{32}|live)$")
     kind: Literal["auto", "ip", "host", "domain", "cve", "user", "group"] = "auto"
     entity_id: str | None = Field(
         default=None,
@@ -88,3 +89,6 @@ class SearchResult(BaseModel):
     groups: list[Group] = Field(default_factory=list)
     has_more: bool = False
     notes: list[str] = Field(default_factory=list)
+    radar_package: str | None = None
+    # A second, independently addressable result when the stand and package both match.
+    matching_radar_package: str | None = None

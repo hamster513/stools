@@ -5,11 +5,12 @@ import threading
 from collections.abc import Callable
 
 from fastapi import HTTPException
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, or_, select, text
 from sqlalchemy.orm import Session
 
 from api.db.models import AppUser
 from api.jobs import safe_error
+from api.platform.radar_bundle.runtime import active_package
 from api.platform.services.access import access_for
 
 from . import service
@@ -153,8 +154,14 @@ def _dispatch(db: Session, now: dt.datetime) -> None:
         return
 
     # Complete/cancel old runs before considering the next queued request.
+    query = select(SyncRun).where(SyncRun.status.in_(service.ACTIVE))
+    if active_package(db):
+        # Preserve pending Radar runs while unrelated modules continue to dispatch.
+        pending_radar = select(SyncStep.id).where(SyncStep.run_id == SyncRun.id,
+            SyncStep.module == "radar", SyncStep.status.in_(PENDING)).exists()
+        query = query.where(or_(SyncRun.cancel_requested.is_(True), ~pending_radar))
     for _ in range(100):
-        run = db.scalar(select(SyncRun).where(SyncRun.status.in_(service.ACTIVE)).order_by(SyncRun.id).limit(1))
+        run = db.scalar(query.order_by(SyncRun.id).limit(1))
         if run is None:
             return
         rows = service.steps(db, run)

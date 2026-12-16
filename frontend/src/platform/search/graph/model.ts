@@ -6,7 +6,7 @@ import { singleIp } from './dossierLink.ts'
 
 export const MAX_NODES = 500
 export const MAX_EDGES = 1500
-export const KIND_LABELS = { host: 'Хосты', user: 'Пользователи', group: 'Группы', policy: 'Политики', cve: 'Уязвимости', software: 'Уязвимое ПО', evidence: 'Другие сведения', entry: 'Внешние адреса', nat: 'Правила NAT', proxy: 'Прокси', endpoint: 'Назначения', sensor: 'Наблюдения ScanFactory' }
+export const KIND_LABELS = { host: 'Хосты', user: 'Пользователи', group: 'Группы', policy: 'Политики', cve: 'Уязвимости', software: 'Уязвимое ПО', evidence: 'Другие сведения', entry: 'Внешние адреса', nat: 'Правила NAT', proxy: 'Прокси', endpoint: 'Назначения', sensor: 'Внешние наблюдения' }
 export type ObjectKind = keyof typeof KIND_LABELS
 export type NodeKind = ObjectKind | 'category'
 export interface Category { ownerId: string; sectionId: string; count: number; total: number; visible: number; hasMore: boolean; objectKind: ObjectKind; findingCount?: number }

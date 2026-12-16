@@ -1,3 +1,4 @@
+import { radarRequestUrl } from '@/lib/radarScope'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, formatDetail } from '@/api/client'
@@ -16,7 +17,7 @@ export function ExternalDomainsSection() {
   const [fileError, setFileError] = useState('')
   const status = useQuery({ queryKey: ['external-domain-collection'], queryFn: () => api.get<Status>('/api/radar/external-domains/collection') })
   const prepare = useMutation({ mutationFn: async () => {
-    const response = await fetch('/api/radar/external-domains/collection/prepare', { method: 'POST', credentials: 'include' })
+    const response = await fetch(radarRequestUrl('/api/radar/external-domains/collection/prepare', window.location), { method: 'POST', credentials: 'include' })
     if (!response.ok) {
       const body = await response.json().catch(() => null)
       throw new Error(body?.detail ? formatDetail(body.detail) : `Ошибка подготовки: ${response.status}`)

@@ -28,6 +28,7 @@ def catalog_asset(assets: list[Asset], host: str) -> tuple[dict[str, Any] | None
 
 def nginx_catalog(db: Session, access: Access, extra_hosts: list[str] | None = None, *,
                   stored_only: bool = False) -> tuple[list[dict[str, Any]], list[Asset], list[str]]:
+    stored_only = stored_only or bool(db.info.get('radar_package'))
     stmt = (select(RadarSnapshot, RadarAddressBinding).join(RadarServer, RadarServer.latest_snapshot_id == RadarSnapshot.id)
             .outerjoin(RadarAddressBinding, RadarAddressBinding.server_id == RadarServer.id)
             .order_by(RadarServer.id).limit(1001).execution_options(yield_per=1))

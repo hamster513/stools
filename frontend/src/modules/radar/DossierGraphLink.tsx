@@ -30,11 +30,11 @@ export function NatGraphLink({ record, server }: { record: Record<string, unknow
   return server ? <DossierGraphLink value={server.name} assetId={server.source === 'asset' ? server.id : undefined} /> : null
 }
 
-interface Props { value: unknown; assetId?: number; ipOnly?: boolean }
+interface Props { value: unknown; assetId?: number; ipOnly?: boolean; domain?: boolean }
 
-export function DossierGraphLink({ value, assetId, ipOnly }: Props) {
+export function DossierGraphLink({ value, assetId, ipOnly, domain }: Props) {
   const subject = ipOnly ? singleIp(value) : value
-  const to = dossierGraphUrl(subject, assetId)
+  const to = dossierGraphUrl(subject, assetId, domain)
   if (!to) return null
   const title = 'Открыть граф досье для ' + subject
   return <Link to={to} title={title} aria-label={title}

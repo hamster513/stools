@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { Link, useRouter } from '@/lib/router'
+import { isDiagnosticRadar } from '@/lib/radarScope'
 import { SCAN, object, objects, text, when, safeUrl, reportReasons, domainHref, isHsts, reportVersions } from './model'
 import type { Data, Domain, Report, Reports } from './types'
 
@@ -88,6 +89,8 @@ export function HistoryPanel({ name }: { name: string }) {
   </div>
 }
 export function WebsiteLink({ url }: { url: string }) {
+  const { search } = useRouter()
+  if (isDiagnosticRadar(search)) return null
   const href = safeUrl(url)
   return href ? <a href={href} target="_blank" rel="noopener noreferrer" className={LINK}>Открыть сайт ↗</a> : null
 }
