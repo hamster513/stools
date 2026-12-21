@@ -17,18 +17,22 @@ from api.modules.assets.models import (
     LifecycleRelease,
     LifecycleSource,
 )
+from api.modules.assets.services import os_filters
 from api.timeutil import utcnow
 
 STATUSES = ("eol", "ending", "limited", "supported", "unknown")
 
 
-def save_identity(db: Session, asset_id: int, product: str, key: str, *, version_reported: bool) -> None:
+def save_identity(db: Session, asset_id: int, product: str, key: str, *, release_label: str | None) -> None:
     i = LifecycleIdentity
-    stmt = pg_insert(i).values(asset_id=asset_id, product=product, key=key, version_reported=version_reported)
+    stmt = pg_insert(i).values(asset_id=asset_id, product=product, key=key, version_reported=release_label is not None,
+                               release_label=release_label)
     db.execute(stmt.on_conflict_do_update(index_elements=[i.asset_id],
-               set_={"product": stmt.excluded.product, "key": stmt.excluded.key, "version_reported": stmt.excluded.version_reported},
+               set_={"product": stmt.excluded.product, "key": stmt.excluded.key, "version_reported": stmt.excluded.version_reported,
+                     "release_label": stmt.excluded.release_label},
                where=or_(i.product != stmt.excluded.product, i.key != stmt.excluded.key,
-                         i.version_reported != stmt.excluded.version_reported)))
+                         i.version_reported != stmt.excluded.version_reported,
+                         i.release_label.is_distinct_from(stmt.excluded.release_label))))
 
 
 def missing_version(asset_id: Any) -> Any:
@@ -78,6 +82,7 @@ def states_query(as_of: dt.date | None = None) -> Any:
         else_="calendar_incomplete",
     )
     return (select(Asset.id.label("asset_id"), status.label("status"), reason.label("reason_code"),
+                   os_filters.label().label("os_label"),
                    LifecycleIdentity.product.label("identified_product"), LifecycleIdentity.key.label("identified_release"),
                    LifecycleSource.error.label("catalog_error"), r.support_options, e.program,
 
@@ -103,13 +108,13 @@ def eol_asset_ids(as_of: dt.date | None = None) -> Any:
     return ids_for_status(("eol",), as_of)
 
 
-def status_by_asset(db: Session, ids: list[int]) -> dict[int, tuple[str, bool]]:
+def status_by_asset(db: Session, ids: list[int]) -> dict[int, tuple[str, bool, str]]:
     if not ids:
         return {}
     states = states_query(db.info.get("radar_as_of")).subquery()
-    result = db.execute(select(states.c.asset_id, states.c.status, states.c.os_version_missing)
+    result = db.execute(select(states.c.asset_id, states.c.status, states.c.os_version_missing, states.c.os_label)
                         .where(states.c.asset_id == any_(literal(ids, type_=ARRAY(Integer)))))
-    return {aid: (status, missing) for aid, status, missing in result}
+    return {aid: (status, missing, name) for aid, status, missing, name in result}
 
 
 def lifecycle_detail(db: Session, asset_id: int, as_of: dt.date | None = None) -> dict[str, Any]:

@@ -21,6 +21,8 @@ CASES = [{}, {"limit": 1, "offset": 1}, {"limit": 0}, {"q": "SRV"}, {"q": "10."}
 
 @pytest.mark.parametrize("options", CASES)
 def test_sql_matches_legacy(analyst, db_session, monkeypatch, options):  # noqa: F811
+    # The legacy ID lookup uses the clock for the same freshness cutoff as the snapshot.
+    monkeypatch.setattr(assets, "utcnow", lambda: NOW)
     db = db_session
     seed(db)
     # A decision remains live even when it is changed after the index is built.

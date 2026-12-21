@@ -145,6 +145,7 @@ class LifecycleIdentity(Base):
     product: Mapped[str] = mapped_column(String(32))
     key: Mapped[str] = mapped_column(String(96))
     version_reported: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    release_label: Mapped[str | None] = mapped_column(Text)
 
 
 class LifecycleSource(Base):

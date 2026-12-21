@@ -32,7 +32,7 @@ from api.modules.assets.core.discrepancies import CODES
 from api.modules.assets.findings_adapter import MODULE, SCOPE
 from api.modules.assets.findings_adapter import reconcile as reconcile_findings
 from api.modules.assets.models import AssetJob
-from api.modules.assets.services import os_lifecycle
+from api.modules.assets.services import os_filters, os_lifecycle
 from api.modules.assets.services.ad_cells import assets_check
 from api.modules.assets.services.assets import (
     ANY_CODE,
@@ -174,6 +174,8 @@ def _filters(
     placement: QueryList = None,
     tag: str | None = None,
     criticality: QueryList = None,
+    os: QueryList = None,
+    os_type: QueryList = None,
     os_support: QueryList = None,
     os_version_missing: bool = False,
     laps: QueryList = None,
@@ -203,6 +205,11 @@ def _filters(
     _check(picked["source_missing"], SOURCES)
     _check(picked["code"], (*CODES, ANY_CODE))
     _check(picked["criticality"], (*CRITICALITY, "none", ""))
+    if os and (len(os) > 100 or any(len(value) > 1024 or "\x00" in value for value in os)):
+        raise HTTPException(422, "ОС: до 100 значений, до 1024 символов, без NUL")
+    picked["os"] = multi(os)
+    picked["os_type"] = multi(os_type)
+    _check(picked["os_type"], os_filters.TYPES)
     _check(picked["os_support"], os_lifecycle.STATUSES)
     _check(picked["placement"], PLACEMENTS)
     _check(picked["laps"], LAPS)
@@ -295,7 +302,7 @@ def export_assets(
         {"asset_id": a["id"], "name": a["name"], "host": a["fqdn"] or a["name"] or a["ip"],
          "primary_owner": a.get("primary_owner"), "secondary_owner": a.get("secondary_owner"),
          "device_owner": a.get("device_owner"), "ip": a["ip"], "network": a["network"]["cidr"] if a["network"] else None,
-         "zone": a["network"]["zone"] if a["network"] else None, "os": a["os"],
+         "zone": a["network"]["zone"] if a["network"] else None, "os": a["os_label"],
          "sources": ", ".join(SOURCE_TITLES.get(src["source"], src["source"]) for src in a["sources"]),
          "last_seen": dt.datetime.fromisoformat(a["last_seen"]) if a["last_seen"] else None, "discrepancies": a["discrepancy_count"]}
         for a in items

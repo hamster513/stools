@@ -9,7 +9,7 @@ from api.modules.assets.core.lifecycle_identity import inventory_identity
 from api.modules.assets.core.matching import Observed
 
 
-def backfill_os_identities(conn: Connection, *, rebuild: bool = False) -> None:
+def backfill_os_identities(conn: Connection, *, rebuild: bool = False, include_label: bool = False) -> None:
     # Keep the SQL independent of later ORM schema changes. Old rows may have
     # an unmapped product even when inventory did supply an OS release.
     cursor = 0
@@ -39,4 +39,11 @@ def backfill_os_identities(conn: Connection, *, rebuild: bool = False) -> None:
                 version_reported=excluded.version_reported WHERE :rebuild OR i.version_reported IS NULL
         """), {"ids": ids, "rebuild": rebuild, "products": [p for p, _, _ in matches], "keys": [k for _, k, _ in matches],
                 "reported": [report is not None for _, _, report in matches]})
+        # Earlier migrations also call this helper, before release_label exists.
+        if include_label:
+            conn.execute(text("""
+                UPDATE asset_os_lifecycle_identity i SET release_label = s.label
+                FROM unnest(CAST(:ids AS integer[]), CAST(:labels AS text[])) AS s(id, label)
+                WHERE i.asset_id = s.id AND i.release_label IS DISTINCT FROM s.label
+            """), {"ids": ids, "labels": [report["label"] if report else None for _, _, report in matches]})
         cursor = ids[-1]

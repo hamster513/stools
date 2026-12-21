@@ -17,6 +17,8 @@ import {
   LAPS_VALUES,
   OS_SUPPORT_LABELS,
   OS_SUPPORT_VALUES,
+  OS_TYPES,
+  OS_TYPE_LABELS,
   OS_VERSION_MISSING_LABEL,
   PLACEMENT_LABELS,
   PLACEMENTS,
@@ -32,6 +34,7 @@ import {
   type DiscrepancyCode,
   type LapsFilter,
   type Network,
+  type OsSupport,
   type Placement,
 } from '@/modules/assets/api/types'
 import { Button } from '@/components/ui/Button'
@@ -112,7 +115,7 @@ function snapshotFrom(params: URLSearchParams): number | undefined {
   return Number.isInteger(id) && id > 0 ? id : undefined
 }
 
-type MultiKey = InventoryFilterKey | 'code' | 'source_has' | 'source_missing' | 'criticality' | 'os_support' | 'laps' | 'cluster' | 'zone' | 'placement' | 'network_id'
+type MultiKey = InventoryFilterKey | 'code' | 'source_has' | 'source_missing' | 'criticality' | 'os' | 'os_type' | 'os_support' | 'laps' | 'cluster' | 'zone' | 'placement' | 'network_id'
 
 const has = <T extends string | number>(list: readonly T[] | undefined, value: T) => list?.includes(value) ?? false
 
@@ -182,26 +185,71 @@ function NetworkFacetSearch({ chosen, onPick }: { chosen: number[] | undefined; 
 const INPUT_BASE = 'rounded border border-border bg-app-bg px-2 py-1 text-xs text-text placeholder:text-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring'
 const INPUT = `w-full ${INPUT_BASE}`
 
-function InventoryFacet({ title, values, chosen, onPick }: {
-  title: string; values: FacetValue[]; chosen?: string[]; onPick: (value: string) => void
+const ACTIVE_SUPPORT: OsSupport[] = ['supported', 'ending', 'limited']
+function isNonEol(values: OsSupport[] | undefined) {
+  return values?.length === ACTIVE_SUPPORT.length && ACTIVE_SUPPORT.every(v => values.includes(v))
+}
+
+function SupportFacet({ counts, selected, onChange }: {
+  counts: AssetsFacets['os_support']; selected?: OsSupport[]; onChange: (value: OsSupport[] | undefined) => void
+}) {
+  const active = isNonEol(selected)
+  const ended = selected?.length === 1 && selected[0] === 'eol'
+  const unknown = selected?.length === 1 && selected[0] === 'unknown'
+  return <FacetSection title="Поддержка ОС">
+    <div className="grid grid-cols-2 gap-1">
+      <FacetRow active={ended} count={counts?.eol} onClick={() => onChange(ended ? undefined : ['eol'])}>EoL</FacetRow>
+      <FacetRow active={active} count={ACTIVE_SUPPORT.reduce((n, status) => n + (counts?.[status] ?? 0), 0)}
+        onClick={() => onChange(active ? undefined : [...ACTIVE_SUPPORT])}>Не EoL</FacetRow>
+    </div>
+    <FacetRow active={unknown} count={counts?.unknown} onClick={() => onChange(unknown ? undefined : ['unknown'])}>Недостаточно данных</FacetRow>
+    <details>
+      <summary className="cursor-pointer rounded px-2 py-1 text-xs text-primary focus-visible:ring-2 focus-visible:ring-focus-ring">Выбрать точные статусы</summary>
+      {OS_SUPPORT_VALUES.map(v => (
+        <FacetRow key={v} active={has(selected, v)} count={counts?.[v]} onClick={() => onChange(toggleValue(selected, v))}>
+          <span className="block whitespace-normal">{OS_SUPPORT_LABELS[v]}</span>
+        </FacetRow>
+      ))}
+    </details>
+  </FacetSection>
+}
+
+function SearchableFacet({ title, values, chosen, onPick, os = false }: {
+  title: string; values: FacetValue[]; chosen?: string[]; onPick: (value: string) => void; os?: boolean
 }) {
   const [search, setSearch] = useState('')
-  const all = new Map(values.map(v => [v.value, v]))
-  for (const value of chosen ?? []) if (!all.has(value)) all.set(value, { value, count: 0 })
-  const matches = [...all.values()].filter(v => v.value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+  // The spelling returned for an OS can change when another filter excludes some hosts.
+  const key = (value: string) => os ? value.toLowerCase() : value
+  const all = new Map<string, FacetValue>()
+  for (const item of values) {
+    const id = key(item.value)
+    if (item.count || !all.has(id)) all.set(id, item)
+  }
+  for (const value of chosen ?? []) {
+    const id = key(value)
+    all.set(id, { value, count: all.get(id)?.count ?? 0 })
+  }
+  const display = (value: string) => value || (os ? 'Не указана' : '—')
+  const needle = search.trim().toLowerCase()
+  const matches = [...all.values()].filter(v => display(v.value).toLowerCase().includes(needle))
     .sort((a, b) => Number(chosen?.includes(b.value) ?? false) - Number(chosen?.includes(a.value) ?? false) || b.count - a.count || a.value.localeCompare(b.value))
-  return <FacetSection title={`InventoryFeed · ${title}`}>
-    <div className="px-2"><input className={INPUT} aria-label={`Поиск InventoryFeed · ${title}`} placeholder="Поиск значения" value={search} onChange={e => setSearch(e.target.value)} /></div>
-    {matches.slice(0, 40).map(({ value, count }) => <FacetRow key={value} active={chosen?.includes(value) ?? false} count={count} onClick={() => onPick(value)}><span title={value}>{value}</span></FacetRow>)}
+  return <FacetSection title={title}>
+    <div className="px-2"><input className={INPUT} aria-label={`Поиск ${title}`} placeholder={os ? 'Название или версия ОС' : 'Поиск значения'} value={search} onChange={e => setSearch(e.target.value)} /></div>
+    <div className={os ? 'max-h-52 overflow-y-auto' : undefined}>
+      {matches.slice(0, 40).map(({ value, count }) => <FacetRow key={value} active={chosen?.includes(value) ?? false} count={count} onClick={() => onPick(value)}>
+        <span className={os ? 'block whitespace-normal break-words' : undefined} title={display(value)}>{display(value)}</span>
+      </FacetRow>)}
+    </div>
     {!matches.length && <p className="px-2 text-xs text-text-secondary">Нет значений</p>}
     {matches.length > 40 && <p className="px-2 text-xs text-text-secondary">Первые 40 из {matches.length}. Уточните поиск.</p>}
   </FacetSection>
 }
 
-function FacetPanel({ facets, zones, inventory, networkCards, filters, onToggle, disc, onDisc, total, tag, onTag, adLabel, onClearAd }: {
+function FacetPanel({ facets, zones, osNames, inventory, networkCards, filters, onToggle, disc, onDisc, total, tag, onTag, adLabel, onClearAd }: {
   facets: AssetsFacets | null
   /** Зоны, которые панель уже показывала (ушедшие в ноль — с 0); считает страница, чтобы память жила, пока панель закрыта. */
   zones: FacetValue[]
+  osNames: FacetValue[]
   inventory: Partial<Record<InventoryFilterKey, FacetValue[]>>
   /** Карточки выбранных в фильтре сетей — для подписей. */
   networkCards: Map<number, Network>
@@ -244,11 +292,13 @@ function FacetPanel({ facets, zones, inventory, networkCards, filters, onToggle,
           <FacetRow key={s} active={has(filters.source_missing, s)} count={facets ? total - facets.source[s] : undefined} onClick={() => pick('source_missing', s)}>{SOURCE_LABELS[s]}</FacetRow>
         ))}
       </FacetSection>
-      <FacetSection title="Поддержка ОС">
-        {OS_SUPPORT_VALUES.map((v) => (
-          <FacetRow key={v} active={has(filters.os_support, v)} count={facets?.os_support?.[v]} onClick={() => pick('os_support', v)}>{OS_SUPPORT_LABELS[v]}</FacetRow>
+      <FacetSection title="Тип ОС">
+        {OS_TYPES.map(v => (
+          <FacetRow key={v} active={has(filters.os_type, v)} count={facets?.os_type?.[v]} onClick={() => pick('os_type', v)}>{OS_TYPE_LABELS[v]}</FacetRow>
         ))}
       </FacetSection>
+      <SearchableFacet title="Операционная система" values={osNames} chosen={filters.os} os onPick={v => pick('os', v)} />
+      <SupportFacet counts={facets?.os_support} selected={filters.os_support} onChange={values => onToggle('os_support', values)} />
       <FacetSection title="Версия ОС">
         <FacetRow active={!!filters.os_version_missing} count={facets?.os_version_missing} noCount={facets?.os_version_missing == null}
           onClick={() => onToggle('os_version_missing', filters.os_version_missing ? undefined : true)}>
@@ -286,7 +336,7 @@ function FacetPanel({ facets, zones, inventory, networkCards, filters, onToggle,
         </FacetSection>
       )}
       {(Object.entries(INVENTORY_FILTERS) as [InventoryFilterKey, string][]).map(([key, title]) => (
-        <InventoryFacet key={key} title={title} values={inventory[key] ?? []} chosen={filters[key]} onPick={value => pick(key, value)} />
+        <SearchableFacet key={key} title={`InventoryFeed · ${title}`} values={inventory[key] ?? []} chosen={filters[key]} onPick={value => pick(key, value)} />
       ))}
       <FacetSection title="Сеть и тег">
         {/* Сетей тысячи — выбранные показаны строками-переключателями, новая добавляется поиском. */}
@@ -372,8 +422,8 @@ function AssetsTable({ rememberKey, items, selectedIndex, onSelectIndex, onOpen,
               </div>
               <div className="min-w-0 truncate px-2 font-mono text-text-secondary" title={ips.join(', ')}>{(ips.length ? ips : [a.ip || '—']).slice(0, 2).map((ip, index) => <div key={ip}>{ip}{index === 1 && ips.length > 2 && <span className="ml-1 text-[10px]">+{ips.length - 2}</span>}</div>)}</div>
               <div className="min-w-0 truncate px-2 text-text-secondary" title={networks.join('\n')}>{networks.length ? networks.slice(0, 2).map(n => <div className="truncate" key={n}>{n}</div>) : '—'}</div>
-              <div className="min-w-0 px-2 text-text-secondary" title={[a.os, a.os_support && OS_SUPPORT_LABELS[a.os_support]].filter(Boolean).join(' · ')}>
-                <div className="truncate">{a.os || '—'}</div>
+              <div className="min-w-0 px-2 text-text-secondary" title={[a.os_label ?? a.os, a.os_support && OS_SUPPORT_LABELS[a.os_support]].filter(Boolean).join(' · ')}>
+                <div className="truncate">{(a.os_label ?? a.os) || '—'}</div>
                 {a.os_support && <div className={cn('truncate text-[10px]', a.os_support === 'eol' && 'font-semibold text-risk-critical')}>{OS_SUPPORT_LABELS[a.os_support]}</div>}
               </div>
               <div className="min-w-0 overflow-hidden px-2"><SourceBadges item={a} /></div>
@@ -519,6 +569,8 @@ export function AssetsPage() {
     zone: fromWire(listFrom(params, 'zone')),
     placement: fromWire(listFrom(params, 'placement'))?.filter((p) => (PLACEMENTS as string[]).includes(p)) as Placement[] | undefined,
     criticality: listFrom<Criticality | 'none'>(params, 'criticality', [...CRITICALITIES, 'none']),
+    os: fromWire(listFrom(params, 'os')),
+    os_type: listFrom(params, 'os_type', OS_TYPES),
     os_support: listFrom(params, 'os_support', OS_SUPPORT_VALUES),
     laps: listFrom<LapsFilter>(params, 'laps', LAPS_VALUES),
     cluster: listFrom<ClusterKind>(params, 'cluster', CLUSTER_KINDS),
@@ -548,7 +600,7 @@ export function AssetsPage() {
 
   const queryArgs = useMemo<AssetsQuery>(
     () => ({
-      ...filters, zone: toWire(filters.zone), placement: toWire(filters.placement), q: q || undefined, tag: tag.trim() || undefined,
+      ...filters, os: toWire(filters.os), zone: toWire(filters.zone), placement: toWire(filters.placement), q: q || undefined, tag: tag.trim() || undefined,
       disc_status: disc.status, assignee: disc.assignee, overdue: disc.overdue || undefined,
     }),
     [filters, q, tag, disc],
@@ -560,6 +612,7 @@ export function AssetsPage() {
   // Зоны считаются по отфильтрованному набору: ушедшие в ноль страница помнит (не панель — та по умолчанию закрыта
   // и при закрытии забывала бы), иначе вторую зону не выбрать.
   const zones = useRememberedFacets(first?.facets ? { zone: facetValues(first.facets.zone) } : undefined).zone ?? []
+  const osNames = useRememberedFacets(first?.facets ? { os: facetValues(first.facets.os) } : undefined).os ?? []
   const inventory = useRememberedFacets(first?.facets ? Object.fromEntries(
     Object.keys(INVENTORY_FILTERS).map(key => [key, facetValues(first.facets?.inventory?.[key as InventoryFilterKey])]),
   ) : undefined)
@@ -628,7 +681,11 @@ export function AssetsPage() {
     ...valueChips('Источник есть', filters.source_has, (s) => SOURCE_LABELS[s], (v) => toggle('source_has', v)),
     ...valueChips('Источника нет', filters.source_missing, (s) => SOURCE_LABELS[s], (v) => toggle('source_missing', v)),
     ...valueChips('Критичность', filters.criticality, (c) => CRITICALITY_LABELS[c], (v) => toggle('criticality', v)),
-    ...valueChips('Поддержка ОС', filters.os_support, (v) => OS_SUPPORT_LABELS[v], (v) => toggle('os_support', v)),
+    ...valueChips('Тип ОС', filters.os_type, v => OS_TYPE_LABELS[v], values => toggle('os_type', values)),
+    ...valueChips('ОС', filters.os, v => v || 'Не указана', values => toggle('os', values)),
+    ...(isNonEol(filters.os_support)
+      ? [{ label: 'Поддержка ОС: Не EoL', clear: () => toggle('os_support', undefined) }]
+      : valueChips('Поддержка ОС', filters.os_support, v => OS_SUPPORT_LABELS[v], values => toggle('os_support', values))),
     ...(filters.os_version_missing ? [{ label: OS_VERSION_MISSING_LABEL, clear: () => toggle('os_version_missing', undefined) }] : []),
     ...valueChips('LAPS', filters.laps, (v) => LAPS_LABELS[v], (v) => toggle('laps', v)),
     ...valueChips('Кластер', filters.cluster, (v) => CLUSTER_LABELS[v], (v) => toggle('cluster', v)),
@@ -685,7 +742,7 @@ export function AssetsPage() {
         {adCheck && filters.ad_snapshot !== undefined && filters.ad_cell !== undefined && <AdCellNote check={adCheck} snapshot={filters.ad_snapshot} cell={filters.ad_cell} page="assets" />}
       </header>
       <div className="flex min-h-0 flex-1">
-        {filtersPanel.open && <FacetPanel inventory={inventory} facets={first?.facets ?? null} zones={zones} networkCards={networkCards} filters={filters} onToggle={toggle} disc={disc} onDisc={setDisc} total={total} tag={tagInput} onTag={setTagInput} adLabel={adLabel} onClearAd={clearAd} />}
+        {filtersPanel.open && <FacetPanel osNames={osNames} inventory={inventory} facets={first?.facets ?? null} zones={zones} networkCards={networkCards} filters={filters} onToggle={toggle} disc={disc} onDisc={setDisc} total={total} tag={tagInput} onTag={setTagInput} adLabel={adLabel} onClearAd={clearAd} />}
         <div className="flex min-w-0 flex-1 flex-col bg-app-bg">
           {write && checked.size > 0 && (
             <BulkBar onLink={() => setLinkIds([...checked])} ids={[...checked]} total={total} selectingAll={allIds.isPending} onClear={() => checkAll(false)} onMerge={() => { if (checked.size === 2) { setPreferredMergeId(undefined); setMergePair([...checked] as [number, number]) } }} facets={first?.facets ?? null} code={filters.code?.length === 1 ? filters.code[0] : undefined}

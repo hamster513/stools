@@ -92,7 +92,7 @@ def apply_catalog(db: Session, catalog: dict[str, Any]) -> dict[str, Any]:
     for product in sorted(touched):
         _update_aliases(db, product)
     if good:
-        backfill_os_identities(db.connection())
+        backfill_os_identities(db.connection(), include_label=True)
     total = db.scalar(select(func.count()).select_from(LifecycleRelease).join(LifecycleSource)
                       .where(LifecycleRelease.last_seen_at == LifecycleSource.last_success_at)) or 0
     status = ("partial" if good else "failed") if errors else ("applied" if applied else "unchanged")

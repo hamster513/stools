@@ -33,7 +33,7 @@ from api.modules.assets.core.matching import (
     tokens,
 )
 from api.modules.assets.models import Asset, AssetObservation, AssetSettings, AssetZone, Network
-from api.modules.assets.services import os_lifecycle
+from api.modules.assets.services import os_filters, os_lifecycle
 from api.modules.assets.services.host_merge import move_host_relations
 from api.modules.assets.services.networks import PLACEMENTS, NetworkList, network_for_ip
 from api.platform.filters import Values, is_all, matches, multi
@@ -238,7 +238,7 @@ def recompute(db: Session, asset: Asset, networks: NetworkList | None = None) ->
     """Каноническая карточка из наблюдений; ручные поля и закреплённые значения не трогаются."""
     rows = _observations(db, asset.id)
     product, key, report = inventory_identity(observed(r) for r in rows if r.source in ("vm", "ad", "inventoryfeed"))
-    os_lifecycle.save_identity(db, asset.id, product, key, version_reported=report is not None)
+    os_lifecycle.save_identity(db, asset.id, product, key, release_label=report["label"] if report else None)
     card = canonical([observed(r, extra={}) for r in rows], dict(asset.pinned or {}), {f: getattr(asset, f) for f in FIELDS})
     for name in FIELDS:
         setattr(asset, name, card[name])
@@ -706,6 +706,8 @@ def _pick(
     placement: frozenset[str] | None = None,
     tag: str | None = None,
     criticality: frozenset[str] | None = None,
+    os: frozenset[str] | None = None,
+    os_type: frozenset[str] | None = None,
     os_support: frozenset[str] | None = None,
     os_version_missing: bool = False,
     laps: frozenset[str] | None = None,
@@ -724,6 +726,8 @@ def _pick(
     need_observed = with_found
     from api.modules.assets.services import inventory_filters
     stmt = select(Asset).where(Asset.merged_into.is_(None))
+    if os or os_type:
+        stmt = stmt.where(Asset.id.in_(os_filters.ids(os, os_type)))
     if os_support:
         stmt = stmt.where(Asset.id.in_(os_lifecycle.ids_for_status(os_support)))
     if os_version_missing:
@@ -912,16 +916,21 @@ def _legacy_list_assets(
     facets["inventory"] = inventory_filters.facets(db, [asset.id for asset, _, _ in picked])
     lifecycle = os_lifecycle.status_by_asset(db, [a.id for a, _, _ in picked])
     facets["os_version_missing"] = 0
-    for state, missing in lifecycle.values():
+    names: dict[str, int] = {}
+    for state, missing, name in lifecycle.values():
+        names[name] = names.get(name, 0) + 1
         facets["os_support"][state] += 1
         facets["os_version_missing"] += int(missing)
+    facets["os"] = os_filters.group_names(names)
+    facets["os_type"] = os_filters.type_counts(facets["os"])
     picked.sort(key=lambda t: (t[0].name_key or normalize_fqdn(t[0].fqdn) or "~", t[0].ip, t[0].id))
     stale_days = int(settings["stale_days"])
     page = []
     for asset, rows, tracked in picked[offset : offset + limit]:
         net = networks.get(asset.network_id) if asset.network_id is not None else None
         page.append(_item(asset, rows, tracked, net, now, stale_days, counted, clusters.get(asset.id), _zone_of(net, zones)))
-        page[-1]["os_support"], page[-1]["os_version_missing"] = lifecycle.get(asset.id, ("unknown", True))
+        page[-1]["os_support"], page[-1]["os_version_missing"], page[-1]["os_label"] = lifecycle.get(
+            asset.id, ("unknown", True, asset.os))
     return page, len(picked), facets
 
 

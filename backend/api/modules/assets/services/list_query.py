@@ -14,7 +14,7 @@ from api.modules.assets.models import Asset, AssetObservation, Network
 from api.modules.assets.models import AssetReadEntry as Entry
 from api.modules.assets.models import AssetReadFinding as Finding
 from api.modules.assets.services import assets as svc
-from api.modules.assets.services import inventory_filters, os_lifecycle
+from api.modules.assets.services import inventory_filters, os_filters, os_lifecycle
 from api.modules.assets.services.networks import PLACEMENTS
 from api.platform.findings import service as findings
 from api.platform.findings.core import OPEN, STATUSES
@@ -25,9 +25,12 @@ def _data(generation: str, *, inventory_values: Any, inventory: dict[str, frozen
           source_missing: frozenset[str] | None = None, network_id: frozenset[int] | None = None,
           zone: frozenset[str] | None = None, placement: frozenset[str] | None = None, tag: str | None = None,
           criticality: frozenset[str] | None = None, laps: frozenset[str] | None = None,
+          os: frozenset[str] | None = None, os_type: frozenset[str] | None = None,
           os_support: frozenset[str] | None = None, os_version_missing: bool = False,
           cluster: frozenset[str] | None = None, ad_keys: frozenset[str] | None = None) -> Any:
     stmt = select(Entry).where(Entry.generation == generation)
+    if os or os_type:
+        stmt = stmt.where(Entry.asset_id.in_(os_filters.ids(os, os_type)))
     if os_support:
         stmt = stmt.where(Entry.asset_id.in_(os_lifecycle.ids_for_status(os_support)))
     if os_version_missing:
@@ -110,6 +113,8 @@ class Query:
         lifecycle = os_lifecycle.states_query().subquery()
         counts.append(select(literal("os_version_missing"), literal(""), func.count()).select_from(p)
                       .where(os_lifecycle.missing_version(p.c.asset_id)))
+        counts.append(select(literal("os"), lifecycle.c.os_label, func.count()).select_from(
+            p.join(lifecycle, lifecycle.c.asset_id == p.c.asset_id)).group_by(lifecycle.c.os_label))
         counts.append(select(literal("os_support"), lifecycle.c.status, func.count()).select_from(
             p.join(lifecycle, lifecycle.c.asset_id == p.c.asset_id)).group_by(lifecycle.c.status))
         for name, col, predicate in (("zone", p.c.zone, p.c.zone != ""), ("placement", p.c.placement, true()),
@@ -132,6 +137,7 @@ class Query:
             "disc_status": dict.fromkeys(STATUSES, 0), "disc_overdue": 0,
             "laps": dict.fromkeys(svc.LAPS, 0), "cluster": dict.fromkeys(svc.CLUSTER_KINDS, 0)}
         inv = self.inventory
+        facets["os"] = {}
         facets["os_support"] = dict.fromkeys(os_lifecycle.STATUSES, 0)
         counts.append(select(inv.c.key, inv.c.value, func.count()).select_from(
             inv.join(p, p.c.asset_id == inv.c.asset_id)).group_by(inv.c.key, inv.c.value))
@@ -146,6 +152,8 @@ class Query:
                 facets["inventory"][kind][value] = count
             else:
                 facets[kind][value] = count
+        facets["os"] = os_filters.group_names(facets["os"])
+        facets["os_type"] = os_filters.type_counts(facets["os"])
         return total, facets
 
     def page(self, ids: list[int], now: dt.datetime) -> list[dict[str, Any]]:
@@ -177,7 +185,8 @@ class Query:
             net = networks.get(asset.network_id) if asset.network_id is not None else None
             result.append(svc._item(asset, rows[id_], tracked[id_], net, now, int(settings["stale_days"]),
                                     self.counted, entries[id_].cluster, svc._zone_of(net, zones)))
-            result[-1]["os_support"], result[-1]["os_version_missing"] = lifecycle.get(id_, ("unknown", True))
+            result[-1]["os_support"], result[-1]["os_version_missing"], result[-1]["os_label"] = lifecycle.get(
+                id_, ("unknown", True, asset.os))
         return result
 
 

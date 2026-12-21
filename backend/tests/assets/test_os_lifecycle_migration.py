@@ -78,3 +78,33 @@ def test_rhel_upgrade_preserves_evidence_and_old_contracts(scratch):  # noqa: F8
     with engine.connect() as conn:
         assert conn.scalar(text('SELECT count(*) FROM asset_observation'))==1
         assert conn.scalar(text('SELECT count(*) FROM asset_os_lifecycle_entitlement'))==1
+
+
+def test_release_labels_backfill_only_current_inventory_and_survive_upgrade(scratch):  # noqa: F811
+    engine, cfg = scratch
+    before, after = "90e7f203ac41", "35c27ae9f6b8"
+    command.upgrade(cfg, before)
+    with Session(engine) as db:
+        host = Asset(name="linux", os="Linux")
+        db.add(host)
+        db.flush()
+        aid = host.id
+        now = utcnow()
+        db.add_all([
+            AssetObservation(asset_id=aid, source="vm", source_key="current", os="Linux", seen_at=now,
+                             extra={"os_name": "RHEL", "os_version": "8.10"}),
+            AssetObservation(asset_id=aid, source="vm", source_key="retired", os="RHEL 8.8",
+                             seen_at=now, gone_at=now),
+        ])
+        db.execute(text("""INSERT INTO asset_os_lifecycle_identity(asset_id,product,key,version_reported)
+                         VALUES (:id,'rhel','8.10',true)"""), {"id": aid})
+        db.commit()
+    command.upgrade(cfg, after)
+    with engine.connect() as conn:
+        assert conn.execute(text("""SELECT release_label, product, key FROM asset_os_lifecycle_identity
+                                   WHERE asset_id=:id LIMIT 1"""), {"id": aid}).one() == ("RHEL 8.10", "rhel", "8.10")
+        assert conn.scalar(text("SELECT os FROM asset WHERE id=:id LIMIT 1"), {"id": aid}) == "Linux"
+    command.downgrade(cfg, before)
+    with engine.connect() as conn:
+        assert "release_label" not in {column["name"] for column in inspect(conn).get_columns("asset_os_lifecycle_identity")}
+        assert conn.scalar(text("SELECT count(*) FROM asset_observation")) == 2

@@ -90,6 +90,13 @@ export const CLUSTER_LABELS: Record<ClusterKind, string> = {
   node: 'узел кластера',
 }
 
+export const OS_TYPE_LABELS = {
+  windows: 'Windows', linux: 'Linux', macos: 'macOS', unix: 'Unix / BSD',
+  network: 'Сетевые ОС', mobile: 'Мобильные ОС', other: 'Другие ОС', unknown: 'Не определён',
+} as const
+export type OsType = keyof typeof OS_TYPE_LABELS
+export const OS_TYPES = Object.keys(OS_TYPE_LABELS) as OsType[]
+
 export const OS_SUPPORT_LABELS = {
   eol: 'EoL · поддержка завершена',
   ending: 'Завершается в течение 90 дней',
@@ -102,6 +109,7 @@ export const OS_SUPPORT_VALUES = Object.keys(OS_SUPPORT_LABELS) as OsSupport[]
 export const OS_VERSION_MISSING_LABEL = 'Источник не передал версию ОС'
 
 export interface AssetItem {
+  os_label?: string
   os_support?: OsSupport
   linked_groups?: string[]
   endpoint_kind?: 'vip' | 'nat' | null
@@ -137,6 +145,8 @@ export type InventoryFilterKey = keyof typeof INVENTORY_FILTERS
 export type InventoryFilters = Partial<Record<InventoryFilterKey, string[]>>
 
 export interface AssetsFacets {
+  os?: Record<string, number>
+  os_type?: Record<OsType, number>
   os_support?: Record<OsSupport, number>
   os_version_missing?: number
   inventory: Record<InventoryFilterKey, Record<string, number>>
@@ -184,6 +194,8 @@ export interface AdCellCheck {
 }
 
 export interface AssetsQuery extends InventoryFilters {
+  os?: string[]
+  os_type?: OsType[]
   os_support?: OsSupport[]
   os_version_missing?: true
   q?: string
