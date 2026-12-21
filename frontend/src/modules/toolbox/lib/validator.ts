@@ -6,6 +6,8 @@ export interface ValidationResult {
   message: string
   line?: number
   column?: number
+  offset?: number
+  tokenLength?: number
   excerpt?: string
 }
 
@@ -17,25 +19,77 @@ export function decodeValidationFile(bytes: Uint8Array): string {
   catch { throw new Error('Не удалось прочитать UTF-8. Сохраните файл в кодировке UTF-8.') }
 }
 
-function invalid(source: string, message: string): ValidationResult {
-  const coordinates = /line(?: number)?\s+(\d+)(?:\s+at|,)?\s+column\s+(\d+)/i.exec(message)
-  const offset = /(?:at\s+)?position\s+(\d+)/i.exec(message)
-  let line: number | undefined, column: number | undefined
-  if (coordinates) { line = Number(coordinates[1]); column = Number(coordinates[2]) }
-  else if (offset || /unexpected end/i.test(message)) {
-    const prefix = source.slice(0, offset ? Number(offset[1]) : source.length).split(/\r\n|\r|\n/)
-    line = prefix.length; column = prefix[prefix.length - 1].length + 1
+// Offsets for selection refer to the textarea value (LF), even for files with CRLF.
+export function validationLocation(input: string, message: string, format: ValidationFormat) {
+  const source = input.replace(/^\uFEFF/, '')
+  const token = format === 'json' && /^Unexpected token '(.+?)', [\s\S]*is not valid JSON$/u.exec(message)
+  const coordinates = !token && /\bline(?: number)?\s+(\d+)(?:(?:\s+at|,)?\s+column\s+(\d+))?/i.exec(message)
+  const position = !token && format === 'json' && /\bposition\s+(\d+)/i.exec(message)
+  let line: number | undefined
+  let column: number | undefined
+  let index: number | undefined
+  if (position) index = Number(position[1])
+  else if (coordinates) {
+    line = Number(coordinates[1])
+    if (coordinates[2]) column = Number(coordinates[2])
+  } else if (token) {
+    // V8 sometimes reports the token but no coordinates. Never choose between duplicates.
+    const first = source.indexOf(token[1])
+    if (first >= 0 && first === source.lastIndexOf(token[1])) index = first
+  } else if (/^unexpected end of JSON/i.test(message)) index = source.length
+
+  if (index !== undefined) {
+    if (index > source.length) return
+    const prefix = source.slice(0, index).replace(/\r\n?/g, '\n')
+    line = 1
+    for (let i = 0; i < prefix.length; i++) if (prefix[i] === '\n') line++
+    column = prefix.length - prefix.lastIndexOf('\n')
   }
-  const result: ValidationResult = { status: 'invalid', message: message.slice(0, 600) }
-  if (line && column && line > 0 && column > 0) {
-    result.line = line; result.column = column
-    const text = source.split(/\r\n|\r|\n/)[line - 1]
-    if (text !== undefined) {
-      const start = Math.max(0, Math.min(column - 1, text.length) - 100)
-      result.excerpt = (start ? '…' : '') + text.slice(start, start + 200) + (text.length > start + 200 ? '…' : '')
+  if (!line || line < 1) return
+  const text = source.replace(/\r\n?/g, '\n')
+  let start = 0
+  for (let n = 1; n < line; n++) {
+    start = text.indexOf('\n', start) + 1
+    if (!start) return
+  }
+  const end = text.indexOf('\n', start)
+  const row = text.slice(start, end < 0 ? undefined : end)
+  // Blink/WebKit count code points in XML diagnostics. Textarea offsets use UTF-16.
+  let local = (column ?? 1) - 1
+  if (column && format === 'xml' && /line \d+ at column/i.test(message)) {
+    local = 0
+    let current = 1
+    for (const char of row) {
+      if (current === column) break
+      local += char.length
+      current++
     }
+    if (current !== column) column = undefined
   }
-  return result
+  if (!column || local < 0 || local > row.length) {
+    column = undefined
+    local = 0
+  }
+  // For a mismatched tag the XML parser points just after '>'. Mark the reported name.
+  const mismatch = format === 'xml' && /Opening and ending tag mismatch: (\S+) line \d+ and (\S+)/.exec(message)
+  const closing = mismatch && /<\/([^\s<>]+)\s*>$/.exec(row.slice(0, local))
+  let tokenLength: number | undefined
+  let detail: string | undefined
+  if (column && mismatch && closing && closing[1] === mismatch[2]) {
+    const shift = closing[0].length - 2
+    column -= Array.from(closing[0].slice(2)).length
+    local -= shift
+    tokenLength = closing[1].length
+    detail = 'Закрывающий тег </' + closing[1] + '> не соответствует открывающему тегу <' + mismatch[1] + '>.'
+  }
+  const from = Math.max(0, local - 100)
+  const excerpt = (from ? '…' : '') + row.slice(from, from + 200) + (row.length > from + 200 ? '…' : '')
+  return { line, column, offset: input.length - source.length + start + local, excerpt, tokenLength, detail }
+}
+
+function invalid(input: string, message: string, format: ValidationFormat): ValidationResult {
+  const { detail, ...location } = validationLocation(input, message, format) ?? { detail: undefined }
+  return { status: 'invalid', message: (detail ?? message).slice(0, 600), ...location }
 }
 
 /** Ignore literal declarations in comments, CDATA and processing instructions. */
@@ -72,7 +126,7 @@ export function validateDocument(input: string, format: ValidationFormat): Valid
       JSON.parse(source)
       return { status: 'valid', message: 'Синтаксис JSON корректен.' }
     } catch (error) {
-      return invalid(source, error instanceof Error ? error.message : 'Ошибка синтаксиса JSON.')
+      return invalid(input, error instanceof Error ? error.message : 'Ошибка синтаксиса JSON.', format)
     }
   }
   if (hasXmlDeclarations(source)) return { status: 'unsupported', message: 'DTD и объявления ENTITY не поддерживаются. Внешние ресурсы не загружаются.' }
@@ -82,7 +136,7 @@ export function validateDocument(input: string, format: ValidationFormat): Valid
   const errors = xmlErrors(doc)
   if (errors.length && genuineError(source, parser)) {
     const detail = errors[0].textContent?.split('Below is a rendering')[0].trim() || 'Ошибка синтаксиса XML.'
-    return invalid(source, detail)
+    return invalid(input, detail, format)
   }
   return { status: 'valid', message: 'Синтаксис XML корректен.' }
 }

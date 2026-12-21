@@ -12,7 +12,7 @@ export function ToolboxSidebar({ compactOnMobile = false }: { compactOnMobile?: 
     cn(LINK, on ? 'bg-row-selected text-text' : 'text-text-secondary hover:bg-row-hover hover:text-text')
 
   return (
-    <aside className={cn("flex shrink-0 flex-col border-r border-grid bg-surface", compactOnMobile ? "w-14 md:w-56" : "w-56")}>
+    <aside className={cn("flex shrink-0 flex-col overflow-y-auto border-r border-grid bg-surface", compactOnMobile ? "w-14 md:w-56" : "w-56")}>
       <div className={cn("px-4 py-4", compactOnMobile && "hidden md:block")}>
         <div className="text-sm font-semibold tracking-wide text-text">ToolBox</div>
         <div className="text-xs text-text-secondary">утилиты ИБ-специалиста</div>

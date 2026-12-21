@@ -1,3 +1,7 @@
+import { useState } from 'react'
+import { FileInspectorPage } from './components/FileInspector'
+import { WindowsEventsPage } from './pages/WindowsEventsPage'
+import { InvestigationPage } from './pages/InvestigationPage'
 import { matchPath, Redirect, useRouter } from '@/lib/router'
 import { AppShell } from '@/components/layout/AppShell'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
@@ -23,12 +27,19 @@ import { UnixTimePage } from './pages/UnixTimePage'
 /** Маршруты модуля ToolBox — всё под /toolbox. Blindspot (очистка файлов) — на прежних адресах. */
 export function ToolboxModule() {
   const { path, navigate } = useRouter()
+  const [handoff, setHandoff] = useState<File>()
+  if (handoff && path !== '/toolbox/scrub/new' && path !== '/toolbox/mail') setHandoff(undefined)
   const job = matchPath('/toolbox/scrub/:id', path)
   const jobId = job && /^\d+$/.test(job.id) ? Number(job.id) : null
 
   let page: React.ReactNode
   if (path === '/toolbox') page = <ScrubJobsPage />
-  else if (path === '/toolbox/scrub/new') page = <NewJobForm />
+  else if (path === '/toolbox/scrub/new') page = <NewJobForm initialFile={handoff} onAccepted={() => setHandoff(undefined)} />
+  else if (path === '/toolbox/mail') page = <InvestigationPage kind="mail" onScrub={file => { setHandoff(file); navigate('/toolbox/scrub/new') }} />
+  else if (path === '/toolbox/windows-events') page = <WindowsEventsPage />
+  else if (path === '/toolbox/files') page = <FileInspectorPage />
+  else if (path === '/toolbox/ioc') page = <InvestigationPage kind="ioc" />
+  else if (path === '/toolbox/url') page = <InvestigationPage kind="url" />
   else if (jobId !== null) page = <ScrubJobPage id={jobId} />
   else if (path === '/toolbox/reverse') page = <ReversePage />
   else if (path === '/toolbox/aliases') page = <AliasesPage />
@@ -47,7 +58,7 @@ export function ToolboxModule() {
   const section = sectionFor(path)
 
   return (
-    <AppShell sidebar={<ToolboxSidebar compactOnMobile={path === '/toolbox/validator'} />}>
+    <AppShell sidebar={<ToolboxSidebar compactOnMobile={['/toolbox/validator', '/toolbox/windows-events', '/toolbox/mail', '/toolbox/files', '/toolbox/ioc', '/toolbox/url'].includes(path)} />}>
       <div className="flex h-full min-h-0 flex-col">
         {section && <SectionHeader section={section} path={path} />}
         <div className="min-h-0 flex-1">

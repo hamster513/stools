@@ -1,4 +1,4 @@
-import { Binary, Calculator, EyeOff, SquareTerminal, ListFilter, FileJson, Workflow, Regex, FileKey, type LucideIcon } from 'lucide-react'
+import { Logs, FileSearch, Mail, ScanSearch, Link2, Binary, Calculator, EyeOff, SquareTerminal, ListFilter, FileJson, Workflow, Regex, FileKey, type LucideIcon } from 'lucide-react'
 
 export interface ToolboxTab {
   to: string
@@ -32,6 +32,11 @@ const LINUX_TABS: ToolboxTab[] = [
 /** Разделы модуля ToolBox: пункты меню слева, у каждого — шапка с заголовком и вкладками. */
 export const TOOLBOX_SECTIONS: ToolboxSection[] = [
   { to: '/toolbox', label: 'Blindspot', icon: EyeOff, tabs: BLINDSPOT_TABS, match: (p) => BLINDSPOT_TABS.some((t) => t.match(p)) },
+  { to: '/toolbox/mail', label: 'Анализ писем', icon: Mail, tabs: [], match: exact('/toolbox/mail') },
+  { to: '/toolbox/windows-events', label: 'События Windows', icon: Logs, tabs: [], match: exact('/toolbox/windows-events') },
+  { to: '/toolbox/files', label: 'Анализ файлов', icon: FileSearch, tabs: [], match: exact('/toolbox/files') },
+  { to: '/toolbox/ioc', label: 'Извлечение IOC', icon: ScanSearch, tabs: [], match: exact('/toolbox/ioc') },
+  { to: '/toolbox/url', label: 'Анализ URL', icon: Link2, tabs: [], match: exact('/toolbox/url') },
   { to: '/toolbox/compare', label: 'Сравнение', icon: ListFilter, tabs: [], match: exact('/toolbox/compare') },
   { to: '/toolbox/validator', label: 'Валидатор', icon: FileJson, tabs: [], match: exact('/toolbox/validator') },
   { to: '/toolbox/data', label: 'Данные и логи', icon: FileJson, tabs: [], match: exact('/toolbox/data') },

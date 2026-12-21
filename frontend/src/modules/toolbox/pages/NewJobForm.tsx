@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { AlertTriangle, ArrowLeft, FileText, Lock, UploadCloud } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -18,12 +18,13 @@ const TAB = 'rounded px-3 py-1 text-xs font-medium focus-visible:outline-none fo
  * Новое задание: файл (до 200 МБ) или вставленный текст (до 1 МБ). Текст сервер сканирует сразу,
  * файл — в фоне; в обоих случаях после 202 — карточка задания, ход там.
  */
-export function NewJobForm() {
+export function NewJobForm({ initialFile, onAccepted }: { initialFile?: File; onAccepted?: () => void }) {
   const { write } = useCan()
   const { navigate } = useRouter()
   const create = useCreateJob()
   const [mode, setMode] = useState<Mode>('file')
-  const [file, setFile] = useState<File | null>(null)
+  const [file, setFile] = useState<File | null>(initialFile ?? null)
+  useEffect(() => { if (initialFile) onAccepted?.() }, [initialFile, onAccepted])
   const [text, setText] = useState('')
   const [usersFromAd, setUsersFromAd] = useState(false)
   const [dragOver, setDragOver] = useState(false)

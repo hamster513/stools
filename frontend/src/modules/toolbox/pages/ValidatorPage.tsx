@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
+import { ValidatorEditor } from '../components/ValidatorEditor'
 import { FIELD } from '@/components/ui/Field'
 import { MAX_INPUT_BYTES } from '../lib/structured'
 import { decodeValidationFile, validateDocument } from '../lib/validator'
@@ -12,10 +13,11 @@ export function ValidatorPage() {
   const [reading, setReading] = useState(false)
   const [result, setResult] = useState<ValidationResult | null>(null)
   const file = useRef<HTMLInputElement>(null)
+  const jump = useRef<() => void>(null)
   const notice = useRef<HTMLDivElement>(null)
   const generation = useRef(0)
 
-  useEffect(() => { if (result && result.status !== 'valid') notice.current?.focus() }, [result])
+  useEffect(() => { if (result && result.status !== 'valid') notice.current?.focus({ preventScroll: !!result.line }) }, [result])
   useEffect(() => () => { generation.current++ }, [])
 
   function edit(text: string) {
@@ -53,10 +55,10 @@ export function ValidatorPage() {
             <input ref={file} type="file" accept=".json,.xml,.txt,application/json,application/xml,text/xml,text/plain" aria-label="Файл для проверки" className="hidden" onChange={event => { void loadFile(event.target.files?.[0]); event.target.value = '' }} />
             {filename && <span className="min-w-0 break-all text-xs text-text-secondary">{filename}</span>}
           </div>
-          <label htmlFor="validator-input" className="block space-y-1 text-sm text-text">
-            <span id="validator-input-label">Документ</span>
-            <textarea aria-labelledby="validator-input-label" id="validator-input" className={`${FIELD} min-h-[300px] w-full resize-y font-mono text-xs`} value={input} onChange={event => edit(event.target.value)} spellCheck={false} autoCapitalize="off" autoComplete="off" aria-invalid={result?.status === 'invalid'} aria-describedby={result ? 'validator-result' : undefined} placeholder={format === 'json' ? '{"example": true}' : '<example>Текст</example>'} />
-          </label>
+          <div className="space-y-1">
+            <label id="validator-input-label" htmlFor="validator-input" className="block text-sm text-text">Документ</label>
+            <ValidatorEditor ref={jump} value={input} onChange={edit} format={format} result={result} />
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" variant="primary" disabled={reading}>Проверить</Button>
             <Button type="button" onClick={() => edit('')}>Очистить</Button>
@@ -66,7 +68,11 @@ export function ValidatorPage() {
         {result && <div ref={notice} id="validator-result" tabIndex={-1} role={result.status === 'valid' ? 'status' : 'alert'} className={`min-w-0 rounded border p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${result.status === 'valid' ? 'border-kind-accepted/50 bg-kind-accepted/5' : 'border-kind-1/50 bg-kind-1/5'}`}>
           <h2 className="text-sm font-semibold text-text">{result.status === 'valid' ? 'Синтаксис корректен' : result.status === 'invalid' ? 'Ошибка проверки' : 'Проверка не выполнена'}</h2>
           <p className="mt-1 whitespace-pre-wrap break-words text-sm text-text">{result.message}</p>
-          {result.line && <p className="mt-2 text-sm text-text">Строка {result.line}, столбец {result.column}</p>}
+          {result.line && (
+            <button type="button" className="mt-2 text-sm text-text underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => jump.current?.()}>
+              Строка {result.line}{result.column ? ', столбец ' + result.column : ''}
+            </button>
+          )}
           {result.excerpt !== undefined && <pre className="mt-2 max-w-full overflow-x-auto rounded bg-surface p-3 font-mono text-xs text-text">{result.excerpt}</pre>}
         </div>}
         <p className="text-xs text-text-secondary">Проверяется только синтаксис, без XSD и JSON Schema. DTD и объявления ENTITY не поддерживаются. Исходный документ не изменяется.</p>
