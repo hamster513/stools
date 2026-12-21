@@ -18,6 +18,7 @@ from api.platform.routers import (
     schedules,
     security,
     storage,
+    thewasp,
     users,
 )
 
@@ -32,7 +33,7 @@ from api.platform.sync_jobs import scheduled
 router = APIRouter(prefix="/api/settings")
 for sub in (
     users.router, groups.router, roles.router, security.router, audit.router, llm.router, attack.router, oidc.router,
-    data_status_router.router, schedules.router, mail_router.router, proxy.router, storage.router,
+    data_status_router.router, schedules.router, mail_router.router, proxy.router, storage.router, thewasp.router,
 ):
     router.include_router(sub)
 

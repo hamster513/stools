@@ -37,10 +37,9 @@ class NoStore:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"].rstrip("/") not in {
-            "/api/integrations/irp/v1/vm-findings",
-            "/api/integrations/irp/v1/vm-finding-details",
-        }:
+        if scope["type"] != "http" or not scope["path"].startswith((
+            "/api/integrations/irp/v1/", "/api/settings/thewasp",
+        )):
             return await self.app(scope, receive, send)
 
         async def send_private(message: Message) -> None:

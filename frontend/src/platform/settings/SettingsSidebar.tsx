@@ -7,6 +7,7 @@ import {
   Package,
   CalendarClock,
   KeyRound,
+  Shield,
   ListChecks,
   ScrollText,
   UserRound,
@@ -27,6 +28,7 @@ const PLATFORM_ITEMS = [
   { key: 'diagnostics', label: 'Диагностические пакеты', icon: Package, admin: true },
   { key: 'proxy', label: 'Прокси', icon: Network, admin: true },
   { key: 'mail', label: 'Почта', icon: Mail, admin: true },
+  { key: 'thewasp', label: 'TheWASP', icon: Shield, admin: true },
   { key: 'llm', label: 'Модель LLM', icon: Bot, admin: true },
 ] as const
 

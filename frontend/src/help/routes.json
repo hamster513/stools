@@ -50,6 +50,7 @@
   "/settings/mail",
   "/settings/profile",
   "/settings/siem",
+  "/settings/thewasp",
   "/settings/toolbox",
   "/settings/vm",
   "/siem",

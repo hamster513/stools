@@ -124,7 +124,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
         own_summary = getattr(request.state, "audit_summary", None)
         if own_summary is not None:
             summary = str(own_summary)
-        elif path.startswith(OIDC_PREFIX):
+        elif path.startswith((OIDC_PREFIX, "/api/settings/thewasp")):
             summary = ""
         else:
             summary = request.url.query

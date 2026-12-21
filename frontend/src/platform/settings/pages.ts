@@ -17,6 +17,7 @@ import { AccessPage } from './pages/AccessPage'
 import { AuditPage } from './pages/AuditPage'
 import { ProxyPage } from './pages/ProxyPage'
 import { MailPage } from './pages/MailPage'
+import { TheWaspPage } from './pages/TheWaspPage'
 import { LlmPage } from './pages/LlmPage'
 import { AttackSettingsPage } from './pages/AttackSettingsPage'
 import { FindingsSettingsPage } from './pages/FindingsSettingsPage'
@@ -37,6 +38,7 @@ export const PAGES = new Map<string, { page: ComponentType; nested?: boolean; ne
   ['audit', { page: AuditPage, need: ['platform', 'read'] }],
   ['proxy', { page: ProxyPage, need: ['platform', 'admin'] }],
   ['mail', { page: MailPage, need: ['platform', 'admin'] }],
+  ['thewasp', { page: TheWaspPage, need: ['platform', 'admin'] }],
   ['llm', { page: LlmPage, need: ['platform', 'admin'] }],
   ['attack', { page: AttackSettingsPage, need: ['attack', 'write'] }],
   // Страница модуля открыта аналитику: загрузки и сбор — его работа. Настройку модуля

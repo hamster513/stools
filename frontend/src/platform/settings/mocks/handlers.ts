@@ -14,6 +14,7 @@ import type { AttackBundleDiff, AttackBundleState, PendingBundle } from '@/modul
 import { startMockBundleDownload } from '@/modules/attack/mocks/handlers'
 import { LLM_SETTINGS } from '@/modules/siem/mocks/data'
 import { TECHNIQUE_CATALOG } from '@/modules/siem/mocks/fixtures'
+import { scopeLabels, thewaspPath, type AccessView, type Scope } from '../api/thewasp'
 import { noSession, setMockDisplayName } from '@/modules/siem/mocks/handlers'
 import { applyTheme, readStoredTheme, type Theme } from '@/lib/theme'
 import type {
@@ -321,7 +322,35 @@ function roleBodyError(body: RoleInput): ReturnType<typeof unprocessable> | null
   return null
 }
 
+let thewasp: AccessView = {
+  source: 'environment', revision: 'environment', has_token: true, token_changed_at: null,
+  scopes: ['assets', 'accounts', 'av', 'vm', 'attack'], available_scopes: Object.keys(scopeLabels) as Scope[],
+}
+
+function thewaspDenied() {
+  return noSession() ?? ((localStorage.getItem('stools-mock-role') ?? 'admin') !== 'admin'
+    ? HttpResponse.json({ detail: 'Нужны права администратора платформы' }, { status: 403 }) : null)
+}
+
+async function changeThewasp(request: Request, generate: boolean) {
+  const denied = thewaspDenied()
+  if (denied) return denied
+  const body = await request.json() as { revision: string; scopes: Scope[]; token?: string }
+  if (body.revision !== thewasp.revision) {
+    return HttpResponse.json({ detail: 'Настройки TheWASP уже изменены. Обновите форму.' }, { status: 409 })
+  }
+  thewasp = {
+    ...thewasp, source: 'database', revision: crypto.randomUUID(), scopes: body.scopes,
+    token_changed_at: generate || body.token ? new Date().toISOString() : thewasp.token_changed_at,
+  }
+  return HttpResponse.json(generate ? { ...thewasp, token: 'mock-' + crypto.randomUUID() } : thewasp)
+}
+
 export const platformHandlers = [
+  http.get(thewaspPath, () => thewaspDenied() ?? HttpResponse.json(thewasp)),
+  http.put(thewaspPath, ({ request }) => changeThewasp(request, false)),
+  http.post(thewaspPath + '/generate', ({ request }) => changeThewasp(request, true)),
+
   http.post('/api/auth/password', async ({ request }) => {
     const denied = noSession()
     if (denied) return denied

@@ -412,6 +412,8 @@ def test_foreign_module_is_denied(client_as: Any) -> None:
 def _platform_need(method: str, path: str) -> tuple[str, str] | None:
     """Спека ролей §1.2 — независимо от api/rbac.py."""
     read = method == "GET"
+    if path == "/api/settings/thewasp" or path.startswith("/api/settings/thewasp/"):
+        return "platform", "admin"
     if path == "/api/settings/proxy" or path.startswith(("/api/settings/proxy/", "/api/settings/diagnostics/")):
         return "platform", "admin"
     if path.startswith("/api/settings/attack"):

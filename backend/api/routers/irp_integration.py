@@ -12,7 +12,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy import case, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
+from api import irp_config
+from api.db.base import get_sessionmaker
 from api.db.models import AccessGroup, AccessMembership, AccessRoleLevel, AppUser
 from api.deps import get_current_user, get_db
 from api.platform.services.access import access_for, allows
@@ -38,18 +41,16 @@ def _session_user(
         raise
 
 
-def _service_scopes(
-    credentials: HTTPAuthorizationCredentials | None,
-    settings: Settings,
-) -> frozenset[str]:
-    if credentials is None:
-        raise HTTPException(401, "service bearer required", headers={"WWW-Authenticate": "Bearer"})
+def _service_policy(credentials: HTTPAuthorizationCredentials) -> tuple[Settings, frozenset[str]]:
+    with get_sessionmaker()() as db:
+        policy = irp_config.load(db, get_settings())
+    settings = policy.settings
     token = settings.irp_service_token.get_secret_value()
     if not token:
         raise HTTPException(503, "service authentication not configured")
     if not compare_digest(credentials.credentials.encode(), token.encode()):
         raise HTTPException(401, "invalid service bearer", headers={"WWW-Authenticate": "Bearer"})
-    return frozenset(scope.strip() for scope in settings.irp_enrichment_scopes.split(",") if scope.strip())
+    return settings, frozenset(policy.scopes)
 
 
 @router.get("/session")
@@ -112,8 +113,10 @@ class _EnrichmentRoute(APIRoute):
 
         async def authenticate(request: Request) -> Response:
             # FastAPI's handler decodes JSON before it resolves route dependencies.
-            settings = get_settings()
-            scopes = _service_scopes(await BEARER(request), settings)
+            credentials = await BEARER(request)
+            if credentials is None:
+                raise HTTPException(401, "service bearer required", headers={"WWW-Authenticate": "Bearer"})
+            settings, scopes = await run_in_threadpool(_service_policy, credentials)
             request.state.irp_enrichment_scopes = scopes
             if self.require_feed:
                 if "vm_findings" not in scopes:

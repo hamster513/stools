@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import SecretStr, field_validator
+from pydantic import PrivateAttr, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +33,7 @@ class Settings(BaseSettings):
 
     irp_service_token: SecretStr = SecretStr("")
     irp_enrichment_scopes: str = ""
+    _irp_feed_epoch: str = PrivateAttr(default="")
 
     #: Secure-флаг cookie. По умолчанию включён (инструмент хранит инвентарь
     #: инфраструктуры — модель доступа не слабее, чем к самому SIEM); для

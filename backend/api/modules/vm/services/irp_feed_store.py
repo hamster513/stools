@@ -12,8 +12,9 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -23,6 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from api import irp_config
 from api.modules.vm.core.priority import priority_policy
 from api.settings import Settings
 
@@ -87,6 +89,8 @@ def _enabled(settings: Settings) -> bool:
 
 def _binding(settings: Settings, sid: str) -> str:
     context = [sid, "exposure" in _scopes(settings), priority_policy()]
+    if settings._irp_feed_epoch:
+        context.append(settings._irp_feed_epoch)
     return _mac(settings, b"access", json.dumps(context, sort_keys=True).encode()).hex()
 
 
@@ -145,7 +149,8 @@ def open_snapshot(settings: Settings, sid: str) -> Iterator[Snapshot]:
 
 
 def rebuild(
-    db: Session, settings: Settings, *, force: bool = False, stopping: Callable[[], bool] = lambda: False
+    db: Session, settings: Settings, *, force: bool = False, stopping: Callable[[], bool] = lambda: False,
+    publication: Callable[[], AbstractContextManager[bool]] = lambda: nullcontext(True),
 ) -> str | None:
     """Requires a fresh session. A failure never changes the last published file."""
     if not _enabled(settings):
@@ -219,26 +224,62 @@ def rebuild(
                 return None
             with staging.open("rb") as file:
                 os.fsync(file.fileno())
-            staging.replace(root / (sid + ".sqlite"))
-            return sid
+            with publication() as current:
+                if not current:
+                    return None
+                staging.replace(root / (sid + ".sqlite"))
+                return sid
         finally:
             staging.unlink(missing_ok=True)
 
 
+# The local writer wakes immediately. Other API processes check the committed policy
+# independently, even if the scope was off when their lifespan started.
+POLICY_POLL_SECONDS = 5
+
+
 def start(factory: Callable[[], Session], settings: Settings) -> Callable[[], None]:
     stop = threading.Event()
-    if not _enabled(settings):
-        return stop.set
+
+    def build(policy: irp_config.Policy) -> None:
+        @contextmanager
+        def publication() -> Iterator[bool]:
+            # Never read the current policy from the REPEATABLE READ data snapshot.
+            # Serialize only the final rename with a concurrent admin change.
+            with factory() as guard:
+                active = irp_config.load(guard, settings, lock=True)
+                yield not stop.is_set() and active.revision == policy.revision
+
+        with factory() as db:
+            rebuild(db, policy.settings, stopping=stop.is_set, publication=publication)
 
     def loop() -> None:
+        previous = None
+        next_check = 0.0
         while not stop.is_set():
+            irp_config.policy_changed.clear()
             try:
                 with factory() as db:
-                    rebuild(db, settings, stopping=stop.is_set)
-            except Exception as exc:  # noqa: BLE001 — isolate the worker, never log exception parameters
-                # SQL exceptions can include parameters. Never log the exception text.
+                    policy = irp_config.load(db, settings)
+                changed = previous != policy.revision
+                previous = policy.revision
+                if _enabled(policy.settings) and not stop.is_set() and (changed or time.monotonic() >= next_check):
+                    try:
+                        build(policy)
+                    finally:
+                        # Poll for policy changes often, but keep the rebuild interval on failure.
+                        next_check = time.monotonic() + 900
+            except Exception as exc:  # noqa: BLE001 — never log exception parameters
                 log.warning("TheWASP snapshot build failed (%s)", type(exc).__name__)
-            stop.wait(900)
+            if not stop.is_set():
+                irp_config.policy_changed.wait(POLICY_POLL_SECONDS)
 
-    threading.Thread(target=loop, name="thewasp-vm-feed", daemon=True).start()
-    return stop.set
+    thread = threading.Thread(target=loop, name="thewasp-vm-feed", daemon=True)
+    thread.start()
+
+    def shutdown() -> None:
+        stop.set()
+        irp_config.policy_changed.set()
+        thread.join(timeout=5)
+
+    return shutdown

@@ -647,3 +647,127 @@ def test_unrelated_cve_without_host_cannot_disable_publication(feed, db_session,
     db.add(VmCve(cve_id="CVE-2026-9000", epss=1.5))
     publish(db, feed)
     assert [r["cve"] for r in post(client, {"limit": 10})["items"]] == [CVE]
+
+
+def test_policy_poll_does_not_repeat_failed_build(feed, db_session, monkeypatch):
+    from threading import Event
+
+    polled = Event()
+    builds = []
+    polls = []
+    engine = db_session.get_bind()
+    load = store.irp_config.load
+
+    def observe(*args, **kwargs):
+        policy = load(*args, **kwargs)
+        polls.append(policy.revision)
+        if len(polls) >= 3:
+            polled.set()
+        return policy
+
+    def fail(*args, **kwargs):
+        builds.append(1)
+        raise RuntimeError
+
+    monkeypatch.setattr(store.irp_config, "load", observe)
+    monkeypatch.setattr(store, "rebuild", fail)
+    monkeypatch.setattr(store, "POLICY_POLL_SECONDS", 0.05)
+    stop = store.start(lambda: db_session.__class__(engine), feed)
+    try:
+        assert polled.wait(5)
+    finally:
+        stop()
+    assert len(builds) == 1
+
+
+def test_settings_wake_disabled_worker_revoke_and_rotate(feed, db_session, client, client_as, monkeypatch):
+    from threading import Event
+
+    admin = client_as("admin")
+    path = "/api/settings/thewasp"
+
+    def save(scopes, token=""):
+        revision = admin.get(path).json()["revision"]
+        result = admin.put(path, json={"revision": revision, "scopes": scopes, "token": token})
+        assert result.status_code == 200
+
+    sample(db_session, 3)
+    db_session.commit()
+    save(["vm"])
+    engine = db_session.get_bind()
+    original = store.rebuild
+    published = Event()
+
+    def track(*args, **kwargs):
+        sid = original(*args, **kwargs)
+        if sid:
+            published.set()
+        return sid
+
+    monkeypatch.setattr(store, "rebuild", track)
+    stop = store.start(lambda: db_session.__class__(engine), feed.model_copy(update={"irp_enrichment_scopes": ""}))
+    try:
+        assert client.post(PAGE, headers=AUTH, json={"limit": 1}).status_code == 403
+        save(["vm_findings", "exposure"])
+        assert published.wait(12)
+        first = post(client, {"limit": 1})
+        published.clear()
+        save(["vm_findings"])
+        assert client.post(PAGE, headers=AUTH, json={"cursor": first["next_cursor"]}).status_code == 409
+        assert published.wait(12)
+        second = post(client, {"limit": 1})
+        assert second["snapshot_id"] != first["snapshot_id"]
+        save([])
+        assert client.post(PAGE, headers=AUTH, json={"cursor": second["next_cursor"]}).status_code == 403
+        published.clear()
+        save(["vm_findings"])
+        assert client.post(PAGE, headers=AUTH, json={"cursor": second["next_cursor"]}).status_code == 409
+        assert published.wait(12)
+        third = post(client, {"limit": 1})
+        published.clear()
+        save(["vm_findings"], "synthetic-feed-replaced")
+        assert client.post(PAGE, headers=AUTH, json={"limit": 1}).status_code == 401
+        new = {"Authorization": "Bearer synthetic-feed-replaced"}
+        assert client.post(PAGE, headers=new, json={"cursor": third["next_cursor"]}).status_code == 422
+        assert published.wait(12)
+        assert client.post(PAGE, headers=new, json={"limit": 1}).status_code == 200
+    finally:
+        stop()
+
+
+def test_revocation_during_build_prevents_publication(feed, db_session, client_as, monkeypatch):
+    from threading import Event
+
+    from api.modules.vm.services import irp_feed_build
+
+    sample(db_session, 1)
+    db_session.commit()
+    admin = client_as("admin")
+    engine = db_session.get_bind()
+    completed, proceed, ready = Event(), Event(), Event()
+    populate, rebuild = irp_feed_build.populate, store.rebuild
+
+    def pause(*args, **kwargs):
+        result = populate(*args, **kwargs)
+        ready.set()
+        assert proceed.wait(12)
+        return result
+
+    def track(*args, **kwargs):
+        result = rebuild(*args, **kwargs)
+        completed.set()
+        return result
+
+    monkeypatch.setattr(irp_feed_build, "populate", pause)
+    monkeypatch.setattr(store, "rebuild", track)
+    stop = store.start(lambda: db_session.__class__(engine), feed)
+    try:
+        assert ready.wait(12)
+        response = admin.put("/api/settings/thewasp", json={"revision": "environment", "scopes": []})
+        assert response.status_code == 200
+        proceed.set()
+        assert completed.wait(12)
+        assert not store._files(store._root(feed))
+    finally:
+        proceed.set()
+        stop()
