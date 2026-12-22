@@ -5,6 +5,7 @@ import { AppShell } from '@/components/layout/AppShell'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { FullPageSpinner } from '@/components/ui/Spinner'
 import type { SnapshotListItem } from '@/modules/siem/api/types'
+import { MonitoringPage } from './monitoring/MonitoringPage'
 import { SiemSidebar } from './SiemSidebar'
 import { HygienePage } from './pages/HygienePage'
 import { OverviewPage } from './pages/OverviewPage'
@@ -24,6 +25,18 @@ import { SchedulerPage } from './hunting/pages/SchedulerPage'
 
 const SECTIONS = new Set(['overview', 'rules', 'clones', 'attack', 'profile', 'hygiene'])
 
+function MonitoringRoute() {
+  const { data: snapshots } = useSnapshots()
+  const { navigate } = useRouter()
+  return (
+    <AppShell sidebar={<SiemSidebar snapshotId={latestOf(snapshots ?? [])?.id ?? null} />}>
+      <ErrorBoundary resetLabel="Показать снова" onReset={() => navigate('/siem/monitoring')}>
+        <MonitoringPage />
+      </ErrorBoundary>
+    </AppShell>
+  )
+}
+
 function latestOf(snapshots: SnapshotListItem[]): SnapshotListItem | null {
   return snapshots.length > 0 ? snapshots.reduce((a, b) => (b.id > a.id ? b : a), snapshots[0]) : null
 }
@@ -31,6 +44,8 @@ function latestOf(snapshots: SnapshotListItem[]): SnapshotListItem | null {
 /** Маршруты модуля SIEM — всё под /siem. Сессию платформа уже проверила. */
 export function SiemModule() {
   const { path, search, navigate } = useRouter()
+
+  if (path === '/siem/monitoring') return <MonitoringRoute />
 
   // Threat Hunting не привязан к снапшоту правил.
   if (path === '/siem/hunting' || path.startsWith('/siem/hunting/')) {

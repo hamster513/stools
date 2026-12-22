@@ -49,6 +49,8 @@ MODULE_ADMIN_WRITES: tuple[re.Pattern[str], ...] = tuple(re.compile(p) for p in 
     r"(PUT|POST) /api/siem/profile(/preview)?",
     r"(POST|DELETE) /api/siem/attack/reference(/apply)?",
     r"PUT /api/siem/hunting/settings",
+    r"PUT /api/siem/monitoring/settings",
+    r"POST /api/siem/monitoring/preview",
     r"PUT /api/siem/logons/settings",
     r"POST /api/siem/logons/preview",
     r"POST /api/siem/hunting/intel/import",

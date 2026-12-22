@@ -20,6 +20,7 @@ export function synchronizationPost(path: string, body?: unknown) {
       '/api/vm/trends/sync': ['vm', 'trends_pull'],
       '/api/vm/trends/sync/full': ['vm', 'trends_pull'],
       '/api/siem/mp/collect': ['siem', 'kb_collect'],
+      '/api/siem/monitoring/run': ['siem', 'sources'],
       '/api/siem/logons/run': ['siem', 'logons'],
       '/api/settings/attack/download': ['attack', 'download'],
       '/api/settings/storage/measure': ['platform', 'storage'],

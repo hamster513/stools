@@ -312,6 +312,12 @@ BUCKET: dict[tuple[str, str], str] = {
 #: (в словах и подсетях — настоящие значения), псевдонимы и файлы заданий
 #: очистки (в них исходные значения), включая скачивание файлов задания.
 BUCKET.update({
+    ("PUT", "/api/siem/monitoring/settings"): "admin",
+    ("POST", "/api/siem/monitoring/preview"): "admin",
+    ("POST", "/api/siem/monitoring/run"): "write",
+    ("POST", "/api/siem/monitoring/demo"): "write",
+    ("POST", "/api/siem/monitoring/runs/{run_id}/resume"): "write",
+    ("POST", "/api/siem/monitoring/runs/{run_id}/cancel"): "write",
     ("PUT", "/api/siem/logons/settings"): "admin",
     ("POST", "/api/siem/logons/preview"): "admin",
     ("POST", "/api/siem/logons/run"): "write",
@@ -387,6 +393,8 @@ def test_module_level_matrix(monkeypatch: pytest.MonkeyPatch, client_as: Any, ar
     mismatches = []
     for route, route_path, method in routes:
         expect_403 = rank(level) < rank(_expected(method, route_path))
+        if route_path == "/api/siem/monitoring/assets":
+            expect_403 = True  # Для выбора пилотных активов нужны также права Assets.read.
         if route_path in (
             "/api/assets/assets/{asset_id}/sbom/scan",
             "/api/assets/assets/{asset_id}/sbom/comparison",

@@ -66,6 +66,7 @@
   "/siem/hunting/runs/:id",
   "/siem/hunting/scheduler",
   "/siem/hygiene",
+  "/siem/monitoring",
   "/siem/snapshots/:id/attack",
   "/siem/snapshots/:id/clones",
   "/siem/snapshots/:id/hygiene",

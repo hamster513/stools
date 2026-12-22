@@ -1,4 +1,4 @@
-import { CalendarClock, Copy, Crosshair, LayoutDashboard, Library, Newspaper, ListTree, Radar, SlidersHorizontal, Telescope } from 'lucide-react'
+import { Activity, CalendarClock, Copy, Crosshair, LayoutDashboard, Library, Newspaper, ListTree, Radar, SlidersHorizontal, Telescope } from 'lucide-react'
 import { Link, useRouter } from '@/lib/router'
 import { cn } from '@/lib/cn'
 import { useThFindings } from './hunting/api/queries'
@@ -35,11 +35,12 @@ const LINK =
  */
 export function SiemSidebar({ snapshotId }: { snapshotId: number | null }) {
   const { path } = useRouter()
+  const monitoring = path === '/siem/monitoring'
   // Счётчик новых находок; пока не загрузился (или запрос упал) — без значка.
   const newFindings = useThFindings({ status: ['new'], limit: 1 }).data?.total ?? 0
 
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-r border-grid bg-surface">
+    <aside className={cn('flex w-56 shrink-0 flex-col overflow-y-auto border-r border-grid bg-surface', monitoring && 'max-md:hidden')}>
       <div className="px-4 py-4">
         <div className="text-sm font-semibold tracking-wide text-text">SIEM Rules Analyzer</div>
         <div className="text-xs text-text-secondary">
@@ -83,6 +84,14 @@ export function SiemSidebar({ snapshotId }: { snapshotId: number | null }) {
             Разделы откроются, когда в настройках будет загружена выгрузка правил.
           </p>
         )}
+        <Link
+          to="/siem/monitoring"
+          aria-current={monitoring ? 'page' : undefined}
+          className={cn(LINK, 'mt-2', monitoring ? 'bg-row-selected text-text' : 'text-text-secondary hover:bg-row-hover hover:text-text')}
+        >
+          <Activity size={16} aria-hidden />
+          Контроль сбора
+        </Link>
         <div className="mt-2 border-t border-grid px-3 pt-3 pb-1 text-sm font-semibold tracking-wide text-text">Threat Hunting</div>
         {HUNTING_ITEMS.map(({ key, label, to, prefix, icon: Icon }) => {
           // Карточка ночи (`/siem/hunting/runs/:id`) открывается из истории планировщика — подсвечивается он.

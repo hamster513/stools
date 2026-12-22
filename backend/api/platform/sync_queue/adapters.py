@@ -38,8 +38,9 @@ def job_models() -> dict[str, type[Any]]:
     from api.modules.attack.models import AttackJob
     from api.modules.ksc.models import KscJob
     from api.modules.siem.logons.models import SiemLogonJob
+    from api.modules.siem.monitoring.models import SourceRun
     from api.modules.vm.models import VmJob
-    return {model.__tablename__: model for model in (Job, AdJob, KscJob, VmJob, AssetJob, AttackJob, SiemLogonJob, SyncJob)}
+    return {model.__tablename__: model for model in (Job, AdJob, KscJob, VmJob, AssetJob, AttackJob, SiemLogonJob, SourceRun, SyncJob)}
 
 
 def task_model(task: Task) -> type[Any]:
@@ -49,9 +50,10 @@ def task_model(task: Task) -> type[Any]:
     from api.modules.attack.models import AttackJob
     from api.modules.ksc.models import KscJob
     from api.modules.siem.logons.models import SiemLogonJob
+    from api.modules.siem.monitoring.models import SourceRun
     from api.modules.vm.models import VmJob
     return {"ad": AdJob, "ksc": KscJob, "vm": VmJob, "assets": AssetJob, "attack": AttackJob,
-            "siem": SiemLogonJob if task.kind == "logons" else Job, "platform": SyncJob, "radar": SyncJob}[task.module]
+            "siem": {"logons": SiemLogonJob, "sources": SourceRun}.get(task.kind, Job), "platform": SyncJob, "radar": SyncJob}[task.module]
 
 
 def job_state(db: Session, ref: JobRef) -> JobState:

@@ -17,6 +17,7 @@ from api.modules.siem.hunting import (
 from api.modules.siem.hunting.attack_layer import TH_LAYER
 from api.modules.siem.hunting.dispatcher import dispatch_handler, nightly_handler
 from api.modules.siem.hunting.findings_adapter import TH_ADAPTER, keys_by_filter
+from api.modules.siem.monitoring.service import start as start_monitoring
 from api.modules.siem.routers import (
     attack,
     clones,
@@ -35,6 +36,7 @@ from api.modules.siem.routers import (
 
 # Под другим именем: `hunting` в этом пакете — подпакет с моделями и сервисами, имя нельзя занимать.
 from api.modules.siem.routers.hunting import router as hunting_router
+from api.modules.siem.routers.monitoring import router as monitoring_router
 from api.modules.siem.services.attack_layer import LAYER as ATTACK_LAYER
 from api.platform import scheduler
 from api.platform.findings.adapters import register_adapter, register_bulk_filter
@@ -50,6 +52,7 @@ for sub in (
     hunting_router,
     jobs.router,
     logons.router,
+    monitoring_router,
     kb.router,
     profile.router,
     rules.router,
@@ -76,3 +79,4 @@ scheduler.register_schedule_kind("siem", "th_dispatch", dispatch_handler, jobles
 from api.modules.siem.logons.service import start_import as start_logons_import
 
 scheduler.register_schedule_kind("siem", "logons", scheduled(start_logons_import))
+scheduler.register_schedule_kind("siem", "sources", scheduled(start_monitoring))

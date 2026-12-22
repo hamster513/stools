@@ -55,7 +55,8 @@ def _sources(db: Session, module: str) -> list[Target]:
                 *(Target(f"ref_{name}", 0, title) for name, title in TITLES.items())]
     if module == "siem":
         return [Target("kb_collect", 0, "Сбор базы знаний MaxPatrol SIEM"),
-                Target("logons", 0, "Импорт авторизаций из табличного списка SIEM")]
+                Target("logons", 0, "Импорт авторизаций из табличного списка SIEM"),
+                Target("sources", 0, "Контроль сбора событий SIEM")]
     if module == "attack":
         return [Target("download", 0, "Скачать матрицу MITRE ATT&CK для подтверждения")]
     return []

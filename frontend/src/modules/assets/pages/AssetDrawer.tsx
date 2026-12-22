@@ -5,6 +5,7 @@ import { HostLinksPanel } from './HostLinks'
 import { SiemLogons } from './SiemLogons'
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Download, Monitor, Pin, PinOff, Trash2, X, Merge } from 'lucide-react'
+import { HostSiemPanel } from './HostSiemPanel'
 import { HostSbomPanel } from './HostSbomPanel'
 import { SoftwareInventory } from './SoftwareInventory'
 import { isDockerHostIp, isVisibleHostIp } from './hostIpVisibility'
@@ -540,6 +541,7 @@ export function AssetDrawer({ assetId, onClose, onOpenAsset, beforeContainers }:
   const open = assetId !== null
   const { write } = useCan()
   const { read: radarRead } = useCan('radar')
+  const { read: siemRead } = useCan('siem')
   const { read: vmRead } = useCan('vm')
   const detail = useAsset(assetId)
   const merge = useMergeAssets(assetId ?? 0)
@@ -584,11 +586,13 @@ export function AssetDrawer({ assetId, onClose, onOpenAsset, beforeContainers }:
               </div>
             </div>
             <DrawerTabs tabs={[{ key: 'overview', label: 'Обзор' }, { key: 'software', label: 'ПО и уязвимости' },
+              ...(siemRead && a?.merged_into === null ? [{ key: 'siem', label: 'События SIEM' }] : []),
               ...(vmRead && a?.merged_into === null ? [{ key: 'sbom', label: 'SBOM и Trivy' }] : [])]} current={tab} onSelect={setTab} label="Разделы хоста" />
             <div className="flex-1 overflow-y-auto px-4 py-3 text-xs">
               {detail.isLoading && <div className="flex justify-center py-8"><Spinner /></div>}
               {detail.error && <p className="text-kind-1">{detail.error instanceof ApiRequestError ? detail.error.message : 'Не удалось загрузить хост'}</p>}
               {a && tab === 'software' && <SoftwareInventory key={a.id} assetId={a.id} />}
+              {a && tab === 'siem' && siemRead && a.merged_into === null && <HostSiemPanel key={a.id} assetId={a.id} />}
               {a && tab === 'sbom' && vmRead && <HostSbomPanel key={a.id} assetId={a.id} />}
               {a && tab === 'overview' && (
                 <>
