@@ -1,4 +1,4 @@
-import { Logs, FileSearch, Mail, ScanSearch, Link2, Binary, Calculator, EyeOff, SquareTerminal, ListFilter, FileJson, Workflow, Regex, FileKey, type LucideIcon } from 'lucide-react'
+import { ListTree, ScrollText, Logs, FileSearch, Mail, ScanSearch, Link2, Binary, Calculator, EyeOff, SquareTerminal, ListFilter, FileJson, Workflow, Regex, FileKey, type LucideIcon } from 'lucide-react'
 
 export interface ToolboxTab {
   to: string
@@ -37,9 +37,10 @@ export const TOOLBOX_SECTIONS: ToolboxSection[] = [
   { to: '/toolbox/files', label: 'Анализ файлов', icon: FileSearch, tabs: [], match: exact('/toolbox/files') },
   { to: '/toolbox/ioc', label: 'Извлечение IOC', icon: ScanSearch, tabs: [], match: exact('/toolbox/ioc') },
   { to: '/toolbox/url', label: 'Анализ URL', icon: Link2, tabs: [], match: exact('/toolbox/url') },
+  { to: '/toolbox/pdql', label: 'Конструктор PDQL', icon: ListTree, tabs: [], match: exact('/toolbox/pdql') },
   { to: '/toolbox/compare', label: 'Сравнение', icon: ListFilter, tabs: [], match: exact('/toolbox/compare') },
   { to: '/toolbox/validator', label: 'Валидатор', icon: FileJson, tabs: [], match: exact('/toolbox/validator') },
-  { to: '/toolbox/data', label: 'Данные и логи', icon: FileJson, tabs: [], match: exact('/toolbox/data') },
+  { to: '/toolbox/data', label: 'Разбор логов', icon: ScrollText, tabs: [], match: exact('/toolbox/data') },
   { to: '/toolbox/decoder', label: 'Декодер', icon: Workflow, tabs: [], match: exact('/toolbox/decoder') },
   { to: '/toolbox/regex', label: 'Regex', icon: Regex, tabs: [], match: exact('/toolbox/regex') },
   { to: '/toolbox/certificates', label: 'Сертификаты', icon: FileKey, tabs: [], match: exact('/toolbox/certificates') },

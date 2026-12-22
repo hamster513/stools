@@ -1,3 +1,4 @@
+import { lineDiff, type DiffLine } from './lineDiff.ts'
 export const MAX_INPUT_BYTES = 1024 * 1024
 export const TABLE_LIMIT = 200
 const OUTPUT_LIMIT = 8 * MAX_INPUT_BYTES
@@ -12,7 +13,7 @@ export interface DataDocument {
   value?: unknown
 }
 export interface DataChange { kind: 'added' | 'removed' | 'changed'; path: string; before?: string; after?: string }
-export interface DataComparison { changes: DataChange[]; total: number }
+export interface DataComparison { changes: DataChange[]; total: number; lines?: DiffLine[]; coarse?: boolean }
 
 function checkInput(text: string) {
   if (new TextEncoder().encode(text).length > MAX_INPUT_BYTES) throw new Error('Размер ввода превышает 1 МиБ.')
@@ -203,13 +204,11 @@ export function compareDocuments(a: DataDocument, b: DataDocument, limit = 200):
     }
     visit(a.value, b.value, '')
   } else {
-    const left = a.text.split(/\r\n|\n|\r/), right = b.text.split(/\r\n|\n|\r/)
-    let start = 0, endA = left.length, endB = right.length
-    while (start < endA && start < endB && left[start] === right[start]) start++
-    while (endA > start && endB > start && left[endA - 1] === right[endB - 1]) { endA--; endB-- }
-    for (let i = start; i < Math.max(endA, endB); i++) {
-      const l = i < endA ? left[i] : undefined, r = i < endB ? right[i] : undefined
-      if (l !== r) add(l === undefined ? 'added' : r === undefined ? 'removed' : 'changed', `строка ${i + 1}`, l, r)
+    const { rows, coarse } = lineDiff(a.text, b.text)
+    result.lines = rows
+    result.coarse = coarse
+    for (const row of rows) {
+      if (row.kind !== 'same') add(row.kind, 'строка ' + (row.a ?? row.b), row.before, row.after)
     }
   }
   return result

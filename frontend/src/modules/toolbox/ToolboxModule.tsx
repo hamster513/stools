@@ -16,6 +16,7 @@ import { NewJobForm } from './pages/NewJobForm'
 import { ReversePage } from './pages/ReversePage'
 import { ScrubJobPage } from './pages/ScrubJobPage'
 import { ScrubJobsPage } from './pages/ScrubJobsPage'
+import { PdqlPage } from './pages/PdqlPage'
 import { ComparePage } from './pages/ComparePage'
 import { ValidatorPage } from './pages/ValidatorPage'
 import { StructuredPage } from './pages/StructuredPage'
@@ -44,6 +45,7 @@ export function ToolboxModule() {
   else if (path === '/toolbox/reverse') page = <ReversePage />
   else if (path === '/toolbox/aliases') page = <AliasesPage />
   else if (path === '/toolbox/lookup') page = <Redirect to="/search" />
+  else if (path === '/toolbox/pdql') page = <PdqlPage />
   else if (path === '/toolbox/compare') page = <ComparePage />
   else if (path === '/toolbox/validator') page = <ValidatorPage />
   else if (path === '/toolbox/data') page = <StructuredPage />
@@ -58,7 +60,7 @@ export function ToolboxModule() {
   const section = sectionFor(path)
 
   return (
-    <AppShell sidebar={<ToolboxSidebar compactOnMobile={['/toolbox/validator', '/toolbox/windows-events', '/toolbox/mail', '/toolbox/files', '/toolbox/ioc', '/toolbox/url'].includes(path)} />}>
+    <AppShell sidebar={<ToolboxSidebar compactOnMobile={['/toolbox/pdql', '/toolbox/compare', '/toolbox/data', '/toolbox/validator', '/toolbox/windows-events', '/toolbox/mail', '/toolbox/files', '/toolbox/ioc', '/toolbox/url'].includes(path)} />}>
       <div className="flex h-full min-h-0 flex-col">
         {section && <SectionHeader section={section} path={path} />}
         <div className="min-h-0 flex-1">

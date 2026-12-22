@@ -25,7 +25,7 @@ ToolBox — утилиты для специалиста по безопасно
 
 [Анализ писем, извлечение IOC и анализ URL](help:toolbox-investigation) помогают разобрать сообщение, проверить ссылки и найти индикаторы в STools.
 
-В меню также доступны [Сравнение списков и подсетей](help:toolbox-compare), [Данные и логи](help:toolbox-data), [Декодер](help:toolbox-decoder), [Regex](help:toolbox-regex) и [Сертификаты](help:toolbox-certificates).
+В меню также доступны [Сравнение](help:toolbox-compare), [Разбор логов](help:toolbox-data), [Конструктор PDQL](help:toolbox-pdql), [Декодер](help:toolbox-decoder), [Regex](help:toolbox-regex) и [Сертификаты](help:toolbox-certificates).
 
 Инструменты модуля — в меню слева: Blindspot, [Base64](help:toolbox-base64), [IP-калькулятор](help:toolbox-ipcalc) и Linux с вкладками [Unix time](help:toolbox-unixtime) и [Cron](help:toolbox-cron). У Blindspot вкладки сверху: «Задания» (здесь), [«Обратный перевод»](help:toolbox-reverse) и [«Соответствия»](help:toolbox-aliases).
 
