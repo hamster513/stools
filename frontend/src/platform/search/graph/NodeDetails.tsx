@@ -7,7 +7,7 @@ import { serviceSummary } from './networkServices'
 import { ObjectIcon } from '../ObjectIcon'
 import type { Graph, GraphNode, RouteStep } from './model'
 
-const ROLE_NAMES: Partial<Record<GraphNode['kind'], string>> = { proxy: 'Прокси nginx', entry: 'Внешний адрес', sensor: 'Внешнее наблюдение', endpoint: 'Назначение' }
+const ROLE_NAMES: Partial<Record<GraphNode['kind'], string>> = { nat: 'Правило NAT', proxy: 'Прокси nginx', entry: 'Внешний адрес', sensor: 'Внешнее наблюдение', endpoint: 'Назначение' }
 
 function RouteSteps({ steps }: { steps: RouteStep[] }) {
   return <ul className="space-y-2 break-words text-xs">{steps.map((step, i) => <li key={i}>
@@ -27,7 +27,7 @@ export function NodeDetails({ node, graph, pending, onPreview, onUsers, onNaviga
       <ul className="mt-1 space-y-1 text-sm">{[...findings.values()].map(item => <li key={item.id}>{item.href ? <Link className="text-primary hover:underline" to={item.href}>{item.title}</Link> : item.title} · {item.source}</li>)}</ul>
     </section>}
     <dl className="space-y-1 text-xs">{(node.entity?.facts ?? (!node.roles && node.row ? node.row.facts : [])).map(f => <div key={f.label}><dt className="inline text-text-secondary">{f.label}: </dt><dd className="inline break-words">{f.value}</dd></div>)}</dl>
-    {node.roles && <details className="space-y-2"><summary className="cursor-pointer text-sm font-medium">Объекты Радара ({node.roles.length})</summary>
+    {node.roles && <details className="space-y-2"><summary className="cursor-pointer text-sm font-medium">{node.kind === 'firewall' ? 'Публикации' : 'Объекты Радара'} ({node.roles.length})</summary>
       <ul className="space-y-2 text-xs">{node.roles.map(role => <li key={role.id} className="break-words">
         <p>{ROLE_NAMES[role.kind]} · {role.title}</p>
         <p className="text-text-secondary">{routeCaption(role)}</p>

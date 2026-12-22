@@ -3,17 +3,18 @@ import { matchesRow, matchesEntity } from '../searchText.ts'
 import { SECTION_KINDS } from '../sectionKinds.ts'
 import { uniqueServices } from './networkServices.ts'
 import { singleIp } from './dossierLink.ts'
+import { networkLevels } from './networkGraph.ts'
 
 export const MAX_NODES = 500
 export const MAX_EDGES = 1500
 export const KIND_LABELS = { host: 'Хосты', user: 'Пользователи', group: 'Группы', policy: 'Политики', cve: 'Уязвимости', software: 'Уязвимое ПО', evidence: 'Другие сведения', entry: 'Внешние адреса', nat: 'Правила NAT', proxy: 'Прокси', endpoint: 'Назначения', sensor: 'Внешние наблюдения' }
 export type ObjectKind = keyof typeof KIND_LABELS
-export type NodeKind = ObjectKind | 'category'
+export type NodeKind = ObjectKind | 'category' | 'firewall'
 export interface Category { ownerId: string; sectionId: string; count: number; total: number; visible: number; hasMore: boolean; objectKind: ObjectKind; findingCount?: number }
-export interface GraphNode { id: string; title: string; kind: NodeKind; entity?: Entity; row?: Row; category?: Category; roles?: GraphNode[]; internalSteps?: RouteStep[] }
+export interface GraphNode { id: string; title: string; kind: NodeKind; entity?: Entity; row?: Row; category?: Category; roles?: GraphNode[]; bundle?: GraphNode[]; internalSteps?: RouteStep[] }
 export interface Evidence extends Row { note: string; context: string; nodeId?: string; objectKind?: ObjectKind }
 export interface RouteStep { from: string; to: string; label: string; services?: NetworkService[] }
-export interface Edge { id: string; from: string; to: string; kind: string; label: string; evidence: Evidence[]; services?: NetworkService[]; steps?: RouteStep[]; relation?: { from: string; to: string } }
+export interface Edge { originals?: string[]; reference?: boolean; id: string; from: string; to: string; kind: string; label: string; evidence: Evidence[]; services?: NetworkService[]; steps?: RouteStep[]; relation?: { from: string; to: string } }
 export interface Graph { rootId: string; nodes: GraphNode[]; edges: Edge[]; limited: boolean; blockedCategories: string[]; sourceTruncated: string[] }
 export interface Point { x: number; y: number }
 export type FindingMode = 'cve' | 'software'
@@ -112,7 +113,8 @@ function exposureRelations(dossier: Dossier) {
   const note = dossier.sections.find(s => s.id === 'external_access')?.note ?? ''
   function link(from: string, to: string, label: string, row: Row, services?: NetworkService[]) {
     const id = JSON.stringify(['radar', from, to, label])
-    edges.set(id, { id, from, to, label, services, kind: 'radar', relation: { from, to },
+    const reference = [rows.get(from), rows.get(to)].some(n => n?.kind === 'nat' && n.facts.some(f => f.label === 'Роль'))
+    edges.set(id, { id, from, to, label, services, reference, kind: 'radar', relation: { from, to },
       evidence: [{ ...row, note, context: dossier.entity.title }] })
   }
   for (const row of links.nodes) {
@@ -323,45 +325,22 @@ function layoutGroup(node: GraphNode) {
 
 export function layoutGraph(graph: Graph, viewport?: { width: number; height: number }, previous: Record<string, Point> = {}): Record<string, Point> {
   if (graph.nodes.every(n => previous[n.id])) return previous
-  // Follow the exploration direction; cycles cannot move discovered nodes back a level.
   const outgoing = adjacency(graph.edges)
-  const exposure = graph.edges.some(e => e.kind === 'radar')
-  const indegree = new Map(graph.nodes.map(n => [n.id, 0]))
-  for (const edge of graph.edges) indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1)
-  const starts = exposure ? graph.nodes.filter(n => !indegree.get(n.id)).map(n => n.id) : [graph.rootId]
-  if (!starts.length) starts.push(graph.rootId)
-  const depth = new Map(starts.map(id => [id, 0])), queue = [...starts]
+  const depth = networkLevels(graph, outgoing)
+  const exposure = depth.size > 0
+  if (!depth.has(graph.rootId)) depth.set(graph.rootId, 0)
+  // Place ordinary dossier branches relative to their owner, even in mixed graphs.
+  const queue = [...depth.keys()]
   for (let index = 0; index < queue.length; index++) {
-    const id = queue[index], level = depth.get(id)! + 1
+    const id = queue[index]
     for (const next of outgoing.get(id) ?? []) {
       if (depth.has(next)) continue
-      depth.set(next, level); queue.push(next)
-    }
-  }
-  if (exposure) {
-    // Longest upstream path in the acyclic portion; BFS levels also place cyclic proxy chains.
-    const ready = [...starts]
-    for (let i = 0; i < ready.length; i++) {
-      const id = ready[i]
-      for (const next of outgoing.get(id) ?? []) {
-        depth.set(next, Math.max(depth.get(next) ?? 0, (depth.get(id) ?? 0) + 1))
-        const remaining = (indegree.get(next) ?? 0) - 1
-        indegree.set(next, remaining)
-        if (!remaining) ready.push(next)
-      }
+      depth.set(next, depth.get(id)! + 1); queue.push(next)
     }
   }
   const levels: string[][] = []
-  for (const [id, level] of depth) (levels[level] ??= []).push(id)
-  const detached = graph.nodes.filter(node => !depth.has(node.id)).map(node => node.id)
-  if (detached.length) levels.push(detached)
-  // Use the available width even when the fit is limited by a tall column of nodes.
-  let columnWidth = 232
-  if (viewport && viewport.height > 0 && levels.length > 1 && graph.nodes.length > 2) {
-    const rows = levels.reduce((max, level) => Math.max(max, level.length), 1)
-    const fitHeight = Math.min(1.15, viewport.height / ((rows - 1) * 112 + 132))
-    columnWidth = Math.max(columnWidth, (viewport.width * 0.92 / fitHeight - 204) / (levels.length - 1))
-  }
+  for (const node of graph.nodes) (levels[depth.get(node.id) ?? 0] ??= []).push(node.id)
+  const columnWidth = Math.min(280, Math.max(212, ((viewport?.width ?? 0) - 204) / Math.max(1, levels.length - 1)))
   const positions = { ...previous }
   const groups = new Map(graph.nodes.map(node => [node.id, layoutGroup(node)]))
   const occupied = new Map<number, number[]>()
@@ -372,9 +351,18 @@ export function layoutGraph(graph: Graph, viewport?: { width: number; height: nu
   }
   const incremental = occupied.size > 0
   const parents = new Map<string, string>()
-  for (const edge of graph.edges) if (!parents.has(edge.to)) parents.set(edge.to, edge.from)
+  const reverseRules = new Set(graph.nodes.filter(node => node.kind === 'nat' &&
+    (node.bundle?.[0] ?? node).row?.facts.some(f => f.label === 'Роль')).map(n => n.id))
+  for (const edge of graph.edges) {
+    if (edge.reference || (depth.get(edge.from) ?? 0) >= (depth.get(edge.to) ?? 0)) continue
+    const parent = parents.get(edge.to)
+    if (!parent || depth.get(parent)! < depth.get(edge.from)!) parents.set(edge.to, edge.from)
+  }
+  const priorY = (id: string) => positions[parents.get(id) ?? '']?.y ?? 0
   levels.forEach((ids, level) => {
-    ids.sort((a, b) => groups.get(a)!.localeCompare(groups.get(b)!))
+    ids.sort((a, b) => Number(reverseRules.has(a)) - Number(reverseRules.has(b)) ||
+      groups.get(a)!.localeCompare(groups.get(b)!) || (exposure ? priorY(a) - priorY(b) : 0))
+    const primary = ids.filter(id => !reverseRules.has(id)).length || ids.length
     const anchor = ids.find(id => previous[id])
     const levelX = anchor ? previous[anchor].x : undefined
     const lastPeer = new Map<string, Point>()
@@ -383,8 +371,8 @@ export function layoutGraph(graph: Graph, viewport?: { width: number; height: nu
       if (positions[id]) return
       const group = groups.get(id)!, peer = lastPeer.get(group)
       const parent = positions[parents.get(id) ?? '']
-      const x = incremental ? peer?.x ?? levelX ?? (parent ? parent.x + 232 : level * columnWidth) : level * columnWidth
-      let y = (index - (ids.length - 1) / 2) * 112
+      const x = incremental ? peer?.x ?? levelX ?? (parent && !exposure ? parent.x + 232 : level * columnWidth) : level * columnWidth
+      let y = (index - (primary - 1) / 2) * 112
       if (incremental) {
         const desired = peer?.y ?? parent?.y ?? y
         const obstacles = [...occupied].filter(([px]) => Math.abs(px - x) < 204).flatMap(([, ys]) => ys).sort((a, b) => a - b)
