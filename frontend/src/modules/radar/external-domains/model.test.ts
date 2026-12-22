@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { listParams, safeUrl, tabOf, viewOf, techEmpty, technologyText, domainHref, isHsts, reportReason, reportReasons, reportVersions } from './model.ts'
+import { listParams, safeUrl, tabOf, viewOf, techEmpty, technologyText, domainHref, technologyHref, isHsts, reportReason, reportReasons, reportVersions } from './model.ts'
 import type { Domain } from './types.ts'
 test('list state preserves filters and sorting, excludes view/selected domain/tab and bounds pagination', () => {
   const p = listParams('?domain=one.example&view=review&tab=tls&q=nginx&technology=Nginx&issue=tls_error&sort=last_scan&direction=desc&offset=67')
@@ -24,8 +24,16 @@ test('absence is distinguished from incomplete scanning, versions are not discar
 })
 
 test('cross-domain links preserve view, filters and page but reset detail tab', () => {
- const p = new URL('http://local' + domainHref('?view=review&q=nginx&offset=50&tab=tls&domain=old.test', 'next.test')).searchParams
+ const p = new URL('http://local' + domainHref('?view=review&q=nginx&offset=50&tab=history&report=35&domain=old.test', 'next.test')).searchParams
  assert.equal(p.get('domain'), 'next.test'); assert.equal(p.get('view'), 'review'); assert.equal(p.get('q'), 'nginx'); assert.equal(p.get('offset'), '50'); assert.equal(p.get('tab'), null)
+ assert.equal(p.get('report'), null)
+})
+
+test('technology links keep the final domain and encode the label as a single parameter', () => {
+  const url = new URL(technologyHref('auth.example', 'A+B & C/1.0?status=review'), 'http://local')
+  assert.equal(url.pathname, '/radar/technologies')
+  assert.deepEqual([...url.searchParams], [['domain', 'auth.example'], ['technology', 'A+B & C/1.0?status=review']])
+  assert.equal(technologyHref('auth.example'), '/radar/technologies?domain=auth.example')
 })
 
 test('HSTS is recognized consistently despite case and surrounding whitespace', () => { assert.equal(isHsts({name: ' HsTs '}), true); assert.equal(isHsts({name: 'Nginx'}), false) })
@@ -44,4 +52,15 @@ test('all observed versions survive including legacy reports and partial page re
  assert.deepEqual(reportVersions({version:'1',version_conflicts:['2','1',null]}), ['1','2'])
  assert.match(reportReason('page_collection_partial'), /дополнительных страниц/)
  assert.match(reportReason('page_collection_limit'), /Уже проверенные страницы сохранены/)
+})
+
+test('DNS, availability and analysis are independent filters with explicit reasons', () => {
+  const params = listParams('?dns_state=error&availability=denied&scan_state=skipped')
+  assert.equal(params.get('dns_state'), 'error')
+  assert.equal(params.get('availability'), 'denied')
+  assert.equal(params.get('scan_state'), 'skipped')
+  assert.match(reportReason('SSLEOFError'), /TLS/)
+  assert.match(reportReason('other_domain'), /домене/)
+  assert.doesNotMatch(reportReason('dns_error'), /NXDOMAIN/)
+  assert.equal(typeof reportReason('__proto__'), 'string')
 })

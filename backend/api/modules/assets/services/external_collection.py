@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import case, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import CompoundSelect, Select
 
 from api.modules.assets.core.external_dns import fqdn
 from api.modules.assets.core.external_reports import MAX_TARGETS, ReportError, parse, timestamp
@@ -94,11 +95,11 @@ def import_reports(db: Session, data: bytes, filename: str, login: str):
             'missing_targets': len(allowed) - len(sites)}
 
 
-def registry_names():
+def registry_names() -> CompoundSelect[tuple[str]]:
     return select(Domain.name).union(select(Result.domain.label('name')))
 
 
-def redirect_domain(value):
+def redirect_domain(value: object) -> str | None:
     if not isinstance(value, str) or len(value) > 4096:
         return None
     try:
@@ -128,17 +129,17 @@ def _redirect_links(db, groups):
     return {url: name for url, name in targets.items() if name in known}
 
 
-def latest_ids():
+def latest_ids() -> Select[tuple[int]]:
     return select(Result.id).distinct(Result.domain, Result.target).order_by(
         Result.domain, Result.target, Result.scanned_at.desc(), Result.id.desc())
 
 
-def latest_observation_data():
+def latest_observation_data(*, ids=None):
     pages = Result.data['pages']
     pages = case((func.jsonb_typeof(pages) == 'array', pages), else_=func.jsonb_build_array())
     reports = func.jsonb_build_array(Result.data).concat(pages)
     return select(Result.id, Result.domain, Result.target.label('source_target'), Result.scanned_at,
-                  cast(func.jsonb_array_elements(reports), JSONB).label('report')).where(Result.id.in_(latest_ids())).subquery()
+                  cast(func.jsonb_array_elements(reports), JSONB).label('report')).where(Result.id.in_(latest_ids() if ids is None else ids)).subquery()
 
 
 def report_observations(item):
@@ -158,11 +159,19 @@ def _report_items(db, rows):
         [item['data']['http'].get('redirects', []) for item in items])}
 
 
-def history(db, name, offset=0):
+def history(db, name, offset=0, *, report_id=None):
+    ordering = (Result.scanned_at.desc(), Result.id.desc())
+    if report_id is not None:
+        ranks = select(Result.id, func.row_number().over(order_by=ordering).label('position')).where(
+            Result.domain == name).subquery()
+        position = db.scalar(select(ranks.c.position).where(ranks.c.id == report_id))
+        if position is None:
+            raise LookupError('Отчёт выбранного домена отсутствует')
+        offset = (position - 1) // 10 * 10
     total = db.scalar(select(func.count()).select_from(Result).where(Result.domain == name))
     rows = db.execute(select(Result, Import).join(Import, Import.id == Result.import_id).where(Result.domain == name)
-                      .order_by(Result.scanned_at.desc(), Result.id.desc()).offset(offset).limit(10))
-    return {'total': total, **_report_items(db, rows)}
+                      .order_by(*ordering).offset(offset).limit(10))
+    return {'total': total, 'offset': offset, **_report_items(db, rows)}
 
 
 def latest_reports(db, name):

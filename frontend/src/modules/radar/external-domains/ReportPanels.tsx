@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { Link, useRouter } from '@/lib/router'
 import { isDiagnosticRadar } from '@/lib/radarScope'
-import { SCAN, object, objects, text, when, safeUrl, reportReasons, domainHref, isHsts, reportVersions } from './model'
+import { SCAN, object, objects, text, when, safeUrl, reportReasons, domainHref, isHsts, reportVersions, technologyHref } from './model'
 import type { Data, Domain, Report, Reports } from './types'
 
 const LINK = 'text-primary underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-focus-ring'
@@ -23,12 +23,16 @@ const VERSION_KINDS: Record<string, string> = { runtime: 'Работающая �
 function VersionEvidence({ tech }: { tech: Data }) {
   return <div className="mt-2 space-y-2">{objects(tech.version_observations).map((v, i) => <div key={i} className="border-l-2 border-grid pl-2 text-xs"><strong>{text(v.version)}</strong> · {VERSION_KINDS[text(v.kind)] ?? 'Признак версии'}<p className="break-all text-text-secondary">{text(v.resource)}</p>{v.map != null && <p className="break-all text-text-secondary">Карта: {text(v.map)}</p>}</div>)}</div>
 }
-export function TechnologyReports({ reports }: { reports: Report[] }) {
+export function TechnologyReports({ reports, current = false }: { reports: Report[]; current?: boolean }) {
   return <div className="space-y-5"><p className="text-xs text-text-secondary">Технологии относятся к проверенной странице. После перехода на другой сайт его стек не подтверждает стек исходного домена.</p>{reports.map(report => {
     const techs = objects(report.data.technologies).filter(t => !isHsts(t))
+    const page = current && safeUrl(report.data.final_url)
+    const domain = page && new URL(page).hostname.toLowerCase().replace(/\.$/, '')
     return <section key={report.id} className="rounded border border-grid p-3"><ReportOrigin report={report} />{reportReasons(report.data).map(reason => <p key={reason} className="mb-3 text-xs text-kind-2">{reason}</p>)}
       {techs.length ? <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="text-text-secondary"><tr>{['Технология / категория', 'Версия', 'Источники и признаки'].map(t => <th className="p-2" key={t}>{t}</th>)}</tr></thead><tbody>{techs.map((t, i) => <tr className="border-t border-grid align-top" key={i}>
-        <td className="p-2"><strong>{text(t.name)}</strong><p className="text-text-secondary">{text(t.categories ?? t.category)}</p></td>
+        <td className="p-2"><strong>{domain && typeof t.name === 'string'
+          ? <Link className={LINK} to={technologyHref(domain, t.name)}>{t.name}</Link>
+          : text(t.name)}</strong><p className="text-text-secondary">{text(t.categories ?? t.category)}</p></td>
         <td className="p-2"><span className="font-mono">{reportVersions(t).join(' / ') || 'Не определена'}</span>{Array.isArray(t.version_conflicts) && t.version_conflicts.length > 0 && <p className="text-kind-2">Несовпадение признаков одного ресурса: {text(t.version_conflicts)}</p>}<VersionEvidence tech={t} /></td>
         <td className="max-w-sm p-2"><p>{text(t.sources)}</p><details className="mt-1"><summary className="cursor-pointer text-primary">Признаки детекта ({objects(t.evidence).length})</summary><div className="mt-2 space-y-3">{objects(t.evidence).map((e, j) => <div className="border-t border-grid pt-2" key={j}><Properties data={e} /></div>)}{!objects(t.evidence).length && <p className="text-text-secondary">Инструмент не сохранил подробные признаки.</p>}</div></details></td>
       </tr>)}</tbody></table></div> : <p className="text-xs text-text-secondary">{report.data.scan_status === 'completed' ? 'Технологии не обнаружены. Это не подтверждает их отсутствие.' : 'Сбор неполный: технологий может не быть в отчёте.'}</p>}
@@ -69,10 +73,15 @@ export function HttpReports({ reports, links = {} }: { reports: Report[]; links?
     {reportReasons(r.data).map(reason => <p key={reason} className="mt-2 text-kind-2">{reason}</p>)}
   </section>)}</div>
 }
-function HistoryEntry({ report: r, links }: { report: Report; links?: Record<string, string> }) {
-  const [open, setOpen] = useState(false)
+function HistoryEntry({ report: r, links, selected }: { report: Report; links?: Record<string, string>; selected: boolean }) {
+  const [open, setOpen] = useState(selected)
+  const entry = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (selected) entry.current?.scrollIntoView({ block: 'start' })
+  }, [selected])
   const observations = [r, ...objects(r.data.pages).map((data, i) => ({ ...r, id: `${r.id}:page:${i}`, data, source_target: text(r.data.target), scanned_at: text(data.started_at) }))]
-  return <details onToggle={e => setOpen(e.currentTarget.open)} className="rounded border border-grid p-3 text-xs" key={r.id}><summary className="cursor-pointer"><span className="font-medium">{text(r.data.target)}</span> · {when(r.scanned_at ?? r.data.finished_at ?? r.data.started_at)} · {SCAN[text(r.data.scan_status)] ?? text(r.data.scan_status)}</summary>{open && <div className="mt-3 space-y-4">
+  return <details ref={entry} open={open} onToggle={e => setOpen(e.currentTarget.open)}
+    className={`scroll-mt-44 rounded border p-3 text-xs ${selected ? 'border-primary' : 'border-grid'}`}><summary className="cursor-pointer"><span className="font-medium">{text(r.data.target)}</span> · {when(r.scanned_at ?? r.data.finished_at ?? r.data.started_at)} · {SCAN[text(r.data.scan_status)] ?? text(r.data.scan_status)}</summary>{open && <div className="mt-3 space-y-4">
       <p className="break-words text-text-secondary">Загружен {when(r.imported_at)} · {r.imported_by} · {r.filename}</p>
       <HttpReports reports={observations} links={links} /><TechnologyReports reports={observations} /><TlsReports reports={observations} />
       {Array.isArray(r.data.errors) && r.data.errors.length > 0 && <div><h4 className="mb-2 font-medium">Ошибки и ограничения</h4><p className="break-words">{reportReasons({ errors: r.data.errors }).join(' ')}</p></div>}
@@ -80,12 +89,27 @@ function HistoryEntry({ report: r, links }: { report: Report; links?: Record<str
     </div>}</details>
 }
 export function HistoryPanel({ name }: { name: string }) {
-  const [offset, setOffset] = useState(0)
-  const query = useQuery({ queryKey: ['radar-domain-reports', name, offset], queryFn: () => api.get<Reports>(`/api/radar/external-domains/${encodeURIComponent(name)}/reports?offset=${offset}`) })
-  return <div className="space-y-3">{query.isPending && <p role="status">Загрузка истории…</p>}{query.error && <p role="alert">{query.error.message} <Button onClick={() => query.refetch()}>Повторить</Button></p>}
-    {query.data?.items.map(r => <HistoryEntry key={r.id} report={r} links={query.data?.redirect_links} />)}
+  const { search } = useRouter()
+  const [page, setPage] = useState<number | null>(null)
+  const report = page == null ? new URLSearchParams(search).get('report') : null
+  const filter = report ? 'report_id=' + encodeURIComponent(report) : 'offset=' + (page ?? 0)
+  const query = useQuery({
+    queryKey: ['radar-domain-reports', name, filter],
+    queryFn: () => api.get<Reports>(`/api/radar/external-domains/${encodeURIComponent(name)}/reports?${filter}`),
+  })
+  const offset = query.data?.offset ?? page ?? 0
+  return <div className="space-y-3">
+    {query.isPending && <p role="status">Загрузка истории…</p>}
+    {query.error && <p role="alert">{query.error.message} <Button onClick={() => query.refetch()}>Повторить</Button>
+      {report && <Button onClick={() => setPage(0)}>Вся история</Button>}
+    </p>}
+    {query.data?.items.map(r => <HistoryEntry key={r.id} report={r} selected={String(r.id) === report} links={query.data?.redirect_links} />)}
     {query.data?.items.length === 0 && <p className="text-text-secondary">История сбора отсутствует.</p>}
-    {query.data && (offset > 0 || (query.data.total ?? 0) > 10) && <div className="flex items-center gap-2"><Button disabled={!offset} onClick={() => setOffset(v => Math.max(0, v - 10))}>Назад</Button><span className="text-xs">{offset + 1}–{offset + query.data.items.length} из {query.data.total}</span><Button disabled={offset + 10 >= (query.data.total ?? 0)} onClick={() => setOffset(v => v + 10)}>Далее</Button></div>}
+    {query.data && (offset > 0 || (query.data.total ?? 0) > 10) && <div className="flex items-center gap-2">
+      <Button disabled={!offset} onClick={() => setPage(Math.max(0, offset - 10))}>Назад</Button>
+      <span className="text-xs">{offset + 1}–{offset + query.data.items.length} из {query.data.total}</span>
+      <Button disabled={offset + 10 >= (query.data.total ?? 0)} onClick={() => setPage(offset + 10)}>Далее</Button>
+    </div>}
   </div>
 }
 export function WebsiteLink({ url }: { url: string }) {

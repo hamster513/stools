@@ -4,13 +4,16 @@ import time
 from collections import defaultdict
 from contextlib import closing
 from typing import Annotated, Literal
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.db.base import get_db
+from api.modules.assets.core.external_dns import fqdn
 from api.modules.assets.models import Asset
+from api.platform.radar_bundle.runtime import active_package
 from api.platform.services.access import allows
 from api.rbac import current_access
 from api.settings import Settings, get_settings
@@ -19,8 +22,8 @@ from . import index
 from .hosts import asset_matches, for_host
 
 router = APIRouter()
-AREAS = {"ad": "ad", "ksc": "ksc", "nginx": "radar", "nettrace": "radar"}
-SOURCE = Literal["ad", "ksc", "nginx", "nettrace"]
+AREAS = {"ad": "ad", "ksc": "ksc", "nginx": "radar", "nettrace": "radar", "external_domains": "radar"}
+SOURCE = Literal["ad", "ksc", "nginx", "nettrace", "external_domains"]
 
 
 def evidence(ref, object_key):
@@ -30,9 +33,11 @@ def evidence(ref, object_key):
         href = f"/ad/domains/{ref.scope}/findings?snapshot={ref.id}"
     elif ref.source == "nginx":
         href = f"/radar/nginx/{ref.id}"
+    elif ref.source == "external_domains" and str(ref.scope).startswith("inventory:"):
+        href = "/radar/applications?" + urlencode({"domain": object_key, "sample": ref.id})
+    elif ref.source == "external_domains":
+        href = "/radar/domains?" + urlencode({"domain": object_key, "tab": "history", "report": ref.id})
     else:
-        from urllib.parse import quote
-
         device_id = quote(object_key.split(':', 2)[2], safe='')
         href = f"/radar/nettrace/snapshots/{ref.id}/devices/{device_id}"
     return {"id": ref.id, "at": ref.at, "href": href}
@@ -46,6 +51,7 @@ def history(
     since: dt.datetime,
     until: dt.datetime,
     source: SOURCE | None = None,
+    domain: Annotated[str | None, Query(min_length=1, max_length=254)] = None,
     host_id: Annotated[int | None, Query(gt=0)] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -56,7 +62,20 @@ def history(
         or not dt.timedelta(0) < until - since <= dt.timedelta(days=366)
     ):
         raise HTTPException(422, "Выберите период до 366 дней с часовым поясом")
+    if domain is not None:
+        domain = fqdn(domain.strip())
+        if not domain or source not in (None, "external_domains") or host_id:
+            raise HTTPException(422, "Выберите полное доменное имя для источника External domains")
+        source = "external_domains"
     available = [s for s, area in AREAS.items() if allows(access, area, "read")]
+    if "external_domains" in available:
+        # A domain can resolve to multiple hosts. The shared cache holds live reports only.
+        if host_id:
+            available.remove("external_domains")
+        elif active_package(db) is not None:
+            if source == "external_domains":
+                raise HTTPException(409, "История External domains недоступна в диагностическом срезе Радара")
+            available.remove("external_domains")
     if (
         not available
         or (source and source not in available)
@@ -65,7 +84,7 @@ def history(
         raise HTTPException(403, "Нет доступа к выбранному источнику")
     sources = [source] if source else available
     aliases = for_host(db, host_id, sources) if host_id is not None else None
-    scopes = index.manifest(db, settings.data_dir, sources)
+    scopes = index.manifest(db, settings.data_dir, sources, domain=domain)
     start, end = (v.astimezone(dt.UTC).isoformat() for v in (since, until))
     baseline = defaultdict(int)
     pairs = {}
@@ -107,7 +126,7 @@ def history(
         cache.execute("CREATE TEMP TABLE wanted (key TEXT PRIMARY KEY)")
         cache.executemany("INSERT INTO wanted VALUES (?)", ((key,) for key in pairs))
         binds = ",".join("?" for _ in sources)
-        obsolete = {
+        obsolete = set() if domain else {
             r["source"]
             for r in cache.execute(
                 f"SELECT source,key FROM pair WHERE source IN ({binds})", sources

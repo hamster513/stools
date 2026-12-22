@@ -107,3 +107,50 @@ class RadarAddressBinding(Base):
     server_id: Mapped[int] = mapped_column(ForeignKey('radar_server.id', ondelete='CASCADE'), primary_key=True)
     addresses: Mapped[list[str]] = mapped_column(JSONType, default=list)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class RadarApplication(Base):
+    __tablename__ = 'radar_application'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[int] = mapped_column(default=1)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_by: Mapped[str] = mapped_column(String(255))
+
+
+class RadarDomainAssessment(Base):
+    """Last calculated evidence, independent of temporary DNS inventory rows."""
+    __tablename__ = 'radar_domain_assessment'
+    domain: Mapped[str] = mapped_column(String(253), primary_key=True)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    calculated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+
+
+class RadarDomainObservation(Base):
+    """Only keep comparable changes. A gap never replaces the last good sample."""
+    __tablename__ = 'radar_domain_observation'
+    __table_args__ = (Index('ix_radar_domain_sample', 'domain', 'kind', 'id'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    domain: Mapped[str] = mapped_column(String(253))
+    kind: Mapped[str] = mapped_column(String(24))
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    values: Mapped[list[str]] = mapped_column(JSONType)
+
+
+class RadarIssue(Base):
+    """Stable evidence key. Human decisions stay in the shared findings service."""
+    __tablename__ = 'radar_issue'
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scope: Mapped[int]
+    domain: Mapped[str] = mapped_column(String(253))
+    data: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    first_seen: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    frozen: Mapped[bool]
+    resolved_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RadarApplicationMetric(Base):
+    __tablename__ = 'radar_application_metric'
+    day: Mapped[dt.date] = mapped_column(primary_key=True)
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    outdated: Mapped[int | None]

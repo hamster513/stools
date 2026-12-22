@@ -88,17 +88,24 @@ def area_of(module: str) -> str:
     return AREA_OF.get(module, module)
 
 
-def directory(db: Session, module: str) -> list[AppUser]:
+def directory(db: Session, module: str, scope_id: int = 0) -> list[AppUser]:
     """Кому можно назначить находку модуля: активные пользователи с уровнем `write` и выше в нём."""
     area = area_of(module)
-    return [
-        u for u in db.scalars(select(AppUser).where(AppUser.is_active.is_(True)).order_by(AppUser.login))
-        if allows(access_for(db, u.id), area, "write")
-    ]
+    assignable = []
+    for user in db.scalars(select(AppUser).where(AppUser.is_active.is_(True)).order_by(AppUser.login)):
+        access = access_for(db, user.id)
+        if not allows(access, area, "write"):
+            continue
+        if module == "radar" and scope_id:
+            from api.modules.radar.application_findings import readable
+            if scope_id & ~readable(access):
+                continue
+        assignable.append(user)
+    return assignable
 
 
-def _directory_logins(db: Session, module: str) -> frozenset[str]:
-    return frozenset(u.login for u in directory(db, module))
+def _directory_logins(db: Session, module: str, scope_id: int = 0) -> frozenset[str]:
+    return frozenset(u.login for u in directory(db, module, scope_id))
 
 
 # ---- Настройки -----------------------------------------------------------
@@ -270,7 +277,7 @@ def change(db: Session, *, module: str, scope_id: int, key: str, change: Change,
         row = _new_row(module, scope_id, key)
         row.first_seen_at = _first_seen(db, module, scope_id, key)
     events = _apply(row, change, actor=actor, level=level, settings=load_settings(db),
-                    assignable=_directory_logins(db, module), on=today(), bulk_id=None)
+                    assignable=_directory_logins(db, module, scope_id), on=today(), bulk_id=None)
     if events:
         if title:
             row.title = title[:512]
@@ -345,7 +352,7 @@ def bulk_change(db: Session, *, module: str, scope_id: int, keys: Sequence[str],
     Новым строкам подпись, тяжесть и возраст — сразу, одним запросом к адаптеру на вызов."""
     bulk_id = bulk_id or uuid.uuid4().hex
     get_adapter(module)
-    settings, assignable, on = load_settings(db), _directory_logins(db, module), today()
+    settings, assignable, on = load_settings(db), _directory_logins(db, module, scope_id), today()
     lock_scope(db, module, scope_id)
     existing = state_map(db, module, scope_id, keys, fresh=True)
     changed = 0

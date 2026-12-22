@@ -6,10 +6,12 @@ import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { Link, useRouter } from '@/lib/router'
 import { DossierGraphLink } from '../DossierGraphLink'
+import { DomainApplications } from '../applications/common'
 import { isDiagnosticRadar } from '@/lib/radarScope'
 import { useCan } from '@/lib/can'
 import { ApplicationPaths } from '../ApplicationPaths'
-import { day, when, TABS, TLS, SCAN, ISSUES, techEmpty, domainHref, reportReasons, type Tab } from './model'
+import { LastSuccess, ScanStatus } from './ScanStatus'
+import { day, when, TABS, TLS, SCAN, ISSUES, techEmpty, domainHref, reportReasons, technologyHref, type Tab } from './model'
 import { DnsPanel, TechnologyReports, TlsReports, HistoryPanel, HttpReports, WebsiteLink } from './ReportPanels'
 import type { Domain, Registry, Reports } from './types'
 
@@ -41,7 +43,8 @@ export function DomainDetail({ name, initial, tab, onTab, onClose }: { name: str
   const reports = useQuery({ queryKey: ['radar-domain-latest', name], queryFn: () => api.get<Reports>(`/api/radar/external-domains/${encodeURIComponent(name)}/latest`), enabled: ['technologies', 'tls'].includes(tab) })
   return <article className="min-w-0 bg-surface" aria-label={`Домен ${name}`}>
     <header className="sticky top-0 z-10 border-b border-grid bg-surface px-4 pt-4"><div className="flex items-start gap-3"><div className="min-w-0 flex-1"><h2 className="break-all text-lg font-semibold">{name}</h2><p className="mt-1 text-xs text-text-secondary">{item ? `${SCAN[item.scan_state] ?? item.scan_state} · ${when(item.last_scanned_at)}` : 'Загрузка…'}</p></div><button aria-label="Закрыть карточку домена" className="rounded p-1 text-text-secondary hover:bg-row-hover focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={onClose}><X size={20} /></button></div>
-      <div className="my-3 flex flex-wrap gap-4 text-xs"><DossierGraphLink value={name} domain /><WebsiteLink url={`https://${name}`} />{assets && !offline && item?.dns_current && <Link className={LINK} to={`/assets/external-domains?domain=${encodeURIComponent(name)}`}>Домен в активах</Link>}</div>
+      <div className="my-3 flex flex-wrap gap-4 text-xs"><DossierGraphLink value={name} domain />
+        {!offline && <Link className={LINK} to={`/changes?source=external_domains&domain=${encodeURIComponent(name)}`}>Изменения</Link>}<WebsiteLink url={`https://${name}`} />{assets && !offline && item?.dns_current && <Link className={LINK} to={`/assets/external-domains?domain=${encodeURIComponent(name)}`}>Домен в активах</Link>}</div>
       <div role="tablist" aria-label="Данные домена" className="flex gap-4 overflow-x-auto">{Object.entries(TABS).map(([key, title]) => <button key={key} role="tab" id={`domain-tab-${key}`} aria-selected={tab === key} aria-controls={`domain-panel-${key}`} tabIndex={tab === key ? 0 : -1} className={`whitespace-nowrap border-b-2 pb-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${tab === key ? 'border-primary font-semibold text-text' : 'border-transparent text-text-secondary hover:text-text'}`} onClick={() => onTab(key as Tab)} onKeyDown={e => {
         const keys = Object.keys(TABS) as Tab[], index = keys.indexOf(tab)
         const next = e.key === 'ArrowRight' ? keys[(index + 1) % keys.length] : e.key === 'ArrowLeft' ? keys[(index + keys.length - 1) % keys.length] : e.key === 'Home' ? keys[0] : e.key === 'End' ? keys[keys.length - 1] : null
@@ -53,26 +56,34 @@ export function DomainDetail({ name, initial, tab, onTab, onClose }: { name: str
       {!item && query.error && <p role="alert">{query.error.message} <Button onClick={() => query.refetch()}>Повторить</Button></p>}
       {!item && query.isSuccess && <p>Домен не найден в реестре и истории сбора.</p>}
       {item?.dns_current === false && <p className="text-xs text-kind-2">Домен отсутствует в текущем DNS-реестре. Здесь сохранена история сбора.</p>}
+      {item && tab === 'overview' && <ScanStatus item={item} name={name} />}
+      {item && tab === 'technologies' && <LastSuccess item={item} name={name} />}
+      {item && !offline && tab === 'overview' && <DomainApplications name={name} />}
       {item && tab === 'overview' && <Overview item={item} onTab={onTab} />}
       {item && tab === 'dns' && <DnsPanel item={item} />}
       {tab === 'routes' && <ApplicationPaths name={name} />}
       {tab === 'history' && <HistoryPanel name={name} />}
+      {tab === 'technologies' && <Link className={LINK} to={technologyHref(name)}>Открыть реестр технологий этого домена →</Link>}
       {['technologies', 'tls'].includes(tab) && <>
         {reports.isPending && <p role="status">Загрузка результатов сбора…</p>}
         {reports.error && <p role="alert">{reports.error.message} <Button onClick={() => reports.refetch()}>Повторить</Button></p>}
         {reports.data?.items.length === 0 && !reports.data.related_items?.length && <p className="text-text-secondary">Для домена пока нет отчётов.</p>}
-        {reports.data && tab === 'technologies' && <>{!!reports.data.related_items?.length && <section><h3 className="mb-3 font-semibold">Найдено при переходах на этот домен</h3><TechnologyReports reports={reports.data.related_items} /></section>}{!!reports.data.items.length && <section>{!!reports.data.related_items?.length && <h3 className="mb-3 font-semibold">Проверки домена и его страниц</h3>}<TechnologyReports reports={reports.data.items} /></section>}</>}
+        {reports.data && tab === 'technologies' && <>{!!reports.data.related_items?.length && <section><h3 className="mb-3 font-semibold">Найдено при переходах на этот домен</h3><TechnologyReports current reports={reports.data.related_items} /></section>}{!!reports.data.items.length && <section>{!!reports.data.related_items?.length && <h3 className="mb-3 font-semibold">Проверки домена и его страниц</h3>}<TechnologyReports current reports={reports.data.items} /></section>}</>}
         {reports.data && tab === 'tls' && <><TlsReports reports={[...reports.data.items, ...(reports.data.related_items ?? [])]} /><details><summary className="cursor-pointer text-primary">Ответы HTTP и полные цепочки переходов</summary><div className="mt-3"><HttpReports reports={[...reports.data.items, ...(reports.data.related_items ?? [])]} links={reports.data.redirect_links} /></div></details></>}
       </>}
     </div>
   </article>
 }
-export function DomainDrawer({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+export function DomainDrawer({ children, onClose, label = 'Карточка External domains' }: {
+  children: React.ReactNode
+  onClose: () => void
+  label?: string
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const node = dialog.current; node?.showModal()
     return () => { node?.close(); if (previous?.isConnected) previous.focus() }
   }, [])
-  return createPortal(<dialog ref={dialog} aria-label="Карточка External domains" className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-[960px] overflow-y-auto border-l border-grid bg-surface p-0 text-text shadow-xl backdrop:bg-black/40" onCancel={e => { e.preventDefault(); onClose() }} onClick={e => { if (e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left) onClose() }}>{children}</dialog>, document.body)
+  return createPortal(<dialog ref={dialog} aria-label={label} className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-[960px] overflow-y-auto border-l border-grid bg-surface p-0 text-text shadow-xl backdrop:bg-black/40" onCancel={e => { e.preventDefault(); onClose() }} onClick={e => { if (e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left) onClose() }}>{children}</dialog>, document.body)
 }

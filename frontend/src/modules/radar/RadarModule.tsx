@@ -1,14 +1,17 @@
 import { useState } from 'react'
 import { DossierGraphLink } from './DossierGraphLink'
 import { RadarDataset } from './RadarDataset'
-import { Cable, Globe, List, Network, Radar, Server, Settings, type LucideIcon } from 'lucide-react'
+import { AppWindow, Cable, Globe, Layers, List, Network, Radar, Server, Settings, type LucideIcon } from 'lucide-react'
 import { AppShell } from '@/components/layout/AppShell'
 import { Button } from '@/components/ui/Button'
 import { FIELD } from '@/components/ui/Field'
 import { Link, Redirect, useRouter } from '@/lib/router'
+import { isDiagnosticRadar } from '@/lib/radarScope'
 import { useCan } from '@/lib/can'
 import { dateText, useServers } from './api'
 import { DomainsPage } from './DomainsPage'
+import { TechnologiesPage } from './external-domains/TechnologiesPage'
+import { ApplicationsPage } from './applications/ApplicationsPage'
 import { PathsPage } from './PathsPage'
 import { InternetPublication } from './InternetPublication'
 import { ScanFactoryPage } from './ScanFactory'
@@ -38,6 +41,8 @@ const sections: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/radar', label: 'Обзор', icon: List },
   { to: '/radar/access', label: 'Доступ из интернета', icon: Globe },
   { to: '/radar/domains', label: 'External domains', icon: Globe },
+  { to: '/radar/applications', label: 'Приложения', icon: AppWindow },
+  { to: '/radar/technologies', label: 'Технологии', icon: Layers },
   { to: '/radar/paths', label: 'Пути к приложениям', icon: Network },
   { to: '/radar/nginx', label: 'Конфиги reverse proxy (nginx)', icon: Server },
   { to: '/radar/nettrace', label: 'NetTrace', icon: Cable },
@@ -46,6 +51,7 @@ const sections: { to: string; label: string; icon: LucideIcon }[] = [
 export function RadarModule() {
   const { path, search } = useRouter()
   const { write } = useCan('radar')
+  const offline = isDiagnosticRadar(search)
   const nginx = /^\/radar\/nginx\/(\d+)$/.exec(path)
   const check = /^\/radar\/access\/(\d+)\/(\d+)$/.exec(path)
   const section = sections.slice(1).find(s => path === s.to || path.startsWith(s.to + '/')) ?? sections[0]
@@ -54,6 +60,7 @@ export function RadarModule() {
   return <AppShell sidebar={<aside className="flex w-12 shrink-0 flex-col overflow-y-auto border-r border-grid bg-surface sm:w-56">
     <div className="flex items-center gap-2 p-3 font-semibold"><Radar className="shrink-0 text-primary" size={20} /><span className="hidden sm:inline">Радар</span></div>
     <nav aria-label="Разделы Радара" className="space-y-0.5 px-1 sm:px-2">{sections.map(({ to, label, icon: Icon }) => {
+      if (offline && to === '/radar/applications') return null
       const current = !scanHosts && to === section.to
       return <Link key={to} to={to} title={label} aria-label={label} aria-current={current ? 'page' : undefined}
         className={'flex items-center gap-2.5 rounded px-2.5 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus-ring ' + (current ? 'bg-row-selected font-medium text-primary' : 'text-text-secondary hover:bg-row-hover hover:text-text')}>
@@ -67,6 +74,8 @@ export function RadarModule() {
       {scanHosts ? <ScanFactoryPage /> : nginx ? <SnapshotPage key={nginx[1]} id={Number(nginx[1])} />
         : check ? <InternetPublication key={path} device={Number(check[1])} index={Number(check[2])} />
         : section.to === '/radar/domains' ? <DomainsPage />
+        : section.to === '/radar/applications' ? (offline ? <p>Приложения недоступны в диагностическом срезе.</p> : <ApplicationsPage />)
+        : section.to === '/radar/technologies' ? <TechnologiesPage />
         : section.to === '/radar/nginx' ? <ServersPage /> : section.to === '/radar/nettrace' ? <NettracePage />
         : <PathsPage key={section.to} section={section.to} />}
     </div></div></RadarDataset>

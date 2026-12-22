@@ -3,12 +3,12 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { FIELD } from '@/components/ui/Field'
-import { Link } from '@/lib/router'
+import { Link, useRouter, useSearchParams } from '@/lib/router'
 import { useMe } from '@/api/auth'
 import { atLeast } from '@/platform/access/types'
 import { VmWeeklyStats } from './VmWeeklyStats'
 
-const names = { ad: 'AD', ksc: 'KSC', nginx: 'nginx', nettrace: 'NetTrace' } as const
+const names = { ad: 'AD', ksc: 'KSC', nginx: 'nginx', nettrace: 'NetTrace', external_domains: 'External domains' } as const
 type Source = keyof typeof names
 interface Ref { id: number; at: string; href: string }
 interface Event { id: number; source: Source; label: string; field: string; before: unknown; after: unknown; current: Ref; previous: Ref; hosts: { id: number; name: string; by_ip: boolean }[] }
@@ -35,13 +35,29 @@ function Value({ value }: { value: unknown }) {
 
 export function ChangeHistory({ hostId }: { hostId?: number }) {
   const { data: me } = useMe()
+  const { navigate } = useRouter()
+  const params = useSearchParams()
+  const [hostSource, setHostSource] = useState('')
+  const source = hostId ? hostSource : params.get('source') ?? ''
+  const domain = source === 'external_domains' ? params.get('domain') ?? '' : ''
   const [now] = useState(() => new Date())
-  const [period,setPeriod] = useState('7')
+  const [period,setPeriod] = useState(() => source === 'external_domains' ? '30' : '7')
   const [from,setFrom] = useState(() => localDay(new Date(now.getTime()-6*86400000)))
   const [to,setTo] = useState(() => localDay(now))
-  const [source,setSource] = useState('')
   const [offset,setOffset] = useState(0)
-  const allowed = (Object.keys(names) as Source[]).filter(s => me && atLeast(me.access,s==='ad'||s==='ksc'?s:'radar','read'))
+  const allowed = (Object.keys(names) as Source[]).filter(s => me && !(hostId && s === 'external_domains') &&
+    atLeast(me.access,s==='ad'||s==='ksc'?s:'radar','read'))
+  function filter(nextSource: string, nextDomain = '') {
+    setOffset(0)
+    if (hostId) {
+      setHostSource(nextSource)
+      return
+    }
+    const url = new URLSearchParams()
+    if (nextSource) url.set('source',nextSource)
+    if (nextDomain) url.set('domain',nextDomain)
+    navigate(url.size ? '/changes?' + url : '/changes')
+  }
   const custom = period === 'custom'
   const start = custom ? new Date(from+'T00:00:00') : new Date(now.getTime()-Number(period)*86400000)
   const end = custom ? new Date(to+'T00:00:00') : now
@@ -49,6 +65,7 @@ export function ChangeHistory({ hostId }: { hostId?: number }) {
   const valid = end > start && end.getTime()-start.getTime() <= 366*86400000
   const query = new URLSearchParams({ since: valid ? start.toISOString() : '', until: valid ? end.toISOString() : '', offset:String(offset),limit:'50' })
   if (source) query.set('source',source)
+  if (domain) query.set('domain', domain)
   if (hostId) query.set('host_id',String(hostId))
   const list = useQuery({ queryKey:['change-analysis',query.toString(),me?.login,allowed.join(',')], enabled: valid && allowed.length>0,
     queryFn:()=>api.get<Result>('/api/change-analysis?'+query), refetchInterval:q => q.state.data?.coverage.some(s=>s.pending) ? 3000 : false })
@@ -63,8 +80,17 @@ export function ChangeHistory({ hostId }: { hostId?: number }) {
       </select></label>
       {custom && <><label>С<input className={FIELD} type="date" value={from} onChange={e=>{setFrom(e.target.value);setOffset(0)}} /></label>
         <label>По<input className={FIELD} type="date" value={to} onChange={e=>{setTo(e.target.value);setOffset(0)}} /></label></>}
-      <label>Источник<select className={FIELD} value={source} onChange={e=>{setSource(e.target.value);setOffset(0)}}>
+      <label>Источник<select className={FIELD} value={source} onChange={e=>filter(e.target.value)}>
         <option value="">Все доступные</option>{allowed.map(s=><option key={s} value={s}>{names[s]}</option>)}</select></label>
+      {source === 'external_domains' && <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{
+        e.preventDefault()
+        filter(source, String(new FormData(e.currentTarget).get('domain') ?? '').trim())
+      }}>
+        <label>Исходный домен<input key={domain} name="domain" type="search" defaultValue={domain}
+          maxLength={254} placeholder="portal.example.org" className={FIELD} /></label>
+        <Button type="submit">Применить</Button>
+        {domain && <Button type="button" onClick={()=>filter(source)}>Все домены</Button>}
+      </form>}
     </div>
     {!valid && <p role="alert">Выберите период до 366 дней.</p>}
     {me && !allowed.length && <p>Нет доступа к источникам истории.</p>}
@@ -84,7 +110,7 @@ export function ChangeHistory({ hostId }: { hostId?: number }) {
           <td className="p-2"><strong className="break-all">{e.label}</strong><div>{fields[e.field] ?? e.field}</div>
             {!hostId && e.hosts.map(h=><Link key={h.id} to={'/search?'+new URLSearchParams({view:'changes',asset:String(h.id),q:h.name})} className="block text-primary underline">{h.name}{h.by_ip ? ' · по IP из снимка' : ''}</Link>)}
             {hostId && e.hosts.some(h=>h.id===hostId && h.by_ip) && <small>По текущему адресу хоста в Assets</small>}</td>
-          <td className="max-w-xs p-2"><Value value={e.before} /></td><td className="max-w-xs p-2"><Value value={e.after} /></td>
+          <td className="max-w-xs break-words p-2"><Value value={e.before} /></td><td className="max-w-xs break-words p-2"><Value value={e.after} /></td>
           <td className="p-2">{names[e.source]}<div className="whitespace-nowrap text-primary">
             <Link to={e.previous.href} title={formatDate(e.previous.at)}>#{e.previous.id}</Link> → <Link to={e.current.href} title={formatDate(e.current.at)}>#{e.current.id}</Link></div></td>
         </tr>)}</tbody></table></div> : !building && <p>За выбранный период в сопоставимых наблюдениях изменений не найдено.</p>}

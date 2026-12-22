@@ -114,6 +114,9 @@ def enqueue(db: Session, roots: list[dict[str, Any]], *, actor: str, user_id: in
             commit: bool = True) -> SyncRun:
     lock(db)
     graph = configs(db)
+    if origin == "radar_snapshot":
+        # A local materialization must never cause network calls through configured dependencies.
+        graph.pop("radar/application_refresh/0", None)
     validate_graph(graph)
     requests: dict[str, dict[str, Any]] = {}
     for root in roots:

@@ -129,7 +129,7 @@ def test_dossier_uses_unique_source_identity_and_respects_module_rights(client_a
 
     analyst = client_as({'radar': 'read', 'assets': 'read'})
     page = ready(analyst, 0, 2)
-    assert set(page['available']) == {'nginx', 'nettrace'}
+    assert set(page['available']) == {'nginx', 'nettrace', 'external_domains'}
     assert len(page['items']) == 2
     for asset in (alpha, beta):
         mine = ready(analyst, 0, 2, host_id=asset.id)['items']

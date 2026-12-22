@@ -80,7 +80,7 @@ export function FindingWorkBlock({ module, scopeId, findingKey, title, severity,
   const { write, admin } = useCan(findingArea(module))
   const settings = useFindingSettings()
   const state = useFindingState({ module, scope_id: scopeId, key: findingKey })
-  const directory = useUsersDirectory(module, write)
+  const directory = useUsersDirectory(module, write, scopeId)
   const save = useChangeFinding()
   const s = state.data
   const [form, setForm] = useState<Form | null>(null)

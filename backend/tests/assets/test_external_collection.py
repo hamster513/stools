@@ -145,7 +145,8 @@ def test_redirect_registry_links_full_certificate_and_exact_navigation(scope, db
     summary = listing['items'][0]
     expected = {'https://MAIN.example.net/landing': 'main.example.net', 'https://web.example.org/home': 'web.example.org'}
     assert {r['to']: r['domain'] for r in summary['redirects'] if r['in_registry']} == expected
-    assert set(summary['issues']) == {'redirect_external', 'scan_partial'}
+    assert summary['availability'] == 'redirect' and summary['scan_state'] == 'skipped'
+    assert set(summary['issues']) == {'redirect_external', 'scan_skipped'}
     assert summary['tls']['san_count'] == 66
     history = writer.get('/api/radar/external-domains/web.example.org/reports').json()
     assert history['redirect_links'] == expected

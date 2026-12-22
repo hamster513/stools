@@ -60,10 +60,11 @@ export function useBulkChange() {
 
 /** Кому можно назначить находку модуля — у кого в нём «аналитик» и выше. Спросить может
  *  только тот, кто сам назначает: без права записи запрос не идёт (сервер ответил бы 403). */
-export function useUsersDirectory(module: string, enabled = true) {
+export function useUsersDirectory(module: string, enabled = true, scopeId?: number) {
+  const scope = module === 'radar' ? scopeId : undefined
   return useQuery<DirectoryUser[], ApiRequestError>({
-    queryKey: ['users-directory', module],
-    queryFn: () => api.get(`/api/users/directory${buildQuery({ module })}`),
+    queryKey: ['users-directory', module, scope],
+    queryFn: () => api.get(`/api/users/directory${buildQuery({ module, scope_id: scope })}`),
     staleTime: 5 * 60_000,
     enabled,
   })

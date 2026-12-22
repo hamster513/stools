@@ -28,6 +28,8 @@ def candidates(db):
 
 
 def synchronize(db, handle):
+    from api.modules.radar.scan_status import dns_state, remember_dns
+
     resolver = system_resolver()
     names = candidates(db)
     now = utcnow()
@@ -39,6 +41,7 @@ def synchronize(db, handle):
             if handle.cancelled():
                 raise JobCancelled()
             existing = {r.name: r for r in db.scalars(select(AssetExternalDomain).where(AssetExternalDomain.name.in_(batch)))}
+            negative = {}
             futures = {name: pool.submit(lookup, name, existing[name].dns if name in existing else None, resolver, now)
                        for name in batch}
             for name, future in futures.items():
@@ -47,6 +50,7 @@ def synchronize(db, handle):
                 errors += int(partial)
                 row = existing.get(name)
                 if not ips:
+                    negative[name] = dns_state(name, dns, False)
                     if row is not None:
                         db.delete(row)
                     continue
@@ -60,6 +64,7 @@ def synchronize(db, handle):
                 db.execute(delete(AssetExternalDomainIp).where(AssetExternalDomainIp.domain == name))
                 db.add_all(AssetExternalDomainIp(domain=name, address=ip) for ip in ips)
                 published += 1
+            remember_dns(db, batch, negative, now)
             processed += len(batch)
             handle.report_progress(processed, len(names), f'Внешних доменов: {published}')
     for stale in batched(previous_names - names.keys(), 500):

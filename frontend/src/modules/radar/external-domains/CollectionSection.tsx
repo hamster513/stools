@@ -32,7 +32,7 @@ export function ExternalDomainsSection() {
     const form = new FormData(); form.append('file', file!)
     return api.postForm<Imported>('/api/radar/external-domains/collection/import', form)
   }, onSuccess: () => {
-    for (const key of ['external-domain-collection', 'assets-external-domains', 'radar-domain-reports', 'radar-external-domains', 'radar-domain-latest']) client.invalidateQueries({ queryKey: [key] })
+    for (const key of ['external-domain-collection', 'assets-external-domains', 'radar-domain-reports', 'radar-external-domains', 'radar-domain-latest', 'radar-technologies']) client.invalidateQueries({ queryKey: [key] })
   } })
   const busy = prepare.isPending || upload.isPending
   const error = fileError || status.error?.message || prepare.error?.message || upload.error?.message

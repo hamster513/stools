@@ -260,6 +260,12 @@ class QueueWorker:
                         ensure_queued(db)
                         from api.modules.vm.services.archive_batches import cleanup
                         cleanup(db)
+                        from api.modules.radar.application_threats import ensure_refresh
+                        try:
+                            ensure_refresh(db)
+                        except Exception:
+                            db.rollback()
+                            log.exception("Не удалось поставить в очередь пересчёт внешних приложений")
                     dispatch(db)
             except Exception:
                 log.exception("Не удалось обработать очередь синхронизаций")

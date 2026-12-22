@@ -1,6 +1,6 @@
 from itertools import batched
 from pathlib import PurePosixPath
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -19,13 +19,18 @@ from api.modules.assets.services.external_domains import (
     inventory_details,
     sync_status,
 )
-from api.modules.radar.external_domains import Filters, external_domain_rows
+from api.modules.radar.external_domains import Filters, external_domain_rows, last_successes
+from api.modules.radar.technology_catalog import technology_detail, technology_list
 from api.platform.export import Column, export_response
 from api.platform.radar_bundle.runtime import radar_db
+from api.platform.services.access import Access, allows
+from api.rbac import current_access
 
 router = APIRouter(prefix='/external-domains', tags=['radar'])
 Database = Annotated[Session, Depends(radar_db)]
 DomainFilters = Annotated[Filters, Depends()]
+Rights = Annotated[Access, Depends(current_access)]
+TechnologyStatus = Literal['matched', 'review', 'unknown'] | None
 
 
 @router.get('')
@@ -33,15 +38,18 @@ def domains(db: Database, filters: DomainFilters,
             offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
     rows, facets = external_domain_rows(db, filters)
     page = rows[offset:offset + limit]
+    successes = last_successes(db, {row['name']: row for row in page})
     details = inventory_details(db, [row['name'] for row in page], include_sources=True)
     return {'total': len(rows), 'facets': facets, 'sync': None if db.info.get('radar_package') else sync_status(db),
-            'items': [{**details[row['name']], **row} for row in page]}
+            'items': [{**details[row['name']], **row, 'last_success': successes.get(row['name'], [])} for row in page]}
 
 
 EXPORT_COLUMNS = (Column('name', 'Домен'), Column('addresses', 'IP-адреса'),
-                  Column('scan_state', 'Состояние сканирования'), Column('last_scanned_at', 'Последнее сканирование'),
+                  Column('scan_state', 'Анализ технологий'), Column('last_scanned_at', 'Последнее сканирование'),
                   Column('technologies', 'Технологии и версии'), Column('tls', 'Состояние TLS'),
-                  Column('not_after', 'Окончание сертификата'), Column('issues', 'Требует внимания'))
+                  Column('not_after', 'Окончание сертификата'), Column('issues', 'Требует внимания'),
+                  Column('dns_state', 'DNS'), Column('dns_at', 'Дата DNS'), Column('availability', 'Доступность'),
+                  Column('reasons', 'Протоколы и причины'))
 
 
 @router.get('/export')
@@ -55,6 +63,8 @@ def export_domains(db: Database, filters: DomainFilters, format: str = 'csv'):
                 technologies = [' '.join([item['name'], ', '.join(item['versions'])]).strip()
                                 for item in row['technologies']]
                 yield {**row, 'addresses': ', '.join(addresses.get(row['name'], ())),
+                       'reasons': ' · '.join(f"{c['protocol'].upper()} {c['code'] or '—'} "
+                                             f"{c['status']} {', '.join(c['reasons'])}" for c in row['checks']),
                        'technologies': ', '.join(technologies), 'issues': ', '.join(row['issues']),
                        'tls': row['tls']['state'], 'not_after': row['tls']['not_after']}
 
@@ -96,11 +106,41 @@ def import_collection(file: UploadFile, db: Database, user: Annotated[AppUser, D
         file.file.close()
 
 
+def _technology_access(db: Session, access: Access, status: TechnologyStatus) -> bool:
+    include_vm = allows(access, 'vm', 'read') and not db.info.get('radar_package')
+    if status in ('matched', 'review') and not include_vm:
+        raise HTTPException(403, 'Отбор по уязвимостям требует доступа к справочникам VM.')
+    return include_vm
+
+
+@router.get('/technologies')
+def technologies(db: Database, access: Rights, q: str = Query('', max_length=255),
+                 domain: str = Query('', max_length=253),
+                 status: TechnologyStatus = None,
+                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
+    return technology_list(db, _technology_access(db, access, status), q=q, domain=domain, status=status, offset=offset, limit=limit)
+
+
+@router.get('/technologies/detail')
+def technology_domains(db: Database, access: Rights, technology: str = Query(min_length=1, max_length=512),
+                       domain: str = Query('', max_length=253), version: str | None = Query(None, max_length=256),
+                       unknown_version: bool = False, status: TechnologyStatus = None,
+                       offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
+    if not technology.strip() or (version is not None and (unknown_version or not version.strip())):
+        raise HTTPException(422, 'Укажите технологию и выберите только один отбор по версии.')
+    return technology_detail(db, _technology_access(db, access, status), status=status,
+                             technology=technology, domain=domain, version=version, unknown_version=unknown_version,
+                             offset=offset, limit=limit)
+
+
 @router.get('/{name}/latest')
 def domain_latest(name: str, db: Database):
     return collection.latest_reports(db, fqdn(name.strip()))
 
 
 @router.get('/{name}/reports')
-def domain_reports(name: str, db: Database, offset: int = Query(0, ge=0)):
-    return collection.history(db, fqdn(name.strip()), offset)
+def domain_reports(name: str, db: Database, offset: int = Query(0, ge=0), report_id: int | None = Query(None, gt=0)):
+    try:
+        return collection.history(db, fqdn(name.strip()), offset, report_id=report_id)
+    except LookupError:
+        raise HTTPException(404, 'Отчёт выбранного домена отсутствует') from None

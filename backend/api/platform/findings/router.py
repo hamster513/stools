@@ -191,7 +191,7 @@ class MineCount(BaseModel):
 
 #: Подписи модулей для «Моих находок» — как в рейке интерфейса (frontend/src/platform/modules.ts).
 MODULE_TITLES = {"ad": "Active Directory", "ksc": "Антивирус", "siem": "SIEM", "vm": "VM", "assets": "Assets",
-                 "siem_th": "Threat Hunting"}
+                 "siem_th": "Threat Hunting", "radar": "Радар"}
 #: Порядок тяжести для «Моих находок»; у модулей регистр разный (AD — `High`, VM — `high`).
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -221,10 +221,24 @@ def _modules_at(access: Access, level: str) -> list[str]:
     return modules + [m for m, area in svc.AREA_OF.items() if area in modules]
 
 
-def _writable(db: Session, module: str, scope_id: int, access: Access) -> FindingAdapter:
+def _scope_access(db: Session, module: str, scope_id: int, access: Access, keys: list[str]) -> None:
+    if module == "radar":
+        from api.modules.radar.application_findings import check_scope
+        check_scope(db, access, scope_id, keys)
+
+
+def _visible_findings(db: Session, access: Access):
+    if not allows(access, "radar", "read"):
+        return FindingState.module != "radar"
+    from api.modules.radar.application_findings import visible_scopes
+    return (FindingState.module != "radar") | FindingState.scope_id.in_(visible_scopes(db, access))
+
+
+def _writable(db: Session, module: str, scope_id: int, access: Access, keys: list[str]) -> FindingAdapter:
     """Модуль подключён, у вызывающего в нём `write`, и область есть: строки не заводятся для выдуманной области."""
     adapter = _adapter(module)
     _require(access, module, "write")
+    _scope_access(db, module, scope_id, access, keys)
     if not adapter.has_scope(db, scope_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="область не найдена")
     return adapter
@@ -262,13 +276,14 @@ def get_state(
 ) -> StateView:
     _adapter(module)
     _require(access, module, "read")
+    _scope_access(db, module, scope_id, access, [key])
     return _view(db, module, scope_id, key)
 
 
 @router.put("/api/findings/state", response_model=StateView)
 def put_state(payload: StateChange, request: Request, db: Session = Depends(get_db),
               user: AppUser = Depends(get_current_user), access: Access = Depends(current_access)) -> StateView:
-    _writable(db, payload.module, payload.scope_id, access)
+    _writable(db, payload.module, payload.scope_id, access, [payload.key])
     request.state.audit_summary = f"{payload.module}: находок 1; {payload.describe()}"
     try:
         svc.change(db, module=payload.module, scope_id=payload.scope_id, key=payload.key,
@@ -282,7 +297,7 @@ def put_state(payload: StateChange, request: Request, db: Session = Depends(get_
 @router.post("/api/findings/comment", response_model=StateView)
 def post_comment(payload: CommentBody, request: Request, db: Session = Depends(get_db),
                  user: AppUser = Depends(get_current_user), access: Access = Depends(current_access)) -> StateView:
-    _writable(db, payload.module, payload.scope_id, access)
+    _writable(db, payload.module, payload.scope_id, access, [payload.key])
     request.state.audit_summary = f"{payload.module}: находок 1; комментарий"
     try:
         svc.comment(db, module=payload.module, scope_id=payload.scope_id, key=payload.key, text=payload.text, actor=user)
@@ -298,7 +313,7 @@ def post_bulk(payload: BulkBody, request: Request, response: Response, backgroun
     """Смена по списку ключей — сразу, `{changed}`. Выбор «всё по фильтру» — только у модулей,
     которые зарегистрировали разбор своего фильтра: фоновой задачей модуля (`register_bulk_job`,
     202 `{job_id}`), иначе сразу (`register_bulk_filter`). `assignee: "me"` в фильтре — автор."""
-    _writable(db, payload.module, payload.scope_id, access)
+    _writable(db, payload.module, payload.scope_id, access, payload.keys or [])
     level = access[svc.area_of(payload.module)]
     if (payload.keys is None) == (payload.filter is None):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="нужны либо ключи, либо фильтр")
@@ -363,6 +378,7 @@ def get_mine(
     query = select(FindingState).where(
         FindingState.assignee == user.login, FindingState.status.in_(sorted(wanted)),
         FindingState.module.in_(_modules_at(access, "read")),
+        _visible_findings(db, access),
     )
     modules = multi(module)
     if modules is not None:
@@ -417,7 +433,7 @@ def get_mine_count(db: Session = Depends(get_db), user: AppUser = Depends(get_cu
     """Для значка меню: открытые находки текущего пользователя и сколько из них просрочено —
     только в модулях, где он может ими заниматься (уровень не ниже `write`)."""
     is_open = (FindingState.assignee == user.login, FindingState.status.in_(OPEN),
-               FindingState.module.in_(_modules_at(access, "write")))
+               FindingState.module.in_(_modules_at(access, "write")), _visible_findings(db, access))
     open_, overdue = db.execute(select(
         func.count(), func.count().filter(FindingState.due_date < svc.today()),
     ).where(*is_open)).one()
@@ -431,6 +447,7 @@ def get_summary(
 ) -> dict[str, Any]:
     adapter = _adapter(module)
     _require(access, module, "read")
+    _scope_access(db, module, scope_id, access, [])
     # Нет данных области — считаются только строки состояния. Адаптер, который умеет
     # сосчитать находки сам (VM), их не перечисляет.
     count_current = getattr(adapter, "count_current", None)
@@ -446,13 +463,15 @@ def get_summary(
 def get_directory(
     module: str = Query(max_length=16), db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user),
     access: Access = Depends(current_access),
+    scope_id: int = Query(0, ge=0, le=MAX_SCOPE_ID),
 ) -> list[DirectoryUser]:
     """Кому можно назначить находку модуля: активные пользователи с `write` в нём. Спрашивать может тот, кто сам
     может назначать (`write` в модуле); `module` — модуль находок, в том числе `siem_th`."""
     if svc.area_of(module) not in MODULE_IDS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"неизвестный модуль «{module}»")
     _require(access, module, "write")
-    return [DirectoryUser(login=u.login, display_name=u.display_name) for u in svc.directory(db, module)]
+    _scope_access(db, module, scope_id, access, [])
+    return [DirectoryUser(login=u.login, display_name=u.display_name) for u in svc.directory(db, module, scope_id)]
 
 
 @router.get("/api/settings/findings", response_model=FindingSettings)

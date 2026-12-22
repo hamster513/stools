@@ -7,7 +7,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.jobs import JobHandle, run_job, start_job
+from api.jobs import JobCancelled, JobHandle, run_job, start_job
 
 from .catalog import Task
 from .models import SyncJob, SyncStep
@@ -91,11 +91,30 @@ def start_task(db: Session, task: Task, actor: str, options: dict[str, Any]) -> 
         from api.modules.radar.nettrace_service import config, evaluate, synchronize
         if task.kind == "scanfactory_sync":
             scanfactory.connection(db)
-        elif task.kind != "external_domains":
+        elif task.kind not in ("external_domains", "application_refresh"):
             config(db)
         radar_job_id = start_job(db, SyncJob, task.kind, actor)
         def radar_work(session: Session, handle: JobHandle) -> None:
-            if task.kind == "external_domains":
+            result: dict[str, Any]
+            if task.kind == "application_refresh":
+                from api.modules.radar.application_service import refresh
+                from api.modules.radar.application_threats import updating
+                from api.platform.radar_bundle.runtime import active_package
+                if active_package(session):
+                    raise SourceUnavailable("Пересчёт недоступен в диагностическом срезе")
+                if updating(session):
+                    raise SourceUnavailable("Обновление источников ещё не завершено. Повторите после загрузки.")
+                handle.stage("matching", message="Сверка приложений с последними наблюдениями и справочниками")
+                try:
+                    refresh(session)
+                except JobCancelled:
+                    raise
+                except Exception as exc:
+                    # The error text is also visible to Radar readers without source permissions.
+                    raise RuntimeError("Не удалось обновить анализ внешних приложений") from exc
+                # The shared queue is readable without VM or Assets permissions.
+                result = {"refreshed": True}
+            elif task.kind == "external_domains":
                 from api.modules.assets.services.external_domains import synchronize as sync_domains
                 result = sync_domains(session, handle)
             elif task.kind == "scanfactory_sync":
@@ -237,7 +256,7 @@ def observations(db: Session, tasks: list[Task]) -> dict[str, dt.datetime | None
         if failed_at is not None and stamps.get(key) is not None and stamps[key] <= failed_at:
             stamps[key] = None
     for task in tasks:
-        if task.module == "radar" and task.kind != "external_domains":
+        if task.module == "radar" and task.kind not in ("external_domains", "application_refresh"):
             from api.modules.radar.models import NettraceConfig
             row = db.get(NettraceConfig, 1)
             stamps[task.key] = row.synced_at if row and row.enabled and row.latest_snapshot_id and task.kind == "nettrace_sync" else None

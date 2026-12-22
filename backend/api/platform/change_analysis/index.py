@@ -20,14 +20,16 @@ from sqlalchemy.orm import defer
 
 from api.db.base import get_sessionmaker
 from api.modules.ad.models import AdSnapshot
+from api.modules.assets.external_scan_models import ExternalScanImport, ExternalScanResult
 from api.modules.ksc.models import KscSnapshot
-from api.modules.radar.models import NettraceSnapshot, RadarSnapshot
+from api.modules.radar.models import NettraceSnapshot, RadarDomainObservation, RadarSnapshot
 
 MODELS = {
     "ad": AdSnapshot,
     "ksc": KscSnapshot,
     "nginx": RadarSnapshot,
     "nettrace": NettraceSnapshot,
+    "external_domains": ExternalScanResult,
 }
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="change-history")
 _tasks = set()
@@ -38,7 +40,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Ref:
     source: str
-    scope: int
+    scope: int | str
     id: int
     at: str
     token: str
@@ -57,7 +59,7 @@ class Pair:
         return hashlib.sha256(repr(identity).encode()).hexdigest()
 
 
-def manifest(db, data_dir, sources):
+def manifest(db, data_dir, sources, *, domain=None):
     scopes = defaultdict(list)
     for source in sources:
         model = MODELS[source]
@@ -65,12 +67,27 @@ def manifest(db, data_dir, sources):
             scope, timestamp, version = model.server_id, model.imported_at, model.sha256
         elif source == "nettrace":
             scope, timestamp, version = model.generation, model.collected_at, model.snapshot_set_id
+        elif source == "external_domains":
+            saved = RadarDomainObservation
+            samples = select(saved.id, saved.domain, saved.kind, saved.at).where(
+                saved.kind != "dns_check").order_by(saved.at, saved.id)
+            if domain:
+                samples = samples.where(saved.domain == domain)
+            for sid, name, kind, at in db.execute(samples):
+                sid_key = f"inventory:{kind}:{name}"
+                stamp = at.replace(tzinfo=at.tzinfo or dt.UTC).astimezone(dt.UTC).isoformat()
+                scopes[source, sid_key].append(Ref(source, sid_key, sid, stamp, str(sid)))
+            # HTTP and HTTPS (including any redirects) are independent observations.
+            scope, timestamp, version = model.target, model.scanned_at, ExternalScanImport.digest
         else:
             scope = model.domain_id if source == "ad" else model.server_id
             timestamp, version = model.collected_at, model.sha256
-        for sid, scope_id, at, token in db.execute(
-            select(model.id, scope, timestamp, version).order_by(scope, timestamp, model.id)
-        ):
+        query = select(model.id, scope, timestamp, version).order_by(scope, timestamp, model.id)
+        if source == "external_domains":
+            query = query.join(ExternalScanImport, ExternalScanImport.id == model.import_id)
+            if domain:
+                query = query.where(model.domain == domain)
+        for sid, scope_id, at, token in db.execute(query):
             if source in ("ad", "ksc"):
                 path = data_dir / source / f"{sid}.json.gz"
                 try:
@@ -126,6 +143,15 @@ def connect(data_dir: Path):
 def read_projection(db, ref, data_dir):
     from . import directory, radar
 
+    if ref.source == "external_domains":
+        if str(ref.scope).startswith("inventory:"):
+            sample = db.get(RadarDomainObservation, ref.id)
+            if sample is None or ref.scope != f"inventory:{sample.kind}:{sample.domain}":
+                raise FileNotFoundError()
+            return {sample.domain: sample.values}, []
+        from .external_domains import projection
+
+        return projection(db, ref)
     adapter = directory if ref.source in ("ad", "ksc") else radar
     model = MODELS[ref.source]
     options = (defer(RadarSnapshot.original_encrypted),) if ref.source == "nginx" else ()
@@ -150,6 +176,17 @@ def differences(db, pair, previous, current):
     from . import directory, radar
 
     source = pair.current.source
+    if source == "external_domains":
+        if str(pair.current.scope).startswith("inventory:"):
+            _, kind, name = pair.current.scope.split(":", 2)
+            if previous[name] != current[name]:
+                fields = {"dns": "Адреса DNS", "routes": "Маршруты nginx", "publications": "Публикации NetTrace"}
+                yield name, name, (), fields[kind], previous[name], current[name]
+            return
+        from .external_domains import changes
+
+        yield from changes(previous, current)
+        return
     is_radar = source in ("nginx", "nettrace")
     for key in previous.keys() & current.keys():
         old_label, old_aliases, old = previous[key]
@@ -197,6 +234,11 @@ def index_pair(conn, db, pair, old, new):
     before, prev_warnings = old
     after, warnings = new
     notes = sorted(set(prev_warnings or []) | set(warnings or []))
+    if pair.current.source == "external_domains" and not str(pair.current.scope).startswith("inventory:"):
+        target = pair.current.scope
+        scanner = before.get(target, {}).get("scanner")
+        if not scanner or scanner != after.get(target, {}).get("scanner"):
+            notes.append("Комплекты сбора различаются или неизвестны. Исчезновение технологий не оценивалось")
     if before.keys() != after.keys() or not before or not after:
         notes.append("Сравнены объекты с данными в обоих снимках")
     status = "partial" if notes else "ready"

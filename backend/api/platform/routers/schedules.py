@@ -26,6 +26,7 @@ class Target:
 def _sources(db: Session, module: str) -> list[Target]:
     if module == "radar":
         return [Target("external_domains", 0, "External domains · DNS по конфигурациям nginx"),
+                Target("application_refresh", 0, "Внешние приложения · пересчёт рисков и угроз"),
                 Target("nettrace_sync", 0, "Синхронизация NetTrace"),
                 Target("scanfactory_sync", 0, "Активные хосты ScanFactory")]
     if module == "platform":

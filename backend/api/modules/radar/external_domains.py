@@ -3,28 +3,35 @@
 import datetime as dt
 import ipaddress
 from collections import Counter, defaultdict
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 from sqlalchemy import case, cast, column, func, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, aggregate_order_by
+from sqlalchemy.orm import Session
 
 from api.modules.assets.core.external_dns import fqdn
 from api.modules.assets.external_scan_models import ExternalScanResult as Result
 from api.modules.assets.models import AssetExternalDomainIp as Address
 from api.modules.assets.services.external_collection import (
+    latest_ids,
     latest_observation_data,
     redirect_domain,
     registry_names,
 )
+from api.modules.radar.scan_status import (
+    Availability,
+    DnsState,
+    ScanState,
+    dns_checks,
+    group_reports,
+    scan_status,
+)
 from api.timeutil import utcnow
 
 Issue = Literal['tls_expired', 'tls_expiring', 'tls_error', 'redirect_external',
-                'version_conflict', 'scan_missing', 'scan_partial', 'scan_failed']
-ScanState = Literal['none', 'complete', 'partial', 'failed']
+                'version_conflict', 'scan_missing', 'scan_partial', 'scan_failed', 'scan_skipped']
 TlsState = Literal['unknown', 'valid', 'expiring', 'expired', 'error', 'none']
-INCOMPLETE_REASONS = {'total_byte_limit', 'site_byte_limit', 'duration_limit', 'request_budget_exhausted',
-                      'body_limit_exceeded', 'interrupted', 'redirect_out_of_scope', 'redirect_limit'}
 TLS_PRIORITY = {state: rank for rank, state in enumerate(('expired', 'error', 'expiring', 'valid', 'unknown', 'none'))}
 
 
@@ -36,6 +43,8 @@ class Filters(BaseModel):
     issue: Issue | Literal['any', ''] = ''
     tls: TlsState | Literal[''] = ''
     scan_state: ScanState | Literal[''] = ''
+    dns_state: DnsState | Literal[''] = ''
+    availability: Availability | Literal[''] = ''
     sort: Literal['name', 'last_scan', 'tls_expiry'] = 'name'
     direction: Literal['asc', 'desc'] = 'asc'
 
@@ -65,8 +74,8 @@ def _projection(array, fields, correlate=Result, **typed_fields):
             .select_from(elements).correlate(correlate).scalar_subquery())
 
 
-def _latest_observations(db):
-    observed = latest_observation_data()
+def _latest_observations(db, *, ids=None):
+    observed = latest_observation_data(ids=ids)
     report = observed.c.report
     http = report['http']
     tls = report['tls']
@@ -91,6 +100,43 @@ def _latest_observations(db):
         func.jsonb_path_query_array(report['errors'], cast('$[*] ? (@.type() == "string")', JSONPATH)).label('errors'))
     return db.execute(stmt.order_by(observed.c.domain, observed.c.source_target, _string(report['target']))
                       .execution_options(yield_per=100)).mappings()
+
+
+def last_successes(db: Session, statuses: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Previous successful first-party results are display-only, never input to VM or change analysis."""
+    needed = {name: {c['protocol'] for c in status['checks']
+                     if c['status'] != 'completed' or c['code'] != 200 or c['destination'] or c['reasons']}
+              for name, status in statuses.items() if status['scan_state'] != 'complete'}
+    if not any(needed.values()):
+        return {}
+    data = Result.data
+    host = func.substring(func.lower(data['final_url'].as_string()), '^https?://([^/:?#]+)')
+    ids = latest_ids().where(
+        Result.domain.in_(needed), data['scan_status'].as_string() == 'completed',
+        data['http']['status_code'].as_integer() == 200, data['skip_reason'].as_string().is_(None),
+        data['errors'] == func.jsonb_build_array(), func.rtrim(host, '.') == Result.domain)
+    grouped: defaultdict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    rows = _latest_observations(db, ids=ids)
+    try:
+        for row in rows:
+            name = row['domain']
+            scheme = row['source_target'].partition(':')[0]
+            if (scheme not in needed[name] or redirect_domain(row['final_url']) != name
+                    or row['status'] != 'completed' or row['http_status'] != 200 or row['errors'] or row['skip_reason']):
+                continue
+            entry = grouped[name].setdefault(scheme, {'protocol': scheme, 'at': row['scanned_at'].isoformat(),
+                'report_id': row['report_id'], 'technologies': set()})
+            for t in row['technologies'] or []:
+                label = (t['name'] or '').strip()
+                if not label or label.casefold() == 'hsts':
+                    continue
+                versions = sorted({v for v in [t['version'], *(t['versions'] or []),
+                                              *(t['version_conflicts'] or [])] if v})
+                entry['technologies'].add(' '.join([label, ' / '.join(versions)]).strip())
+    finally:
+        rows.close()
+    return {name: [{**row, 'technologies': sorted(row['technologies'])} for row in reports.values()]
+            for name, reports in grouped.items()}
 
 
 def _tls_observation(row, now):
@@ -125,7 +171,8 @@ def _tls_observation(row, now):
             'target': row['target'], 'url': row['final_url'] if certificate_seen else None}
 
 
-def _summarize(name, rows, registered, now, related=()):
+def _summarize(name, rows, registered, now, related=(), dns=None):
+    status = scan_status(name, rows, bool(related), dns)
     technologies, redirects, http, tls, inbound = {}, {}, [], [], []
     last_scan = None
     for row in [*rows, *related]:
@@ -173,14 +220,7 @@ def _summarize(name, rows, registered, now, related=()):
                                          x['not_after'] or dt.datetime.max.replace(tzinfo=dt.UTC),
                                          x['url'] is None, x['san_count'] is None),
                       default={'state': 'unknown', 'not_after': None, 'san_count': None, 'target': None, 'url': None})
-    completed = {row['target'].split(':', 1)[0] for row in http if row['status'] == 'completed' and not row['is_page']}
-    scan_state = 'none'
-    if completed == {'http', 'https'}:
-        scan_state = 'complete'
-    elif completed or inbound or any(row['status'] == 'partial' or row['skip_reason'] in INCOMPLETE_REASONS for row in http):
-        scan_state = 'partial'
-    elif http:
-        scan_state = 'failed'
+    scan_state = status['scan_state']
     issues = []
     if certificate['state'] in ('expired', 'expiring', 'error'):
         issues.append('tls_' + certificate['state'])
@@ -190,7 +230,7 @@ def _summarize(name, rows, registered, now, related=()):
         issues.append('version_conflict')
     if scan_state != 'complete':
         issues.append('scan_missing' if scan_state == 'none' else 'scan_' + scan_state)
-    return {'name': name, 'last_scanned_at': last_scan, 'scan_state': scan_state, 'technologies': technology_items,
+    return {'name': name, 'last_scanned_at': last_scan, **status, 'technologies': technology_items,
             'redirects': redirect_items, 'tls': certificate, 'http': http, 'related_observations': inbound, 'issues': issues}
 
 
@@ -225,23 +265,16 @@ def external_domain_rows(db, filters):
                 or (addresses is not None and row['name'] not in addresses)
                 or (technology and technology not in labels)
                 or (filters.tls and filters.tls != row['tls']['state'])
+                or (filters.dns_state and filters.dns_state != row['dns_state'])
+                or (filters.availability and filters.availability != row['availability'])
                 or (filters.scan_state and filters.scan_state != row['scan_state'])):
             return
         matches.append(row)
 
-    observations = _latest_observations(db)
-    direct, inbound = defaultdict(list), defaultdict(list)
-    try:
-        for row in observations:
-            direct[row['domain']].append(row)
-            destination = redirect_domain(row['final_url'])
-            if (destination in names and destination != row['domain']
-                    and row['status'] in ('completed', 'partial') and row['http_status'] == 200):
-                inbound[destination].append(row)
-    finally:
-        observations.close()
+    direct, inbound = group_reports(_latest_observations(db), names)
+    dns = dns_checks(db)
     for name in sorted(names):
-        collect(_summarize(name, direct[name], names, now, inbound[name]))
+        collect(_summarize(name, direct[name], names, now, inbound[name], dns.get(name)))
 
     descending = filters.direction == 'desc'
     matches.sort(key=lambda row: row['name'], reverse=descending and filters.sort == 'name')

@@ -1,4 +1,5 @@
-import { radarRequestUrl } from '@/lib/radarScope'
+import { isDiagnosticRadar, radarRequestUrl } from '@/lib/radarScope'
+import { SummaryStrip } from '../applications/SummaryStrip'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, FilterX, Search, Settings } from 'lucide-react'
@@ -14,10 +15,11 @@ import { ExportButton } from '@/platform/filters/ExportButton'
 import { useColumnWidths, type ColumnDef } from '@/platform/table/useColumnWidths'
 import { ColGroup, ResizableHeader } from '@/platform/table/ResizableHeader'
 import { DomainDetail, DomainDrawer } from './DomainDetail'
-import { VIEWS, FILTERS, ISSUES, TLS, SCAN, day, when, listParams, viewOf, tabOf, technologyText, techEmpty, destinationHosts, type View } from './model'
+import { AccessLabel, DnsLabel, ScanStatus } from './ScanStatus'
+import { VIEWS, FILTERS, ISSUES, TLS, OPTIONS, day, when, listParams, viewOf, tabOf, technologyText, techEmpty, destinationHosts, type View } from './model'
 import type { Domain, Registry } from './types'
 
-const COLUMNS: ColumnDef[] = [{ key: 'name', label: 'Домен / публичный IP', width: 240 }, { key: 'technologies', label: 'Технологии и версии', width: 270, flex: true }, { key: 'http', label: 'HTTP / переход', width: 240 }, { key: 'tls', label: 'TLS', width: 180 }, { key: 'scanned', label: 'Сбор', width: 160 }]
+const COLUMNS: ColumnDef[] = [{ key: 'name', label: 'Домен / DNS', width: 240 }, { key: 'technologies', label: 'Технологии и версии', width: 270, flex: true }, { key: 'http', label: 'Доступность', width: 240 }, { key: 'tls', label: 'TLS', width: 180 }, { key: 'scanned', label: 'Анализ технологий', width: 200 }]
 const VIEW_KEY = 'stools-radar-domains-view'
 const LINK = 'text-primary hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring'
 const active = (s?: string) => ['queued', 'pending', 'waiting', 'starting', 'running'].includes(s ?? '')
@@ -28,7 +30,16 @@ function TechPreview({ item }: { item: Domain }) {
 }
 function HttpPreview({ item }: { item: Domain }) {
   const redirect = item.redirects.at(-1)
-  return <div><p className="truncate text-xs">{item.http.map(h => `${h.target.startsWith('https:') ? 'HTTPS' : 'HTTP'} ${h.http_status ?? '—'}`).join(' · ') || 'Нет данных'}</p>{redirect && <p className="mt-1 truncate" title={redirect.to}>→ {redirect.domain || redirect.to}{!redirect.in_registry && <span className="text-kind-2"> · вне реестра</span>}</p>}{item.redirects.length > 1 && <p className="text-xs text-text-secondary">Переходов: {item.redirects.length}</p>}</div>
+  const codes = item.checks?.map(c => {
+    const chain = c.first_code && c.first_code !== c.code ? c.first_code + ' → ' : ''
+    return c.protocol.toUpperCase() + ' ' + chain + (c.code ?? '—')
+  })
+  return <div className="space-y-1 text-xs">
+    <AccessLabel item={item} />
+    <p className="break-words text-text-secondary">{codes?.join(' · ') || 'Нет данных'}</p>
+    {redirect && <p className="truncate" title={redirect.domain}>→ {redirect.domain || 'Переход'}{!redirect.in_registry && <span className="text-kind-2"> · вне реестра</span>}</p>}
+    {item.redirects.length > 1 && <p className="text-text-secondary">Переходов: {item.redirects.length}</p>}
+  </div>
 }
 function TlsPreview({ item }: { item: Domain }) {
   return <div className={['error', 'expired', 'expiring'].includes(item.tls.state) ? 'text-kind-2' : 'text-text-secondary'}><p className="text-xs">{TLS[item.tls.state] ?? item.tls.state}</p>{item.tls.not_after && <p className="mt-1 text-xs">до {day(item.tls.not_after)}</p>}</div>
@@ -36,16 +47,17 @@ function TlsPreview({ item }: { item: Domain }) {
 function RegistryTable({ items, selected, onSelect }: { items: Domain[]; selected: string; onSelect: (name: string) => void }) {
   const cols = useColumnWidths('radar-external-domains', COLUMNS)
   return <div className="overflow-x-auto rounded border border-grid" data-col-resize-root><table className="w-full text-left text-sm" style={cols.tableStyle}><ColGroup cols={cols} /><thead className="bg-surface text-xs text-text-secondary"><tr><ResizableHeader cols={cols} className="px-3 py-3" /></tr></thead><tbody>{items.map(item => <tr key={item.name} className={`border-t border-grid align-top hover:bg-row-hover ${selected === item.name ? 'bg-row-selected' : 'bg-app-bg'}`}>
-    <td className="px-3 py-3"><button className={`block max-w-full truncate text-left font-medium ${LINK}`} title={item.name} onClick={() => onSelect(item.name)}>{item.name}</button><p className="mt-1 truncate font-mono text-xs text-text-secondary" title={item.addresses.join(', ')}>{item.addresses.join(', ') || 'IP не определён'}</p></td>
+    <td className="px-3 py-3"><button className={`block max-w-full truncate text-left font-medium ${LINK}`} title={item.name} onClick={() => onSelect(item.name)}>{item.name}</button><p className="mt-1 truncate font-mono text-xs text-text-secondary" title={item.addresses.join(', ')}>{item.addresses.join(', ') || 'IP не определён'}</p><p className="mt-1 text-xs"><DnsLabel item={item} />{item.dns_at && <span className="text-text-secondary"> · {day(item.dns_at)}</span>}</p></td>
     <td className="px-3 py-3"><button className="block w-full text-left focus-visible:ring-2 focus-visible:ring-focus-ring" aria-label={`Технологии ${item.name}`} onClick={() => onSelect(item.name)}><TechPreview item={item} /></button></td>
     <td className="px-3 py-3"><HttpPreview item={item} /></td><td className="px-3 py-3"><TlsPreview item={item} /></td>
-    <td className="px-3 py-3"><p className="text-xs">{when(item.last_scanned_at)}</p><p className="mt-1 text-xs text-text-secondary">{SCAN[item.scan_state] ?? item.scan_state}</p></td>
+    <td className="px-3 py-3"><ScanStatus item={item} name={item.name} compact table /><p className="text-xs text-text-secondary">Проверка · {when(item.last_scanned_at)}</p></td>
   </tr>)}</tbody></table></div>
 }
 function CompactList({ items, selected, onSelect, issues = false }: { items: Domain[]; selected: string; onSelect: (name: string) => void; issues?: boolean }) {
   return <ul className="divide-y divide-grid rounded border border-grid" aria-label={issues ? 'Очередь проверки доменов' : 'Домены для разбора'}>{items.map(item => <li key={item.name}><button aria-pressed={selected === item.name} onClick={() => onSelect(item.name)} className={`w-full px-3 py-3 text-left hover:bg-row-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring ${selected === item.name ? 'bg-row-selected' : ''}`}>
     <div className="flex gap-2"><span className="min-w-0 flex-1 truncate font-medium" title={item.name}>{item.name}</span><ChevronRight size={16} className="shrink-0 text-text-secondary" /></div>
     <p className="mt-1 truncate font-mono text-xs text-text-secondary">{item.addresses.join(', ') || 'Нет IP'}</p>
+    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs"><DnsLabel item={item} />{item.dns_at && <span>{day(item.dns_at)}</span>}<AccessLabel item={item} /><span>Анализ · {OPTIONS.scan_state[item.scan_state]}</span></div>
     {issues ? <><div className="mt-2 flex flex-wrap gap-1">{item.issues.map(i => <span className="rounded border border-grid px-1.5 py-0.5 text-xs text-kind-2" key={i}>{ISSUES[i] ?? i}</span>)}{!item.issues.length && <span className="text-xs text-text-secondary">Нет замечаний по доступным данным</span>}</div><p className="mt-2 text-xs text-text-secondary">Сбор: {when(item.last_scanned_at)}</p></> : <div className="mt-2 text-xs"><TechPreview item={item} /></div>}
   </button></li>)}</ul>
 }
@@ -71,9 +83,9 @@ export function ExternalDomainsPage() {
   const list = useQuery({ queryKey: ['radar-external-domains', queryParams.toString()], queryFn: () => api.get<Registry>(`/api/radar/external-domains?${queryParams}`), refetchInterval: query => active(query.state.data?.sync?.status) ? 3000 : false })
   const sync = useMutation({ mutationFn: () => api.post('/api/settings/sync-runs', { tasks: [{ module: 'radar', kind: 'external_domains', target_id: 0 }] }), onSuccess: () => list.refetch() })
   const data = list.data, offset = Number(queryParams.get('offset'))
-  const chips = Object.entries(FILTERS).flatMap(([key, label]) => params.get(key) ? [{ label: `${label}: ${ISSUES[params.get(key)!] ?? TLS[params.get(key)!] ?? SCAN[params.get(key)!] ?? params.get(key)}`, clear: () => update({ [key]: null, offset: null }) }] : [])
-  const onSelect = (name: string) => update({ domain: name })
-  const onClose = () => update({ domain: null })
+  const chips = Object.entries(FILTERS).flatMap(([key, label]) => params.get(key) ? [{ label: `${label}: ${OPTIONS[key]?.[params.get(key)!] ?? params.get(key)}`, clear: () => update({ [key]: null, offset: null }) }] : [])
+  const onSelect = (name: string) => update({ domain: name, report: null })
+  const onClose = () => update({ domain: null, report: null })
   function switchView(next: View) {
     setStoredView(next)
     try { localStorage.setItem(VIEW_KEY, next) } catch { /* browser preference only */ }
@@ -88,6 +100,7 @@ export function ExternalDomainsPage() {
       {write && <Link className="rounded p-1 text-text-secondary hover:text-text" title="Сбор и загрузка отчётов" aria-label="Сбор и загрузка отчётов" to="/settings/radar#external-domains"><Settings size={18} /></Link>}
       <FilterChips chips={chips} />
     </header>
+    {!isDiagnosticRadar(search) && <SummaryStrip />}
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-grid pb-3"><div className="inline-flex flex-wrap gap-1 rounded border border-grid p-1" role="group" aria-label="Представление доменов">{Object.entries(VIEWS).map(([key, title]) => <button aria-pressed={view === key} key={key} className={`rounded px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${view === key ? 'bg-row-selected font-medium text-text' : 'text-text-secondary hover:bg-row-hover'}`} onClick={() => switchView(key as View)}>{title}</button>)}</div>
       <div className="flex flex-wrap items-center gap-2 text-xs"><label className="flex items-center gap-2 text-text-secondary">Порядок<select aria-label="Сортировка доменов" className="rounded border border-grid bg-surface px-2 py-1 text-text" value={queryParams.get('sort')!} onChange={e => update({ sort: e.target.value, offset: null })}><option value="name">По домену</option><option value="last_scan">По дате сбора</option><option value="tls_expiry">По сроку TLS</option></select></label><button aria-label={queryParams.get('direction') === 'asc' ? 'Порядок по возрастанию' : 'Порядок по убыванию'} className="rounded border border-grid p-1.5 hover:bg-row-hover" onClick={() => update({ direction: queryParams.get('direction') === 'asc' ? 'desc' : 'asc', offset: null })}>{queryParams.get('direction') === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />}</button>
       {write && <Button disabled={sync.isPending || active(data?.sync?.status)} onClick={() => sync.mutate()}>Обновить DNS</Button>}{data?.sync && <span className="text-text-secondary">DNS: {syncLabels[data.sync.status] ?? data.sync.status}</span>}</div>
@@ -95,7 +108,7 @@ export function ExternalDomainsPage() {
     {(list.error || sync.error) && <p role="alert" className="text-sm text-danger">{(list.error || sync.error)?.message} <Button onClick={() => list.refetch()}>Повторить</Button></p>}
     <div className="flex flex-col items-start gap-4 lg:flex-row">
       {filters.open && <aside aria-label="Фильтры доменов" className="w-full shrink-0 space-y-4 rounded border border-grid bg-surface p-3 lg:w-56"><h2 className="text-sm font-semibold">Фильтры</h2>{Object.entries(FILTERS).map(([key, label]) => <label key={key} className="block text-xs text-text-secondary">{label}
-        {key === 'ip' ? <input className={`${FIELD} mt-1`} aria-label={label} value={params.get(key) ?? ''} onChange={e => update({ [key]: e.target.value, offset: null }, true)} /> : <select className={`${FIELD} mt-1`} aria-label={label} value={params.get(key) ?? ''} onChange={e => update({ [key]: e.target.value, offset: null })}><option value="">Все</option>{Object.entries(key === 'issue' ? ISSUES : key === 'tls' ? TLS : key === 'scan_state' ? { none: SCAN.none, complete: SCAN.complete, partial: SCAN.partial, failed: SCAN.failed } : Object.fromEntries([...new Set([...(data?.facets.technologies ?? []), ...(params.get('technology') ? [params.get('technology')!] : [])])].map(t => [t, t]))).map(([v, title]) => <option key={v} value={v}>{title}</option>)}</select>}
+        {key === 'ip' ? <input className={`${FIELD} mt-1`} aria-label={label} value={params.get(key) ?? ''} onChange={e => update({ [key]: e.target.value, offset: null }, true)} /> : <select className={`${FIELD} mt-1`} aria-label={label} value={params.get(key) ?? ''} onChange={e => update({ [key]: e.target.value, offset: null })}><option value="">Все</option>{Object.entries(OPTIONS[key] ?? Object.fromEntries([...new Set([...(data?.facets.technologies ?? []), ...(params.get('technology') ? [params.get('technology')!] : [])])].map(t => [t, t]))).map(([v, title]) => <option key={v} value={v}>{title}</option>)}</select>}
       </label>)}<p className="text-xs text-text-secondary">TLS «Скоро истекает»: до 30 дней. Фильтры действуют на весь реестр.</p></aside>}
       <div className="min-w-0 flex-1" aria-busy={list.isFetching}>
         {list.isPending && <p role="status" className="p-6 text-sm text-text-secondary">Загрузка доменов…</p>}
