@@ -35,7 +35,8 @@ export function NewJobForm({ initialFile, onAccepted }: { initialFile?: File; on
   }
 
   const textBytes = new TextEncoder().encode(text).length
-  const fileTooBig = file !== null && file.size > FILE_MAX
+  const paged = file !== null && /\.(pdf|png|jpe?g|tiff?)$/i.test(file.name)
+  const fileTooBig = file !== null && file.size > (paged ? 64 * 1024 * 1024 : FILE_MAX)
   const unknownExt = file !== null && !KNOWN_EXTENSIONS.some((ext) => file.name.toLowerCase().endsWith(ext))
   const ready = mode === 'file' ? file !== null && !fileTooBig && file.size > 0 : text.trim() !== '' && textBytes <= TEXT_MAX
 
@@ -61,7 +62,7 @@ export function NewJobForm({ initialFile, onAccepted }: { initialFile?: File; on
       <Link to="/toolbox" className="mb-3 inline-flex items-center gap-1 text-xs text-text-secondary hover:text-text"><ArrowLeft size={13} aria-hidden />Задания</Link>
       <h2 className="mb-4 text-base font-semibold text-text">Новое задание</h2>
       <div className="max-w-3xl space-y-4">
-        <Section title="Что очистить" about="Текстовые форматы и архивы с ними: json, json.gz, gz, zip (и вложенные), csv, txt, log, xml, conf, ini, yaml. Также Office (DOC/DOCX, XLS/XLSX, PPT/PPTX), RTF, ODT/ODS/ODP и письма EML/MSG с вложениями. Документ или письмо — до 64 МБ. Старые форматы преобразуются в DOCX/XLSX/PPTX и EML; изображения, макросы и непроверяемые части исключаются с отметкой в отчёте. PDF и OCR не поддерживаются.">
+        <Section title="Что очистить" about="Текстовые форматы и архивы с ними: json, json.gz, gz, zip (и вложенные), csv, txt, log, xml, conf, ini, yaml. Также Office (DOC/DOCX, XLS/XLSX, PPT/PPTX), RTF, ODT/ODS/ODP и письма EML/MSG с вложениями. Документ или письмо — до 64 МБ. Старые форматы преобразуются в DOCX/XLSX/PPTX и EML; изображения, макросы и непроверяемые части исключаются с отметкой в отчёте. PDF и сканы PNG, JPEG, TIFF — до 24 страниц и 2 МБ распознанного текста на задание. OCR работает локально на русском и английском языках.">
           <div className="mb-3 inline-flex gap-1 rounded border border-border p-0.5" role="tablist">
             {(['file', 'text'] as const).map((m) => (
               <button key={m} type="button" role="tab" aria-selected={mode === m} onClick={() => { setMode(m); create.reset() }} className={cn(TAB, mode === m ? 'bg-row-selected text-text' : 'text-text-secondary hover:text-text')}>
@@ -80,7 +81,8 @@ export function NewJobForm({ initialFile, onAccepted }: { initialFile?: File; on
                   <><UploadCloud size={28} strokeWidth={1.5} className="text-text-secondary" aria-hidden /><div className="text-sm text-text">Перетащите файл сюда или нажмите, чтобы выбрать</div><div className="text-xs text-text-secondary">до 200 МБ</div></>
                 )}
               </div>
-              {fileTooBig && <p role="alert" className="mt-2 text-xs text-kind-1">Файл {size(file.size)} — больше 200 МБ. Разбейте выгрузку на части.</p>}
+              {paged && <p className="mt-2 text-xs text-text-secondary">Будет создан новый PDF из очищенного текста. Изображения, вложения, комментарии, исходные метаданные и подписи не сохранятся. Оформление и поиск могут измениться. Сверьте результат OCR с оригиналом. Пустая или непрочитанная страница блокирует выдачу всего файла.</p>}
+              {fileTooBig && <p role="alert" className="mt-2 text-xs text-kind-1">Файл {size(file.size)} — больше {paged ? 64 : 200} МБ. Разбейте выгрузку на части.</p>}
               {file !== null && file.size === 0 && <p role="alert" className="mt-2 text-xs text-kind-1">Файл пустой.</p>}
               {file !== null && !fileTooBig && unknownExt && <p className="mt-2 flex items-center gap-1.5 text-xs text-text-secondary"><AlertTriangle size={13} className="text-risk-medium" aria-hidden />Расширение не из списка — файл будет прочитан как текст; двоичный файл сервер отклонит.</p>}
             </>

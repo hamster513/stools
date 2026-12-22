@@ -7,7 +7,7 @@ import { cn } from '@/lib/cn'
 import { ExportButton } from '@/platform/filters/ExportButton'
 import { ColGroup, ResizableHeader } from '@/platform/table/ResizableHeader'
 import { useColumnWidths, type ColumnDef } from '@/platform/table/useColumnWidths'
-import { FINDINGS_PAGE_SIZE, findingsExportUrl, useApply, useFindings, useUpdateFindings } from '../api/queries'
+import { FINDINGS_PAGE_SIZE, findingsExportUrl, useApply, useFindings, useReviewPages, useUpdateFindings } from '../api/queries'
 import { KIND_LABELS, type Finding, type FindingsPatch } from '../api/types'
 
 const CELL = 'px-2 py-1.5 align-top'
@@ -41,7 +41,9 @@ function Banner({ children }: { children: React.ReactNode }) {
  * и уходят одним PATCH по «Сохранить» — так сервер проверяет псевдонимы разом, а «Очистить» не
  * запускается поверх несохранённого. `readOnly` — аудитор или задание, которое уже не правится.
  */
-export function FindingsPreview({ id, readOnly, showContexts }: { id: number; readOnly: boolean; showContexts: boolean }) {
+export function FindingsPreview({ id, readOnly, showContexts, hasPages, requiresReview }: {
+  id: number; readOnly: boolean; showContexts: boolean; hasPages?: boolean; requiresReview?: boolean
+}) {
   // undefined — ещё не выбирали: открыта первая группа; null — все свёрнуты.
   const [openKind, setOpenKind] = useState<string | null | undefined>(undefined)
   const [search, setSearch] = useState('')
@@ -66,13 +68,36 @@ export function FindingsPreview({ id, readOnly, showContexts }: { id: number; re
   const current = openKind === undefined ? groups[0]?.kind : openKind
   const page = useFindings(id, { kind: current ?? undefined, q, offset }, !!current)
   const update = useUpdateFindings(id)
-  const apply = useApply(id)
+  const [profile, setProfile] = useState<NonNullable<FindingsPatch['profile']>>('network')
+  const [reviewed, setReviewed] = useState(false)
+  const pages = useReviewPages(id, !!hasPages && !readOnly && showContexts)
+  const reviewPending = requiresReview && (!reviewed || !pages.data?.length)
+  const apply = useApply(id, reviewed && requiresReview)
 
   const dirty = Object.keys(buffer.checks).length + Object.keys(buffer.aliases).length + buffer.words.length
   // placeholderData держит прошлую страницу: строки другой группы не показываются под этой.
   const rows = (page.data?.items ?? []).filter((f) => f.kind === current)
   const isChecked = (f: Finding) => buffer.checks[f.id] ?? f.checked
 
+  // Подсветка ограничена видимой страницей текущей категории. Только текстовые узлы.
+  function highlighted(text:string){
+    const choices=rows.filter(f=>isChecked(f)&&f.value).sort((a,b)=>b.value.length-a.value.length)
+    const parts=[]
+    let cursor=0
+    for(let i=0;i<200&&cursor<text.length;i++){
+      let offset=text.length
+      let hit:Finding|undefined
+      for(const f of choices){
+        const at=text.indexOf(f.value,cursor)
+        if(at>=0&&at<offset){offset=at;hit=f}
+      }
+      if(!hit)break
+      parts.push(text.slice(cursor,offset),<mark key={offset} title={buffer.aliases[hit.id]??hit.alias}>{hit.value}</mark>)
+      cursor=offset+hit.value.length
+    }
+    parts.push(text.slice(cursor))
+    return parts
+  }
   function toggle(kind: string) {
     setOpenKind(current === kind ? null : kind)
     setOffset(0)
@@ -127,6 +152,40 @@ export function FindingsPreview({ id, readOnly, showContexts }: { id: number; re
 
   return (
     <div className="space-y-3">
+      {hasPages && !readOnly && showContexts && (
+        <div className="space-y-2 rounded border border-grid p-3 text-xs">
+          <h3 className="font-medium text-text">Текст страниц до очистки</h3>
+          <p className="text-text-secondary">Новый PDF сохранит только очищенный текст. Оформление и поиск могут измениться. Подписи, исходные метаданные, графика и вложения будут удалены.</p>
+          {pages.isLoading && <Spinner />}
+          {pages.error && <Banner>{pages.error.message}</Banner>}
+          <p className="text-xs text-text-secondary">Подсветка для отмеченных значений на текущей странице списка находок. До 200 совпадений на страницу документа. Наведите на выделение, чтобы увидеть замену.</p>
+          {pages.data?.map((item, index) => (
+            <details key={index} className="rounded border border-border p-2" open={item.uncertain || undefined}>
+              <summary className="cursor-pointer break-all">{item.file} · стр. {item.number}
+                {item.ocr && <span className="ml-2 text-risk-medium">{item.uncertain ? 'OCR · низкая уверенность' : 'OCR'}</span>}
+              </summary>
+              <pre className="mt-2 max-h-64 overflow-auto font-mono break-words whitespace-pre-wrap">{highlighted(item.text)}</pre>
+            </details>
+          ))}
+          {requiresReview && <label className="flex items-start gap-2">
+            <input type="checkbox" checked={reviewed} disabled={!pages.data?.length} onChange={(e) => setReviewed(e.target.checked)} />
+            Я сверил распознанные страницы с оригиналом. Ошибки OCR могут скрыть чувствительные данные от детекторов.
+          </label>}
+        </div>
+      )}
+      {!readOnly && groups.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label htmlFor="scrub-profile">Профиль очистки</label>
+          <select id="scrub-profile" className={cn(FIELD, 'w-auto')} value={profile} onChange={(e) => setProfile(e.target.value as typeof profile)}>
+            <option value="network">Сеть · IP, MAC, хосты, домены</option>
+            <option value="identity">Учётные записи, SID, секреты и слова</option>
+            <option value="all">Все категории, включая авто-поиск</option>
+          </select>
+          <Button disabled={dirty > 0 || update.isPending || apply.isPending}
+            onClick={() => update.mutate({ ...EMPTY, profile })}>Отметить по профилю</Button>
+          <span className="text-text-secondary">Сразу сохраняет отметки во всём задании. Уже выбранные значения останутся отмеченными.</span>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <label className="relative w-72">
           <Search size={14} className="pointer-events-none absolute top-2 left-2.5 text-text-secondary" aria-hidden />
@@ -193,7 +252,9 @@ export function FindingsPreview({ id, readOnly, showContexts }: { id: number; re
                                   )}
                                 </td>
                                 <td className={cn(CELL, 'text-right font-mono tabular-nums')}>{f.count.toLocaleString('ru-RU')}</td>
-                                {showContexts && <td className={cn(CELL, 'truncate font-mono text-text-secondary')} title={f.contexts.join('\n')}>{f.contexts[0] ?? ''}</td>}
+                                {showContexts && <td className={cn(CELL, 'font-mono break-all text-text-secondary')}>
+                                  <Replacement finding={f} alias={aliasValue} checked={isChecked(f)} />
+                                </td>}
                                 <td className={cn(CELL, 'truncate text-text-secondary')} title={f.first_file}>{f.first_file}</td>
                               </tr>
                             )
@@ -225,11 +286,25 @@ export function FindingsPreview({ id, readOnly, showContexts }: { id: number; re
         <div className="flex flex-wrap items-center gap-3">
           <Button onClick={save} disabled={dirty === 0} loading={update.isPending}>Сохранить{dirty > 0 && <span className="font-mono tabular-nums">· {dirty}</span>}</Button>
           {dirty > 0 && <Button variant="ghost" onClick={() => { setBuffer(EMPTY); setAliasError(null); update.reset() }}>Сбросить правки</Button>}
-          <Button variant="primary" onClick={() => apply.mutate()} disabled={dirty > 0} loading={apply.isPending} title={dirty > 0 ? 'Сначала сохраните правки' : undefined}>Очистить</Button>
-          <span className="text-xs text-text-secondary">{dirty > 0 ? 'Есть несохранённые правки — «Очистить» станет доступна после сохранения.' : 'Заменяются только отмеченные значения; новые псевдонимы попадут в таблицу соответствий.'}</span>
+          <Button variant="primary" onClick={() => apply.mutate()} disabled={dirty > 0 || reviewPending || update.isPending} loading={apply.isPending} title={dirty > 0 ? 'Сначала сохраните правки' : undefined}>Очистить</Button>
+          <span className="text-xs text-text-secondary">{reviewPending ? 'Для очистки подтвердите проверку страниц OCR.' : dirty > 0 ? 'Есть несохранённые правки — «Очистить» станет доступна после сохранения.' : 'Заменяются только отмеченные значения; новые псевдонимы попадут в таблицу соответствий.'}</span>
         </div>
       )}
     </div>
+  )
+}
+
+function Replacement({ finding, alias, checked }: { finding: Finding; alias: string; checked: boolean }) {
+  const context = finding.contexts[0] ?? ''
+  const offset = context.toLowerCase().indexOf(finding.value.toLowerCase())
+  if (!checked || !finding.value || offset < 0) return <>{context}</>
+  return (
+    <span title={finding.contexts.join('\n')}>
+      {context.slice(0, offset)}
+      <del>{context.slice(offset, offset + finding.value.length)}</del>
+      {' → '}<mark className="rounded bg-primary/15 px-1 text-text">{alias}</mark>
+      {context.slice(offset + finding.value.length)}
+    </span>
   )
 }
 

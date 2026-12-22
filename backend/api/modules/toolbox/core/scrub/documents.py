@@ -12,7 +12,9 @@ from lxml import etree
 MODERN = {'.docx', '.xlsx', '.pptx', '.docm', '.xlsm', '.pptm'}
 LEGACY = {'.doc': '.docx', '.xls': '.xlsx', '.ppt': '.pptx', '.rtf': '.docx',
           '.odt': '.docx', '.ods': '.xlsx', '.odp': '.pptx', '.msg': '.eml'}
-STRUCTURED_EXTENSIONS = MODERN | LEGACY.keys() | {'.eml', '.html', '.htm'}
+SCANS = {'.png', '.jpg', '.jpeg', '.tif', '.tiff'}
+PAGED = SCANS | {'.pdf'}
+STRUCTURED_EXTENSIONS = PAGED | MODERN | LEGACY.keys() | {'.eml', '.html', '.htm'}
 LIMIT = 64 * 1024 * 1024
 MAX_PARTS = 10000
 W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -41,6 +43,8 @@ class DocumentError(ValueError):
 def output_name(name: str) -> str:
     base, dot, ext = name.rpartition('.')
     suffix = '.' + ext.lower()
+    if suffix in SCANS:
+        return base + '.pdf'
     if suffix == '.gz':
         return output_name(base) + dot + ext
     new = LEGACY.get(suffix) or {'.html': '.txt', '.htm': '.txt', '.docm': '.docx', '.xlsm': '.xlsx', '.pptm': '.pptx'}.get(suffix)

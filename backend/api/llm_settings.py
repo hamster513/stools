@@ -61,7 +61,7 @@ class LlmSettings(BaseModel):
             raise ModelError('Неизвестная задача LLM')
         if task in self.tasks:
             return self.tasks[task]
-        if task == 'rule_rewrite':
+        if task in ('rule_rewrite', 'tbx_local'):
             return TaskAssignment(provider='ollama', model=self.model if self.provider == 'ollama' else '',
                                   timeout=self.timeout, think=self.think, local_only=True)
         embedding = task == 'attack_embeddings'

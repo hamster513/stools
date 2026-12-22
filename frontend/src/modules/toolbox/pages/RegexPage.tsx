@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
+import { explain, logPattern, patterns, suggestPattern } from '../lib/recipes'
 import { Button } from '@/components/ui/Button'
 import { FIELD } from '@/components/ui/Field'
 import { cn } from '@/lib/cn'
@@ -19,8 +20,10 @@ function Highlight({ text, result }: { text: string; result: RegexResult }) {
 }
 
 /** Explicit runs in disposable workers keep catastrophic backtracking away from the UI. */
-export function RegexPage() {
-  const [fields, setFields] = useState<RegexRequest>(EMPTY)
+export function RegexPage({initialText=''}:{initialText?:string}) {
+  const [fields, setFields] = useState<RegexRequest>({...EMPTY,input:initialText})
+  const [description,setDescription]=useState<ReturnType<typeof explain>>([])
+  const [template,setTemplate]=useState('{time:time} {host:word} {level:word} {message:rest}')
   const [result, setResult] = useState<RegexResult | null>(null)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('Введите шаблон и текст, затем нажмите «Проверить». Пустой шаблон тоже допустим.')
@@ -43,6 +46,7 @@ export function RegexPage() {
   function edit(key: keyof RegexRequest, value: string) {
     dispose()
     setRunning(false)
+    if (key==='pattern'||key==='flags') setDescription([])
     setFields(previous => ({ ...previous, [key]: value }))
     setResult(null)
     setError('')
@@ -56,17 +60,27 @@ export function RegexPage() {
   function clear() {
     cancel()
     setFields(EMPTY)
+    setDescription([])
     setResult(null)
     setError('')
     setStatus('Поля очищены.')
   }
-  function run() {
+  function choose(build:()=>string,flags:string,check=false) {
+    try {
+      const pattern=build()
+      edit('pattern',pattern)
+      edit('flags',flags)
+      if (check) run({...fields,pattern,flags})
+    } catch (e) {setError(e instanceof Error?e.message:'Не удалось составить шаблон.')}
+  }
+
+  function run(request=fields) {
     dispose()
     setResult(null)
     setError('')
     setRunning(false)
     try {
-      validateRegexRequest(fields)
+      validateRegexRequest(request)
       const current = new Worker(new URL('../lib/regex.worker.ts', import.meta.url), { type: 'module' })
       worker.current = current
       setRunning(true)
@@ -93,7 +107,7 @@ export function RegexPage() {
       }
       current.onerror = () => fail('Не удалось запустить или выполнить Worker. Попробуйте ещё раз.')
       current.onmessageerror = () => fail('Не удалось прочитать ответ Worker.')
-      current.postMessage(fields)
+      current.postMessage(request)
     } catch (cause) {
       dispose()
       setRunning(false)
@@ -105,10 +119,35 @@ export function RegexPage() {
   return (
     <div className="h-full overflow-y-auto p-6">
       <p className="mb-4 max-w-3xl text-xs text-text-secondary">Движок JavaScript RegExp текущего браузера. Проверка выполняется локально в отдельном Worker, без отправки или сохранения данных. Суммарно до 100 КиБ UTF-8, шаблон до 2000 символов, выполнение до 2 секунд.</p>
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <label className="min-w-0 grow text-xs font-medium text-text">Шаблоны для анализа событий
+          <select className={cn(FIELD,'mt-1')} value="" onChange={event=>{
+            const item=patterns[Number(event.target.value)]
+            if (item) choose(()=>item.pattern,item.flags)
+          }}>
+            <option value="" disabled>Выберите готовое выражение</option>
+            {patterns.map((item,i)=><option key={item.label} value={i}>{item.label}</option>)}
+          </select>
+        </label>
+        <Button onClick={()=>{
+          try {setDescription(explain(fields.pattern,fields.flags));setError('')}
+          catch(e){setError(e instanceof Error?e.message:'Ошибка выражения.')}
+        }}>Объяснить выражение</Button>
+      </div>
+      <details className="mb-4 rounded border border-grid p-3">
+        <summary className="cursor-pointer text-sm text-text">Свой шаблон журнала</summary>
+        <p className="my-2 text-xs text-text-secondary">Укажите имена полей и типы word, int, time, ip или rest. Время читается до пробела, rest — остаток строки. Остальной текст сопоставляется буквально. Вставьте строки в поле проверки ниже.</p>
+        <input aria-label="Шаблон журнала" className={cn(FIELD,'mb-2 font-mono')} value={template} onChange={event=>setTemplate(event.target.value)} />
+        <Button onClick={()=>choose(()=>logPattern(template),'gm',true)}>Разобрать журнал</Button>
+      </details>
       <div className="grid gap-4 md:grid-cols-[1fr_180px]">
         <label className="block"><span className="mb-1 block text-xs font-medium text-text">Шаблон (без /…/)</span><input id="regex-pattern" className={cn(FIELD, 'font-mono')} value={fields.pattern} onChange={e => edit('pattern', e.target.value)} spellCheck={false} autoComplete="off" placeholder="(?<word>\w+)" /></label>
         <label className="block"><span className="mb-1 block text-xs font-medium text-text">Флаги</span><input id="regex-flags" className={cn(FIELD, 'font-mono')} value={fields.flags} onChange={e => edit('flags', e.target.value)} spellCheck={false} autoComplete="off" aria-describedby="regex-flag-help" /></label>
       </div>
+      {!!description.length&&<ol className="mt-2 max-h-60 overflow-y-auto rounded border border-grid p-3 text-xs text-text">
+        {description.map((item,i)=><li className="grid grid-cols-2 gap-3 py-1" key={i}><code className="break-all">{item.token}</code><span>{item.meaning}</span></li>)}
+        {description.length===150&&<li>Показаны первые 150 элементов.</li>}
+      </ol>}
       <p id="regex-flag-help" className="my-3 max-w-4xl text-xs text-text-secondary">g — все совпадения, без g — только первое; i — без учёта регистра; m — ^/$ для каждой строки; s — точка включает перенос; u/v — Unicode (взаимоисключающие); y — только с текущей позиции; d — индексы движка. Поддержка флагов зависит от браузера.</p>
       <label className="mb-4 block"><span className="mb-1 block text-xs font-medium text-text">Текст для проверки</span><textarea aria-label="Текст для проверки" id="regex-input" className={cn(AREA, 'min-h-40')} value={fields.input} onChange={e => edit('input', e.target.value)} spellCheck={false} /></label>
       <label className="block"><span className="mb-1 block text-xs font-medium text-text">Строка замены (пустая строка удаляет совпадение)</span><textarea aria-label="Строка замены (пустая строка удаляет совпадение)" id="regex-replacement" className={AREA} value={fields.replacement} onChange={e => edit('replacement', e.target.value)} spellCheck={false} aria-describedby="regex-replacement-help" /></label>
@@ -120,8 +159,12 @@ export function RegexPage() {
           <label className="block"><span className="mb-1 block text-xs font-medium text-text">Положительные примеры</span><textarea aria-label="Положительные примеры" id="regex-positive" className={AREA} value={fields.positive} onChange={e => edit('positive', e.target.value)} spellCheck={false} /></label>
           <label className="block"><span className="mb-1 block text-xs font-medium text-text">Отрицательные примеры</span><textarea aria-label="Отрицательные примеры" id="regex-negative" className={AREA} value={fields.negative} onChange={e => edit('negative', e.target.value)} spellCheck={false} /></label>
         </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button onClick={()=>choose(()=>suggestPattern(fields.positive,fields.negative),'gm',true)}>Предложить и проверить</Button>
+          <span className="text-xs text-text-secondary">Обобщаются изменяющиеся числа. При конфликте используются точные варианты строк.</span>
+        </div>
       </details>
-      <div className="flex flex-wrap items-center gap-3"><Button variant="primary" onClick={run}>{running ? 'Запустить заново' : 'Проверить'}</Button>{running && <Button onClick={cancel}>Отменить</Button>}<Button onClick={clear}>Очистить</Button></div>
+      <div className="flex flex-wrap items-center gap-3"><Button variant="primary" onClick={()=>run()}>{running ? 'Запустить заново' : 'Проверить'}</Button>{running && <Button onClick={cancel}>Отменить</Button>}<Button onClick={clear}>Очистить</Button></div>
       <p role="status" className="my-3 text-xs text-text-secondary">{status}</p>
       {error && <p role="alert" className="my-3 rounded border border-kind-1/40 p-3 text-sm text-kind-1">{error}</p>}
       {result && <div className="space-y-5">

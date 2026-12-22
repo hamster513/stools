@@ -1,3 +1,4 @@
+import { SaxesParser } from 'saxes'
 import { MAX_INPUT_BYTES } from './structured.ts'
 import { hasXmlDeclarations } from './validator.ts'
 
@@ -118,37 +119,56 @@ function jsonEvent(entry: unknown): RawEvent {
 }
 function xmlEvents(text: string): RawEvent[] {
   if (hasXmlDeclarations(text)) throw new Error('DTD и объявления ENTITY не поддерживаются.')
-  const doc = new DOMParser().parseFromString(text, 'application/xml')
-  const error = Array.from(doc.getElementsByTagNameNS('*', 'parsererror')).find(
-    (el) =>
-      el.namespaceURI === 'http://www.mozilla.org/newlayout/xml/parsererror.xml' ||
-      el.namespaceURI === 'http://www.w3.org/1999/xhtml',
-  )
-  if (error) throw new Error('Ошибка XML. ' + (error.textContent ?? '').slice(0, 240))
-  const root = doc.documentElement
-  const windows = (el: Element) => !el.namespaceURI || el.namespaceURI === windowsNS
-  if (!windows(root) || !['Event', 'Events'].includes(root.localName))
-    throw new Error('Ожидается XML Event или Events. ' + hint)
-  const elements = root.localName === 'Event' ? [root] : Array.from(root.children)
-  const serializer = new XMLSerializer()
-  return elements.map((el, i) => {
-    const child = (parent: Element | undefined, name: string) =>
-      parent && Array.from(parent.children).find((v) => v.localName === name && windows(v))
-    const sys = child(el, 'System')
-    if (!windows(el) || el.localName !== 'Event' || !sys)
-      throw new Error('Запись ' + (i + 1) + ' не содержит Event/System. ' + hint)
-    const fields: Fields = Array.from(child(el, 'EventData')?.children ?? [])
-      .filter(windows)
-      .map((v) => [v.getAttribute('Name') ?? v.localName, v.textContent ?? ''])
-    return {
-      id: child(sys, 'EventID')?.textContent ?? '',
-      provider: child(sys, 'Provider')?.getAttribute('Name') ?? '',
-      computer: child(sys, 'Computer')?.textContent ?? '',
-      time: child(sys, 'TimeCreated')?.getAttribute('SystemTime') ?? '',
-      fields,
-      raw: serializer.serializeToString(el),
+  // The same parser runs on the events page and inside the analysis worker.
+  const parser = new SaxesParser({ xmlns: true })
+  const events: RawEvent[] = []
+  const path: string[] = []
+  let current: RawEvent | undefined
+  let opening = 0, start = 0, wrapped = false
+  parser.on('doctype', () => { throw Error('DTD и объявления ENTITY не поддерживаются.') })
+  parser.on('error', () => { throw Error('Ошибка XML, строка ' + parser.line + ', столбец ' + parser.column) })
+  parser.on('opentagstart', () => { opening = text.lastIndexOf('<', parser.position - 1) })
+  parser.on('opentag', ({ local, uri, attributes }) => {
+    const name = !uri || uri === windowsNS ? local : ''
+    if (!wrapped && !current && name === 'Events') {
+      wrapped = true
+      return
+    }
+    path.push(name)
+    if (path.length > 64) throw Error('Слишком большая вложенность XML.')
+    if (path.length === 1) {
+      if (name !== 'Event') throw Error('Ожидается XML Event или Events. ' + hint)
+      start = opening
+      current = { id: '', provider: '', time: '', computer: '', fields: [], raw: '' }
+    } else if (current && path.length === 3 && name) {
+      if (path[1] === 'System') {
+        if (name === 'Provider') current.provider = attributes.Name?.value ?? ''
+        if (name === 'TimeCreated') current.time = attributes.SystemTime?.value ?? ''
+      } else if (path[1] === 'EventData') {
+        current.fields.push([attributes.Name?.value ?? name, ''])
+      }
     }
   })
+  function append(value: string) {
+    if (!current || !path[2]) return
+    if (path[1] === 'EventData') current.fields[current.fields.length - 1][1] += value
+    if (path[1] !== 'System') return
+    if (path[2] === 'EventID') current.id += value
+    if (path[2] === 'Computer') current.computer += value
+  }
+  parser.on('text', append)
+  parser.on('cdata', append)
+  parser.on('closetag', () => {
+    if (!current) return
+    path.pop()
+    if (!path.length) {
+      current.raw = text.slice(start, parser.position)
+      events.push(current)
+      current = undefined
+    }
+  })
+  parser.write(text).close()
+  return events
 }
 function timestamp(raw: string) {
   const m = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/i.exec(raw)
@@ -229,6 +249,7 @@ export function describe({ fields, ...event }: RawEvent, index: number) {
   const utc = timestamp(event.time)
   return {
     ...event,
+    correlation: {TargetLogonId:get('TargetLogonId'),SubjectLogonId:get('SubjectLogonId'),ProcessId:get('ProcessId'),NewProcessId:get('NewProcessId')},
     id,
     index,
     utc,

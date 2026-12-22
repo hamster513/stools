@@ -8,6 +8,8 @@ import type { Job } from '@/platform/collector/types'
 export type ScrubJob = Job
 
 export interface ScrubStats {
+  pages?: number
+  ocr?: number
   files?: number
   skipped?: number
   notes?: Record<string, number>
@@ -65,6 +67,7 @@ export interface FindingsQuery {
 }
 
 export interface FindingsPatch {
+  profile?: 'network' | 'identity' | 'all'
   checks: Record<number, boolean>
   aliases: Record<number, string>
   words: string[]
@@ -113,7 +116,7 @@ export const STATUS_CLASS: Record<Job['status'], string> = {
 }
 
 /** Поддерживаемые текстовые, архивные, офисные и почтовые форматы. */
-export const KNOWN_EXTENSIONS = ['.json', '.gz', '.zip', '.csv', '.txt', '.log', '.xml', '.conf', '.ini', '.yaml', '.yml', '.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.rtf', '.odt', '.ods', '.odp', '.eml', '.msg', '.html', '.htm']
+export const KNOWN_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.tif', '.tiff', '.json', '.gz', '.zip', '.csv', '.txt', '.log', '.xml', '.conf', '.ini', '.yaml', '.yml', '.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.rtf', '.odt', '.ods', '.odp', '.eml', '.msg', '.html', '.htm']
 
 export const MB = 1024 * 1024
 

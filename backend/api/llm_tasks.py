@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, model_validator
 
 Provider = Literal['ollama', 'openrouter', 'deepseek']
 DataClass = Literal['public', 'redacted', 'internal']
-TaskId = Literal['attack_embeddings', 'attack_markup', 'attack_translation', 'threat_analysis', 'vulnerability_assistant', 'rule_rewrite']
+TaskId = Literal['attack_embeddings', 'attack_markup', 'attack_translation', 'threat_analysis', 'vulnerability_assistant', 'rule_rewrite', 'tbx_local', 'tbx_public']
 
 class TaskInfo(TypedDict):
     title: str
@@ -16,6 +16,16 @@ class TaskInfo(TypedDict):
 
 
 TASKS: dict[TaskId, TaskInfo] = {
+    'tbx_local': {
+        'title': 'TBX · внутреннее расследование', 'kind': 'completion', 'data_class': 'internal',
+        'description': 'Объяснение выбранных событий и фрагментов журналов только через локальную модель.',
+        'providers': ['ollama'],
+    },
+    'tbx_public': {
+        'title': 'TBX · публичные индикаторы', 'kind': 'completion', 'data_class': 'public',
+        'description': 'Только подтверждённые CVE, номера ATT&CK и обезличенные счётчики, без исходников.',
+        'providers': ['ollama', 'openrouter', 'deepseek'],
+    },
     'rule_rewrite': {
         'title': 'Исправление правил SIEM', 'kind': 'completion', 'data_class': 'internal',
         'description': 'Предлагает полный исправленный код правила, пояснения и сравнение. Полный исходник обрабатывается только локальной Ollama; выберите модель для работы с кодом.',

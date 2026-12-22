@@ -27,8 +27,17 @@ from typing import IO, Any, NamedTuple
 
 from kbaudit.safe_io import MB
 
-from .documents import DocumentError, MODERN, LEGACY, LIMIT, STRUCTURED_EXTENSIONS, office, output_name
-from .conversion import convert
+from .conversion import ConversionUnavailable, convert
+from .documents import (
+    LEGACY,
+    LIMIT,
+    MODERN,
+    PAGED,
+    STRUCTURED_EXTENSIONS,
+    DocumentError,
+    office,
+    output_name,
+)
 from .mail import email_file, html_text
 
 #: Потолок распакованного, как у AD: gzip разворачивается до ~1000:1.
@@ -66,6 +75,7 @@ class Entry:
     # json | text | skipped (не текст) | broken (ошибка чтения или повреждённый архив)
     kind: str
     note: str = field(default="", compare=False)
+    page: dict[str, object] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +103,8 @@ class _Budget:
 
     def __init__(self, source: Path, on_progress: OnProgress | None = None) -> None:
         self.used = 0
+        self.pages = 0
+        self.page_bytes = 0
         self._source = source
         self._on_progress = on_progress
         self._total = _count(source) if on_progress is not None else None
@@ -236,6 +248,8 @@ def rewrite(source: Path, target: Path, transform: Transform, on_progress: OnPro
 # --- распознавание -----------------------------------------------------------------------------
 
 def _classify(name: str, opener: Opener) -> str:
+    if Path(name.lower()).suffix in PAGED:
+        return 'structured'
     try:
         with opener() as f:
             head = f.read(4)
@@ -245,7 +259,7 @@ def _classify(name: str, opener: Opener) -> str:
     suffix = Path(low).suffix
     if suffix in STRUCTURED_EXTENSIONS:
         return 'structured'
-    if suffix in {'.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tif', '.tiff', '.svg', '.webp',
+    if suffix in {'.gif', '.bmp', '.svg', '.webp',
                   '.exe', '.dll', '.bin', '.7z', '.rar', '.p7m', '.p7s', '.dat',
                   '.xlsb', '.docb', '.dot', '.dotx', '.dotm', '.xlt', '.xltx', '.xltm',
                   '.pot', '.potx', '.potm', '.pps', '.ppsx', '.ppsm', '.one',
@@ -587,14 +601,63 @@ def _json_rewrite(value: Any, key: str, transform: Transform) -> Any:
     return value
 
 
+def _pages(label: str, suffix: str, opener: Opener, budget: _Budget, transform: Transform,
+           entries: list[Entry], scan: bool) -> bytes:
+    # Unlike other unsupported parts, a failed page must abort even a surrounding archive.
+    try:
+        with opener() as raw:
+            data = raw.read(LIMIT + 1)
+        if len(data) > LIMIT:
+            raise ValueError('size')
+        budget.add(len(data))
+        pages = json.loads(convert(data, suffix))
+        if not isinstance(pages, list) or not pages:
+            raise ValueError('no pages')
+        budget.pages += len(pages)
+        if budget.pages > 24:
+            raise UnpackLimit('PDF и сканы — до 24 страниц на задание')
+        cleaned = []
+        for number, page in enumerate(pages, 1):
+            if (not isinstance(page, dict) or type(page.get('ocr')) is not bool
+                    or type(page.get('uncertain')) is not bool or not isinstance(page.get('text'), str)):
+                raise ValueError('invalid page')
+            text = page['text']
+            if not any(c.isalnum() for c in text) or '\x00' in text or '\ufffd' in text:
+                raise ValueError('unreadable page')
+            budget.page_bytes += len(text.encode('utf-8'))
+            if budget.page_bytes > 2 * MB:
+                raise UnpackLimit('PDF и сканы — до 2 МБ распознанного текста на задание')
+            cleaned.append(transform('', text))
+            note = 'PDF собран заново из текста без изображений, вложений, комментариев и исходных подписей'
+            if page['ocr']:
+                note = ('OCR · низкая уверенность, сверьте с оригиналом' if page['uncertain']
+                        else 'OCR · сверьте текст с оригиналом')
+            entries.append(Entry(label, 'converted', note,
+                                 {'file': label, 'number': number, 'text': text, 'ocr': page['ocr'],
+                                  'uncertain': page['uncertain']}))
+        if scan:
+            return b''
+        rendered = convert(json.dumps(cleaned, ensure_ascii=False).encode(), '.pages')
+        if not rendered.startswith(b'%PDF-'):
+            raise ValueError('invalid output')
+        return rendered
+    except ConversionUnavailable:
+        raise
+    except (*BROKEN, ValueError):
+        raise UnpackLimit('не удалось прочитать или проверить все страницы PDF/скана. '
+                          'Проверьте качество, размер, отсутствие пустых страниц и защиты паролем') from None
+
+
 def _structured(label: str, name: str, opener: Opener, budget: _Budget, transform: Transform,
                 entries: list[Entry], depth: int, *, scan: bool = False) -> bytes:
+    suffix = Path(name.lower()).suffix
+    if suffix in PAGED:
+        return _pages(label, suffix, opener, budget, transform, entries, scan)
     with opener() as raw:
         data = raw.read(LIMIT + 1)
     if len(data) > LIMIT:
         raise DocumentError('документ или письмо больше 64 МБ')
     budget.add(len(data))
-    suffix = Path(name.lower()).suffix
     if suffix in LEGACY:
         data = convert(data, suffix)
         entries.append(Entry(label, 'converted', f'Конвертация {suffix.upper()} → {LEGACY[suffix].upper()}'))

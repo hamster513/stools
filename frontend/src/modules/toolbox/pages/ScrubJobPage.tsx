@@ -144,7 +144,8 @@ export function ScrubJobPage({ id }: { id: number }) {
             {i.files_deleted ? (
               <p className="flex items-center gap-1.5 text-sm text-text-secondary"><FileX size={15} aria-hidden />Находки удалены вместе с файлами.</p>
             ) : (
-              <FindingsPreview id={id} readOnly={!editable} showContexts={write} />
+              <FindingsPreview key={id} id={id} readOnly={!editable} showContexts={write}
+                hasPages={!!i.stats.pages} requiresReview={!!i.stats.ocr} />
             )}
           </Section>
         )}

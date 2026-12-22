@@ -102,6 +102,7 @@ class FindingsPage(BaseModel):
 
 
 class FindingsPatch(BaseModel):
+    profile: Literal["network", "identity", "all"] | None = None
     checks: dict[int, bool] = Field(default_factory=dict)
     aliases: dict[int, str] = Field(default_factory=dict)
     words: list[str] = Field(default_factory=list, max_length=100)
@@ -224,29 +225,40 @@ def patch_findings(
     db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user),
 ) -> FindingsPatched:
     try:
-        added = scrub.update_findings(db, job_id, checks=payload.checks, aliases=payload.aliases, words=payload.words)
+        added = scrub.update_findings(db, job_id, checks=payload.checks, aliases=payload.aliases, words=payload.words,
+                                     profile=payload.profile)
     except (scrub.ScrubError, scrub.JobBusy, scrub.FilesGone, LookupError) as exc:
         # Без rollback: он погасил бы и пользователя запроса, которого читает журнал действий;
         # незафиксированную правку откатит закрытие сессии.
         raise _http(exc) from None
     request.state.audit_summary = (
         f"задание #{job_id}: галочек {len(payload.checks)}, псевдонимов {len(payload.aliases)}, "
-        f"слов {len(payload.words)}, новых находок {added}"
+        f"слов {len(payload.words)}, новых находок {added}, профиль {payload.profile or '—'}"
     )
     return FindingsPatched(added=added)
 
 
+@router.get("/jobs/{job_id}/pages")
+def review_pages(job_id: int, db: Session = Depends(get_db), access: Access = Depends(current_access)) -> FileResponse:
+    require_analyst(access)
+    try:
+        path = scrub.review_pages(db, job_id)
+    except LookupError as exc:
+        raise _http(exc) from None
+    return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/jobs/{job_id}/apply", response_model=JobStarted, status_code=status.HTTP_202_ACCEPTED)
 def apply_job(
-    job_id: int, request: Request, background_tasks: BackgroundTasks,
+    job_id: int, request: Request, background_tasks: BackgroundTasks, ocr_reviewed: bool = False,
     db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user),
 ) -> JobStarted:
     try:
-        scrub.start_apply(db, job_id)
+        scrub.start_apply(db, job_id, ocr_reviewed=ocr_reviewed)
     except (scrub.JobBusy, LookupError) as exc:
         raise _http(exc) from None
     background_tasks.add_task(run_job, ToolboxJob, job_id, lambda s, h: scrub.run_apply(s, h, job_id))
-    request.state.audit_summary = f"задание #{job_id}: применение запущено"
+    request.state.audit_summary = f"задание #{job_id}: применение запущено" + (", OCR проверено вручную" if ocr_reviewed else "")
     return JobStarted(job_id=job_id)
 
 

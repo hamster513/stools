@@ -10,6 +10,8 @@ import sys
 import tempfile
 import time
 
+os.environ['OMP_THREAD_LIMIT'] = '1'
+
 FORMATS = {'.doc': 'docx', '.rtf': 'docx', '.odt': 'docx', '.xls': 'xlsx', '.ods': 'xlsx',
            '.ppt': 'pptx', '.odp': 'pptx', '.msg': 'eml'}
 LIMIT = 64 * 1024 * 1024
@@ -20,6 +22,11 @@ def one(request: Path) -> None:
     if len(inputs) != 1 or inputs[0].is_symlink() or inputs[0].stat().st_size > LIMIT:
         raise ValueError('invalid input')
     source = inputs[0]
+    if source.suffix in {'.pdf', '.png', '.jpeg', '.jpg', '.tif', '.tiff', '.pages'}:
+        from pdf import convert_pages
+        convert_pages(source)
+        (request / 'done').touch()
+        return
     extension = FORMATS[source.suffix]
     result = request / ('result.' + extension)
     if source.suffix == '.msg':

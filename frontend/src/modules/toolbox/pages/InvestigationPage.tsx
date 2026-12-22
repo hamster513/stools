@@ -89,9 +89,9 @@ function MailDetails({ mail: m, original }: { mail: MailReport; original: File|s
     </div>
   )
 }
-export function InvestigationPage({ kind, onScrub }: { kind: Kind; onScrub?: (file: File) => void }) {
+export function InvestigationPage({ kind, onScrub,initialText='' }: { initialText?:string;kind: Kind; onScrub?: (file: File) => void }) {
   const { write } = useCan()
-  const [text, setText] = useState(''),
+  const [text, setText] = useState(initialText),
     [file, setFile] = useState<File>()
   const [error, setError] = useState(''),
     [result, setResult] = useState<Result>()

@@ -84,10 +84,28 @@ export function useUpdateFindings(id: number) {
 }
 
 /** Применение идёт той же строкой задания: после 202 карточка снова опрашивает ход. */
-export function useApply(id: number) {
+interface ReviewPage {
+  file: string
+  number: number
+  text: string
+  ocr: boolean
+  uncertain: boolean
+}
+
+export function useReviewPages(id: number, enabled: boolean) {
+  return useQuery<ReviewPage[], ApiRequestError>({
+    queryKey: ['toolbox-pages', id],
+    queryFn: () => api.get(`${BASE}/jobs/${id}/pages`),
+    enabled,
+    gcTime: 0,
+    staleTime: Infinity,
+  })
+}
+
+export function useApply(id: number, ocrReviewed = false) {
   const qc = useQueryClient()
   return useMutation<{ job_id: number }, ApiRequestError, void>({
-    mutationFn: () => api.post(`${BASE}/jobs/${id}/apply`),
+    mutationFn: () => api.post(`${BASE}/jobs/${id}/apply${ocrReviewed ? '?ocr_reviewed=true' : ''}`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['toolbox-job', id] })
       qc.invalidateQueries({ queryKey: ['toolbox-jobs'] })

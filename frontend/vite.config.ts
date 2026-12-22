@@ -10,6 +10,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), helpCheck({ coverage: true })],
   // Хешированные файлы сборки — в /static/, не в /assets/: путь /assets/* занят модулем Assets
   // (прямой заход на /assets/list иначе отдавал бы 404 из file_server Caddy).
+  worker: { format: 'es' },
   build: { assetsDir: 'static' },
   resolve: {
     alias: {

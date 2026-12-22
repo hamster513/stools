@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { FIELD } from '@/components/ui/Field'
+import { useMe } from '@/api/auth'
+import { queryForCves } from '../lib/queryTools'
+import { PdqlTemplates, PersonalPdql } from '../components/PdqlTemplates'
 import { CopyButton } from '../components/CopyButton'
 import {
   catalog,
@@ -12,7 +15,7 @@ import {
   options,
   preset,
   sources,
-  templates,
+  valueError,
   type Source,
   type Query,
   type Rule,
@@ -20,6 +23,29 @@ import {
   type Op,
 } from '../lib/pdql'
 
+const systems = [
+  'Windows 10',
+  'Windows 11',
+  'Windows Server',
+  'Windows Server 2016',
+  'Windows Server 2019',
+  'Windows Server 2022',
+  'Windows Server 2025',
+  'Ubuntu',
+  'Debian',
+  'Red Hat Enterprise Linux',
+  'RHEL',
+  'CentOS',
+  'AlmaLinux',
+  'Rocky Linux',
+  'Astra Linux',
+  'РЕД ОС',
+  'ALT Linux',
+  'Альт',
+  'SUSE Linux Enterprise Server',
+  'Oracle Linux',
+  'macOS',
+]
 const box = 'min-w-0 space-y-3 rounded border border-grid bg-surface p-4'
 const icon =
   'rounded p-1 text-text-secondary hover:bg-row-hover hover:text-text disabled:opacity-30 focus-visible:outline-focus-ring'
@@ -36,6 +62,7 @@ function Conditions({
   change: (v: Group) => void
   depth?: number
 }) {
+  const id = useId()
   const { items } = value
   const update = (i: number, item: Group | Rule) =>
     change({ ...value, items: items.map((old, j) => (j === i ? item : old)) })
@@ -97,10 +124,13 @@ function Conditions({
           )
         const kind = fields.find((f) => f.key === item.field)!.kind
         const put = (v: string) => update(i, { ...item, value: v })
+        const os = item.field === 'os'
+        const error = valueError(item)
+        const key = id + '-' + i
         const noValue = item.op === 'empty' || item.op === 'present'
         return (
           <div key={i} className="flex min-w-0 items-center gap-1">
-            <div className="grid min-w-0 flex-1 gap-1.5 sm:grid-cols-3">
+            <div className="grid min-w-0 flex-1 items-start gap-1.5 sm:grid-cols-3">
               <select
                 aria-label="Поле условия"
                 value={item.field}
@@ -123,7 +153,15 @@ function Conditions({
                 value={item.op}
                 className={select}
                 onChange={(e) =>
-                  update(i, { ...item, op: e.target.value as Op, value: noValue ? '' : item.value })
+                  update(i, {
+                    ...item,
+                    op: e.target.value as Op,
+                    value: noValue
+                      ? ''
+                      : item.op === 'any'
+                        ? item.value.trim().replace(/\s+/g, ' ')
+                        : item.value,
+                  })
                 }
               >
                 {options(kind).map((op) => (
@@ -147,19 +185,70 @@ function Conditions({
                       </option>
                     ))}
                   </select>
+                ) : item.op === 'any' ? (
+                  <textarea
+                    rows={3}
+                    className={select + ' resize-y sm:col-span-3'}
+                    aria-label="Список CVE"
+                    value={item.value}
+                    aria-invalid={!!error}
+                    aria-describedby={key}
+                    placeholder="CVE-2024-12345, CVE-2025-1234"
+                    onChange={(e) => put(e.target.value)}
+                  />
                 ) : (
                   <input
                     aria-label="Значение"
+                    aria-invalid={!!error}
+                    aria-describedby={error || os || kind === 'cve' || item.op === 'like' ? key : undefined}
+                    list={os ? key + '-systems' : undefined}
                     type={kind === 'date' ? 'date' : 'text'}
-                    placeholder={item.op === 'like' ? '%Office%' : 'Значение'}
+                    placeholder={
+                      item.op === 'like'
+                        ? '%Office%'
+                        : kind === 'cve'
+                          ? item.op === 'contains'
+                            ? 'Фрагмент номера'
+                            : 'CVE-2024-12345'
+                          : os
+                            ? 'Выберите или введите ОС'
+                            : 'Значение'
+                    }
                     className={select}
                     value={item.value}
                     onChange={(e) => put(e.target.value)}
                   />
                 ))}
-              {item.op === 'like' && (
-                <small className="text-text-secondary sm:col-span-3">
-                  % — любое число символов, _ — один символ.
+              {os && !noValue && (
+                <datalist id={key + '-systems'}>
+                  {systems.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              )}
+              {!noValue && (error || os || kind === 'cve' || item.op === 'like') && (
+                <small className="text-text-secondary sm:col-span-3" id={key}>
+                  {kind === 'cve' && item.op === 'any' && (
+                    <span className="block">
+                      Разделите номера пробелом, запятой, точкой с запятой или переносом строки. Повторы
+                      исключаются.
+                    </span>
+                  )}
+                  {error ? (
+                    <span className="text-kind-1">{error}</span>
+                  ) : item.op === 'like' ? (
+                    '% — любое число символов, _ — один символ.'
+                  ) : os ? (
+                    item.op === 'contains' ? (
+                      'Выберите семейство или введите часть названия ОС.'
+                    ) : (
+                      'Для точного сравнения укажите полное название ОС из MP VM.'
+                    )
+                  ) : item.op === 'contains' ? (
+                    'Поиск по части номера CVE.'
+                  ) : (
+                    'Ищем узлы с указанной CVE. В колонке CVE могут быть и другие номера этого узла.'
+                  )}
                 </small>
               )}
             </div>
@@ -171,9 +260,14 @@ function Conditions({
   )
 }
 
-export function PdqlPage() {
-  const [q, setQ] = useState(initial)
-  const [template, setTemplate] = useState(0)
+export function PdqlPage({ initialCves = [] }: { initialCves?: string[] }) {
+  const login = useMe().data?.login
+  return <PdqlEditor key={JSON.stringify([login, initialCves])} login={login} initialCves={initialCves} />
+}
+
+function PdqlEditor({ login, initialCves }: { login?: string; initialCves: string[] }) {
+  const [q, setQ] = useState(() => queryForCves(initialCves))
+  const [template, setTemplate] = useState(initialCves.length ? 6 : 0)
   const fields = catalog(q.source)
   const set = (part: Partial<Query>) => setQ({ ...q, ...part })
   const choose = (i: number) => {
@@ -197,19 +291,8 @@ export function PdqlPage() {
   return (
     <div className="h-full min-w-0 overflow-y-auto p-4 md:p-6">
       <div className="mx-auto max-w-7xl space-y-4 text-sm">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <label className="min-w-0 max-w-full space-y-1">
-            <span className="block font-semibold">Начать с шаблона</span>
-            <select className={FIELD + ' max-w-full'} value={template} onChange={(e) => choose(Number(e.target.value))}>
-              {templates.map((t, i) => (
-                <option key={t} value={i}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Button onClick={() => choose(0)}>Сбросить</Button>
-        </div>
+        <PersonalPdql login={login} text={result?.text} load={(query) => { setTemplate(0); setQ(query) }} />
+        <PdqlTemplates current={template} choose={choose} />
         <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-3">
             <section className={box}>

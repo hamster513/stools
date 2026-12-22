@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildQuery, initial, preset, type Group } from './pdql.ts'
+import { buildQuery, initial, preset, templates, type Group } from './pdql.ts'
 import { lineDiff } from './lineDiff.ts'
 import { parseLogs, filterEntries } from './logs.ts'
 import { compareDocuments, parseDocument } from './structured.ts'
@@ -48,6 +48,114 @@ test('PDQL · несовместимые поля, незаполненные у
   q.where.items = [{ field: 'audit', op: 'like', value: '%' }]
   assert.throws(() => buildQuery(q))
   assert.throws(() => buildQuery({ ...preset(2), source: 'UnixHost' }))
+})
+test('PDQL · 12 новых шаблонов дают полные запросы и независимые условия', () => {
+  const header = 'select(@Host, Host.OsName, Host.@Vulners.CVEs)'
+  const cve = "Host.@Vulners.CVEs.Item = 'CVE-2024-12345'"
+  const os = "Host.OsName like '%Debian%'"
+  const software = 'select(@Host, Host.Softs.Name, Host.Softs.Version, Host.Softs.Vendor)'
+  const product = "Host.Softs.Name like '%Editor%'"
+  const softFilter = "Host.Softs.@Type = 'Software'"
+  const expected = [
+    header + ' | filter(' + cve + ')',
+    header + ' | filter((' + cve + " or Host.@Vulners.CVEs.Item = 'CVE-2024-123456'))",
+    header + ' | filter(' + cve + ' and ' + os + ')',
+    header + " | filter(Host.@Vulners.CVEs.Item like '%12345%')",
+    "select(Host.Fqdn, Host.OsName, Host.OsVersion) | filter(Host.Fqdn like '%node%')",
+    'select(@Host, Host.OsName, Host.OsVersion) | filter(' + os + ')',
+    "select(WindowsHost.Fqdn, WindowsHost.OsName, WindowsHost.@AuditTime, WindowsHost.HostType) | filter(WindowsHost.HostType = 'Server' and WindowsHost.@AuditTime = null) | select(WindowsHost.Fqdn, WindowsHost.OsName, WindowsHost.@AuditTime) | sort(WindowsHost.Fqdn ASC)",
+    'select(@Host, Host.OsName, Host.@AuditTime) | filter(Host.@AuditTime < 2026-01-01) | sort(Host.@AuditTime ASC)',
+    'select(@Host, Host.Softs.Name, Host.Softs.Version, Host.Softs.Vendor, Host.Softs.@Type) | filter(' +
+      softFilter +
+      " and (Host.Softs.Vendor like '%Vendor%')) | " +
+      software,
+    'select(@Host, Host.Softs.Name, Host.Softs.Version, Host.Softs.Vendor, Host.Softs.@Type) | filter(' +
+      softFilter +
+      ' and (' +
+      product +
+      " and Host.Softs.Version = '2.0')) | " +
+      software,
+    'select(@Host, Host.OsName, Host.Softs.Name, Host.Softs.Version, Host.Softs.@Type) | filter(' +
+      softFilter +
+      ' and (' +
+      os +
+      ')) | select(@Host, Host.OsName, Host.Softs.Name, Host.Softs.Version)',
+    'select(Host.Softs.Name, Host.Softs.Version, Host.Softs.@Type) | filter(' +
+      softFilter +
+      ' and (' +
+      product +
+      ')) | select(Host.Softs.Name, Host.Softs.Version) | unique()',
+  ]
+  assert.equal(templates.length, 17)
+  const values: Record<string, string> = {
+    os: 'Debian',
+    name: 'node',
+    audit: '2026-01-01',
+    product: 'Editor',
+    release: '2.0',
+    vendor: 'Vendor',
+  }
+  expected.forEach((text, i) => {
+    const q = preset(i + 5)
+    if (i !== 6) assert.throws(() => buildQuery(q))
+    for (const item of q.where.items) {
+      if ('items' in item || item.value || item.op === 'empty') continue
+      item.value =
+        item.field === 'cve'
+          ? ['cve-2024-12345', 'CVE-2024-12345; CVE-2024-123456', 'CVE-2024-12345', '12345'][i]
+          : values[item.field]
+    }
+    assert.equal(buildQuery(q).text, text + ' | limit(1000)')
+    if (i !== 6) assert.throws(() => buildQuery(preset(i + 5)))
+  })
+})
+
+test('PDQL · список CVE сохраняет приоритет, нормализует регистр и повторы', () => {
+  const q = preset(7)
+  q.where.items = [
+    { field: 'cve', op: 'any', value: 'cve-2025-0001;\nCVE-2025-0002,\tCVE-2025-0001  CVE-2025-0003' },
+    { field: 'os', op: 'contains', value: 'Альт' },
+  ]
+  assert.ok(
+    buildQuery(q).text.includes(
+      "filter((Host.@Vulners.CVEs.Item = 'CVE-2025-0001' or Host.@Vulners.CVEs.Item = 'CVE-2025-0002' or Host.@Vulners.CVEs.Item = 'CVE-2025-0003') and Host.OsName like '%Альт%')",
+    ),
+  )
+  for (const source of ['UnixHost', 'WindowsHost'] as const)
+    assert.ok(buildQuery({ ...q, source }).text.includes(source + '.@Vulners.CVEs.Item'))
+  assert.throws(() => buildQuery({ ...q, source: 'Software' }))
+})
+test('PDQL · некорректный номер или элемент блокирует весь запрос', () => {
+  const q = preset(5)
+  for (const value of [
+    '',
+    '; ,',
+    'CVE-24-1234',
+    'CVE-2024-123',
+    'CVE-2024-1234, wrong',
+    "CVE-2024-1234') | limit(1)",
+    'a'.repeat(32769),
+  ]) {
+    q.where.items = [{ field: 'cve', op: 'any', value }]
+    assert.throws(() => buildQuery(q), /CVE/)
+  }
+  q.where.items = [{ field: 'cve', op: 'eq', value: 'CVE-2025-1234 CVE-2025-1235' }]
+  assert.throws(() => buildQuery(q))
+  q.where.items = [{ field: 'cve', op: 'contains', value: '%123%' }]
+  assert.throws(() => buildQuery(q))
+})
+test('PDQL · текст, точное сравнение и маска различаются', () => {
+  const q = initial()
+  const query = (op: 'contains' | 'eq' | 'like', value: string) => {
+    q.where.items = [{ field: 'os', op, value }]
+    return buildQuery(q).text
+  }
+  assert.ok(query('contains', "Демо\\'x").includes("like '%Демо\\\\\\'x%'"))
+  for (const value of ['a_b', '100%']) {
+    assert.throws(() => query('contains', value), /маск/)
+    assert.ok(query('like', value).includes("like '" + value + "'"))
+    assert.ok(query('eq', value).includes("= '" + value + "'"))
+  }
 })
 test('Сравнение · раздельные вставки и удаления не сдвигают соседние строки', () => {
   const diff = lineDiff('а\r\nб\r\nв\r\nг\r\nд', 'а\nx\nб\nв\nд\nе')

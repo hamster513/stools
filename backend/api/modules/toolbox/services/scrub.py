@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import json
 import logging
 import re
 import secrets
@@ -37,14 +38,14 @@ from api.jobs import (
 )
 from api.limits import MB, TOOLBOX_UPLOAD
 from api.modules.toolbox.core.scrub import engine
-from api.modules.toolbox.core.scrub.documents import STRUCTURED_EXTENSIONS
+from api.modules.toolbox.core.scrub.documents import STRUCTURED_EXTENSIONS, output_name
 from api.modules.toolbox.core.scrub.engine import EDGE_AFTER, EDGE_BEFORE, Status, VerifyError
-from api.modules.toolbox.core.scrub.files import UnpackLimit, Entry, output_name
+from api.modules.toolbox.core.scrub.files import Entry, UnpackLimit
 from api.modules.toolbox.core.scrub.types import KINDS, STORED_KINDS, Ctx, Finding
 from api.modules.toolbox.models import ToolboxAlias, ToolboxFinding, ToolboxJob, ToolboxSettings
-from api.modules.toolbox.services.settings_store import load as load_settings_backup
 from api.modules.toolbox.services.aliases import AliasTaken, DbAliases
 from api.modules.toolbox.services.dictionaries import build_ctx
+from api.modules.toolbox.services.settings_store import load as load_settings_backup
 from api.platform.scheduler import PlatformSchedule, upsert_schedule
 from api.settings import Settings, get_settings
 from api.timeutil import utcnow
@@ -164,7 +165,7 @@ def create_job(db: Session, *, user: AppUser, upload: UploadFile | None, text: s
             raise ScrubError("пустой файл")
         # Содержимое поддерживаемых форматов проверит сканер; неизвестный бинарный файл отклоняем здесь.
         if not name.lower().endswith(EXTENSIONS) and b"\x00" in head:
-            raise ScrubError("двоичный формат не поддерживается: доступны Office, RTF, OpenDocument, EML/MSG, текст, ZIP и GZ")
+            raise ScrubError("двоичный формат не поддерживается: доступны PDF, PNG, JPEG, TIFF, Office, RTF, OpenDocument, EML/MSG, текст, ZIP и GZ")
 
     job_id = start_job(db, ToolboxJob, "scan", user.login)
     folder = job_dir(settings.data_dir, job_id) / "in"
@@ -266,11 +267,17 @@ def run_scan(db: Session, handle: JobHandle, job_id: int) -> None:
     except UnpackLimit as exc:
         raise ValueError(str(exc)) from None
     progress.flush()
+    pages = [e.page for e in result.entries if e.page is not None]
+    if pages:
+        # Stored beside the input under the same retention/deletion policy. No text in public stats.
+        (job_dir(data_dir, job_id) / 'pages.json').write_text(json.dumps(pages, ensure_ascii=False), 'utf-8')
     findings = result.findings
     # Своя стадия: дальше processed и total — строки находок, а не байты входа.
     handle.stage("persisting", total=len(findings), message="запись находок")
     insert_chunked(db, ToolboxFinding, _finding_rows(job_id, findings, aliases), len(findings), handle, "находок")
     job.stats = {
+        "pages": len(pages),
+        "ocr": sum(p['ocr'] for p in pages),
         "files": sum(e.kind != "converted" for e in result.entries),
         "notes": dict(Counter(e.note for e in result.entries if e.note)),
         "skipped": sum(1 for e in result.entries if e.kind in ("skipped", "broken")),
@@ -381,8 +388,15 @@ def _add_words(db: Session, job: ToolboxJob, words: list[str]) -> int:
     return len(added)
 
 
+PROFILES = {
+    'network': ('ip4', 'ip6', 'mac', 'host', 'domain'),
+    'identity': ('user', 'sid', 'secret', 'word'),
+    'all': tuple(KINDS),
+}
+
+
 def update_findings(db: Session, job_id: int, *, checks: dict[int, bool], aliases: dict[int, str],
-                    words: list[str]) -> int:
+                    words: list[str], profile: str | None = None) -> int:
     """Галочки и псевдонимы по id находок, новые слова. Возвращает число новых находок. Строка задания —
     под блокировкой, как в start_apply: правка не проскочит после того, как применение прочитало находки."""
     job = db.get(ToolboxJob, job_id, with_for_update=True, populate_existing=True)
@@ -390,6 +404,10 @@ def update_findings(db: Session, job_id: int, *, checks: dict[int, bool], aliase
         raise LookupError("задание не найдено")
     if not _editable(job):
         raise JobBusy("находки правятся только у готового скана или после неудачного применения")
+    if profile:
+        # Profiles only add checks, including rows outside the current page/filter.
+        db.execute(update(ToolboxFinding).where(ToolboxFinding.job_id == job_id,
+                   ToolboxFinding.kind.in_(PROFILES[profile])).values(checked=True))
     ids = set(checks) | set(aliases)
     rows = {r.id: r for r in db.scalars(select(ToolboxFinding).where(
         ToolboxFinding.job_id == job_id, ToolboxFinding.id.in_(ids)))} if ids else {}
@@ -415,7 +433,15 @@ def update_findings(db: Session, job_id: int, *, checks: dict[int, bool], aliase
 
 # --- применение ----------------------------------------------------------------------------------
 
-def start_apply(db: Session, job_id: int) -> None:
+def review_pages(db: Session, job_id: int) -> Path:
+    job = _job(db, job_id)
+    path = job_dir(get_settings().data_dir, job_id) / 'pages.json'
+    if not _editable(job) or not path.is_file():
+        raise LookupError('текст страниц недоступен')
+    return path
+
+
+def start_apply(db: Session, job_id: int, *, ocr_reviewed: bool = False) -> None:
     """Перевести задание в apply; поток запускает вызывающий (`run_job(…, run_apply)`). Строка — под
     блокировкой: два «применить» разом иначе оба прошли бы проверку и второй стёр бы out/ первого."""
     job = db.get(ToolboxJob, job_id, with_for_update=True, populate_existing=True)
@@ -425,6 +451,8 @@ def start_apply(db: Session, job_id: int) -> None:
         # commit, а не rollback: rollback погасил бы пользователя запроса, которого читает журнал действий.
         db.commit()
         raise JobBusy("применить можно готовый скан или повторить неудачное применение")
+    if (job.stats or {}).get('ocr') and not ocr_reviewed:
+        raise JobBusy("сначала сверьте распознанные страницы с оригиналом и подтвердите проверку")
     job.kind, job.status, job.stage, job.message = "apply", "running", "pending", ""
     job.progress, job.processed, job.total = 0, 0, None
     job.error, job.finished_at, job.cancel_requested = None, None, False
@@ -495,6 +523,11 @@ def run_apply(db: Session, handle: JobHandle, job_id: int) -> None:
         progress = reporter("apply", size)
         entries, counts = engine.apply(source, target, findings, ctx, aliases, progress=progress, memo=memo)
         progress.flush()
+        pages = [e.page for e in entries if e.page is not None]
+        if pages or (job.stats or {}).get('pages'):
+            previous = job_dir(data_dir, job_id) / 'pages.json'
+            if not previous.is_file() or pages != json.loads(previous.read_text('utf-8')):
+                raise ValueError('состав или текст страниц изменился после проверки. Создайте задание заново')
         result_size = target.stat().st_size if target.is_file() else 0
         handle.report_progress(0, result_size, "проверка результата", stage="verify")
         progress = reporter("verify", result_size)

@@ -1,3 +1,4 @@
+import {AddToCase} from '../components/AddToCase'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '@/api/client'
 import { Button } from '@/components/ui/Button'
@@ -87,6 +88,7 @@ export function IndicatorList({ rows }: { rows: Indicator[] }) {
   const counts = new Map<string, number>()
   for (const row of rows) counts.set(row.type, (counts.get(row.type) ?? 0) + 1)
   const visible = rows.filter((r) => (!kind || kind === r.type) && (!scope || scope === r.scope))
+  const chosen=selected.length?visible.filter(r=>selected.includes(r.value)):visible
   async function lookup() {
     const id = ++epoch.current
     setBusy(true)
@@ -158,6 +160,7 @@ export function IndicatorList({ rows }: { rows: Indicator[] }) {
             {f}
           </Button>
         ))}
+        <AddToCase count={chosen.length} collect={()=>chosen.map(r=>({Тип:r.type,Значение:r.value,Источник:'Индикаторы',Количество:String(r.count)}))}/>
         <CopyButton text={exportRows(visible, 'TXT', safe)} label="Скопировать список" />
       </div>
       <div className="flex flex-wrap items-center gap-2">

@@ -6,7 +6,7 @@ from api.llm_settings import load_llm
 from kbaudit.attack.provider import ModelError
 
 URL = '/api/settings/llm'
-TASKS = {'attack_embeddings', 'attack_markup', 'attack_translation', 'threat_analysis', 'vulnerability_assistant', 'rule_rewrite'}
+TASKS = {'attack_embeddings', 'attack_markup', 'attack_translation', 'threat_analysis', 'vulnerability_assistant', 'rule_rewrite', 'tbx_local', 'tbx_public'}
 
 
 def assignment(provider='ollama', model='local-model', **kw):
@@ -29,6 +29,9 @@ def test_legacy_materializes_equivalent_tasks_without_writing(auth_client, db_se
     assert body['tasks']['rule_rewrite']['provider'] == 'ollama'
     assert body['tasks']['rule_rewrite']['model'] == ''
     assert body['tasks']['rule_rewrite']['local_only'] is True
+    assert body['tasks']['tbx_local']['provider'] == 'ollama'
+    assert body['tasks']['tbx_local']['local_only'] is True
+    assert body['tasks']['tbx_public']['provider'] == 'deepseek'
     assert db_session.get(AppSetting, 'llm').value_json == before
 
 
@@ -38,11 +41,17 @@ def test_independent_tasks_resolve_their_own_keys(auth_client, db_session):
              'attack_translation': assignment('openrouter', 'translator'),
              'threat_analysis': assignment(model='local-analysis'),
              'vulnerability_assistant': assignment(model='local-explainer'),
-             'rule_rewrite': assignment(model='local-coder')}
+             'rule_rewrite': assignment(model='local-coder'),
+             'tbx_local': {**assignment(model='local-logs'), 'local_only': True},
+             'tbx_public': assignment('openrouter', 'public-advisory')}
     assert auth_client.put(URL, json={'base_url': 'http://local:11434', 'tasks': tasks,
         'key_updates': {'openrouter': 'router-key', 'deepseek': 'ds-key'}}).status_code == 204
     db_session.expire_all()
     settings = load_llm(db_session)
+    assert settings.for_task('tbx_local').provider == 'ollama'
+    assert settings.for_task('tbx_public', data_class='public').model == 'public-advisory'
+    with pytest.raises(ModelError):
+        settings.for_task('tbx_public', data_class='internal')
     assert settings.for_task('attack_markup', data_class='redacted').api_key.get_secret_value() == 'ds-key'
     assert settings.for_task('attack_translation', data_class='public').api_key.get_secret_value() == 'router-key'
     local = settings.for_task('threat_analysis', data_class='internal')

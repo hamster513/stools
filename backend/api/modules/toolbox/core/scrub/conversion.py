@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .documents import DocumentError, LEGACY, LIMIT
+from .documents import LEGACY, LIMIT, PAGED, DocumentError
 
 
 class ConversionUnavailable(ValueError):
@@ -15,6 +15,9 @@ class ConversionUnavailable(ValueError):
 
 
 def convert(data: bytes, suffix: str) -> bytes:
+    extension = '.json' if suffix in PAGED else '.pdf' if suffix == '.pages' else LEGACY[suffix]
+    if len(data) > LIMIT:
+        raise DocumentError('слишком большой документ')
     root = os.environ.get('STOOLS_DOCUMENT_QUEUE')
     if not root or not Path(root).is_dir():
         raise ConversionUnavailable('конвертер документов недоступен; запустите сервис document-converter')
@@ -26,9 +29,9 @@ def convert(data: bytes, suffix: str) -> bytes:
         while time.monotonic() < end:
             if (request / 'failed').exists():
                 raise DocumentError('конвертация не удалась: файл повреждён, зашифрован или формат не поддержан')
-            result = request / ('result' + LEGACY[suffix])
+            result = request / ('result' + extension)
             if (request / 'done').exists():
-                if not result.is_file() or result.stat().st_size > LIMIT:
+                if result.is_symlink() or not result.is_file() or not 0 < result.stat().st_size <= LIMIT:
                     raise DocumentError('некорректный размер результата конвертации')
                 return result.read_bytes()
             time.sleep(0.2)

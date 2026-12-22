@@ -1,3 +1,4 @@
+import {AddToCase} from '../components/AddToCase'
 import { useEffect, useRef, useState } from 'react'
 import { FileUp, Search } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -114,6 +115,7 @@ function Timeline({ rows }: { rows: WindowsEvent[] }) {
         <h2 className="font-semibold" role="status">
           Хронология · {visible.length} из {rows.length}
         </h2>
+        <AddToCase count={visible.length} collect={()=>visible.map(e=>({Время:e.utc||e.time,Хост:e.computer,Пользователь:e.actor||e.target,Код:e.id,Событие:e.title,IP:e.ip,Источник:e.provider,Запись:String(e.index+1)}))}/>
         <Button variant="ghost" onClick={() => update(empty)}>
           Сбросить фильтры
         </Button>

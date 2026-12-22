@@ -10,7 +10,6 @@ from pathlib import PurePosixPath
 
 from .documents import DocumentError, output_name
 
-
 MIME_SUFFIXES = {
     'application/msword': '.doc', 'application/vnd.ms-excel': '.xls', 'application/vnd.ms-powerpoint': '.ppt',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
@@ -131,7 +130,7 @@ def email_file(data: bytes, transform: Callable[[str, str], str],
                 out.set_payload([])
         elif filename or part.get_content_disposition() == 'attachment':
             if not (typ in MIME_SUFFIXES or typ == 'application/octet-stream' or typ.startswith('text/')):
-                omitted.append('неподдерживаемое MIME-вложение')
+                omitted.append('PDF-вложение письма' if typ == 'application/pdf' else 'неподдерживаемое MIME-вложение')
                 return None
             raw = part.get_payload(decode=True)
             if raw is None or part.defects:

@@ -1,3 +1,4 @@
+import {AddToCase} from '../components/AddToCase'
 import { useMemo, useRef, useState } from 'react'
 import { Link } from '@/lib/router'
 import { Button } from '@/components/ui/Button'
@@ -77,6 +78,7 @@ function Results({ data }: { data: ParsedLogs }) {
                 setPage(0)
               }}
             />
+            <AddToCase count={total} collect={()=>structured?rows.map(r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,String(v)]))):logs.map(r=>({Источник:r.kind,Строка:String(r.line),Время:String(r.values.time??''),Сообщение:r.raw}))}/>
             <Button disabled={!total} onClick={exportRows}>
               {structured ? 'Скачать выборку JSON' : 'Скачать отобранные строки'}
             </Button>
@@ -210,10 +212,10 @@ function Results({ data }: { data: ParsedLogs }) {
     </div>
   )
 }
-export function StructuredPage() {
+export function StructuredPage({initialText=''}:{initialText?:string}) {
   const [mode, setMode] = useState<LogFormat>('auto')
   const [delimiter, setDelimiter] = useState(',')
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(initialText)
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)

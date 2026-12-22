@@ -8,6 +8,8 @@ export type Source = keyof typeof sources
 export const operators = {
   eq: 'Равно',
   ne: 'Не равно',
+  contains: 'Содержит',
+  any: 'Любая из списка',
   like: 'По шаблону',
   after: 'С даты включительно',
   before: 'До даты',
@@ -26,7 +28,7 @@ export type Query = {
   desc: boolean
   limit: string
 }
-type Field = { key: string; label: string; kind: 'object' | 'text' | 'date' | 'device'; path: string }
+type Field = { key: string; label: string; kind: 'object' | 'text' | 'date' | 'device' | 'cve'; path: string }
 export function catalog(source: Source): Field[] {
   if (!Object.hasOwn(sources, source)) throw new Error('Выберите источник.')
   const root = source === 'Software' ? 'Host' : source
@@ -38,6 +40,20 @@ export function catalog(source: Source): Field[] {
     { key: 'audit', label: 'Дата аудита', path: root + '.@AuditTime', kind: 'date' },
     { key: 'update', label: 'Дата обновления', path: root + '.@UpdateTime', kind: 'date' },
   ]
+  // Paths from the inventory and local-group queries in vm/core/mpvm.py.
+  // Host collections are projection fields, not scalar string filters.
+  if (source === 'Host')
+    fields.push(
+      { key: 'address', label: 'IP-адреса', path: 'Host.@IpAddresses', kind: 'object' },
+      { key: 'group', label: 'Группы активов', path: 'Host.@Groups', kind: 'object' },
+    )
+  if (source === 'WindowsHost' || source === 'UnixHost')
+    fields.push(
+      { key: 'address', label: 'IP-адрес', path: root + '.IpAddress', kind: 'text' },
+      { key: 'group', label: 'Имя локальной группы', path: root + '.Groups.Name', kind: 'text' },
+    )
+  if (source !== 'Software')
+    fields.push({ key: 'cve', label: 'CVE', path: root + '.@Vulners.CVEs', kind: 'cve' })
   if (source === 'WindowsHost')
     fields.push({ key: 'device', label: 'Тип устройства', path: 'WindowsHost.HostType', kind: 'device' })
   if (source === 'Software')
@@ -50,17 +66,11 @@ export function catalog(source: Source): Field[] {
 }
 export function options(kind: Field['kind']): Op[] {
   if (kind === 'object') return []
+  if (kind === 'cve') return ['eq', 'any', 'contains']
   const ops: Op[] = kind === 'date' ? ['after', 'before'] : ['eq', 'ne']
-  if (kind === 'text') ops.push('like')
+  if (kind === 'text') ops.push('contains', 'like')
   return [...ops, 'empty', 'present']
 }
-export const templates = [
-  'С нуля',
-  'Узлы и версии ОС',
-  'Рабочие станции Windows без аудита',
-  'ПО по названию',
-  'Количество узлов по ОС',
-]
 export function initial(source: Source = 'Host'): Query {
   return {
     source,
@@ -72,30 +82,142 @@ export function initial(source: Source = 'Host'): Query {
     limit: '1000',
   }
 }
+
+const rule = (field: string, op: Op, value = ''): Rule => ({ field, op, value })
+const cve = (op: Op, withOs = false) => ({
+  columns: ['host', 'os', 'cve'],
+  rules: [rule('cve', op), ...(withOs ? [rule('os', 'contains')] : [])],
+})
+const noAudit = (type: 'Desktop' | 'Server') => ({
+  source: 'WindowsHost' as const,
+  columns: ['name', 'os', 'audit'],
+  rules: [rule('device', 'eq', type), rule('audit', 'empty')],
+  sort: 'name',
+})
+type Template = {
+  title: string
+  category: string
+  source?: Source
+  columns?: string[]
+  rules?: Rule[]
+  sort?: string
+  mode?: Query['mode']
+  desc?: boolean
+}
+export const templates: Template[] = [
+  { title: 'С нуля', category: '' },
+  { title: 'Узлы и версии ОС', category: 'Узлы и ОС', sort: 'os' },
+  { title: 'Рабочие станции Windows без аудита', category: 'Аудит', ...noAudit('Desktop') },
+  {
+    title: 'ПО по названию',
+    category: 'Установленное ПО',
+    source: 'Software',
+    rules: [rule('product', 'contains', 'Office')],
+  },
+  {
+    title: 'Количество узлов по ОС',
+    category: 'Узлы и ОС',
+    columns: ['os'],
+    mode: 'count',
+    sort: 'Total',
+    desc: true,
+  },
+  { title: 'Узлы с конкретной CVE', category: 'Уязвимости', ...cve('eq') },
+  { title: 'Любая CVE из списка', category: 'Уязвимости', ...cve('any') },
+  { title: 'CVE на выбранной ОС', category: 'Уязвимости', ...cve('eq', true) },
+  { title: 'Фрагмент номера CVE', category: 'Уязвимости', ...cve('contains') },
+  {
+    title: 'Фрагмент имени узла',
+    category: 'Узлы и ОС',
+    columns: ['name', 'os', 'version'],
+    rules: [rule('name', 'contains')],
+  },
+  { title: 'Узлы по ОС', category: 'Узлы и ОС', rules: [rule('os', 'contains')] },
+  { title: 'Серверы Windows без аудита', category: 'Аудит', ...noAudit('Server') },
+  {
+    title: 'Последний аудит до даты',
+    category: 'Аудит',
+    columns: ['host', 'os', 'audit'],
+    rules: [rule('audit', 'before')],
+    sort: 'audit',
+  },
+  {
+    title: 'ПО по производителю',
+    category: 'Установленное ПО',
+    source: 'Software',
+    rules: [rule('vendor', 'contains')],
+  },
+  {
+    title: 'Название и версия ПО',
+    category: 'Установленное ПО',
+    source: 'Software',
+    rules: [rule('product', 'contains'), rule('release', 'eq')],
+  },
+  {
+    title: 'ПО на выбранной ОС',
+    category: 'Установленное ПО',
+    source: 'Software',
+    columns: ['host', 'os', 'product', 'release'],
+    rules: [rule('os', 'contains')],
+  },
+  {
+    title: 'Уникальные версии программы',
+    category: 'Установленное ПО',
+    source: 'Software',
+    columns: ['product', 'release'],
+    mode: 'unique',
+    rules: [rule('product', 'contains')],
+  },
+]
+
 export function preset(i: number): Query {
-  const q = initial(i === 2 ? 'WindowsHost' : i === 3 ? 'Software' : 'Host')
-  if (i === 1) q.sort = 'os'
-  if (i === 2) {
-    q.columns = ['name', 'os', 'audit']
-    q.where.items = [
-      { field: 'device', op: 'eq', value: 'Desktop' },
-      { field: 'audit', op: 'empty', value: '' },
-    ]
-    q.sort = 'name'
-  }
-  if (i === 3) q.where.items = [{ field: 'product', op: 'like', value: '%Office%' }]
-  if (i === 4) {
-    q.columns = ['os']
-    q.mode = 'count'
-    q.sort = 'Total'
-    q.desc = true
-  }
+  const t = templates[i]
+  const q = initial(t.source)
+  if (t.columns) q.columns = [...t.columns]
+  if (t.rules) q.where.items = t.rules.map((r) => ({ ...r }))
+  if (t.mode) q.mode = t.mode
+  if (t.sort) q.sort = t.sort
+  if (t.desc) q.desc = true
   return q
 }
+export function cveValues({ op, value }: Rule) {
+  const raw = value.trim().toUpperCase()
+  if (!raw) throw new Error(op === 'contains' ? 'Введите фрагмент номера CVE.' : 'Укажите номер CVE.')
+  if (op === 'contains') {
+    if (!/^[A-Z0-9-]{1,64}$/.test(raw))
+      throw new Error('В фрагменте CVE допустимы латинские буквы, цифры и дефис.')
+    return [raw]
+  }
+  if (raw.length > 32768)
+    throw new Error('Список слишком длинный. Разделите его на части до 32 768 символов.')
+  const ids = op === 'any' ? raw.split(/[\s,;]+/).filter(Boolean) : [raw]
+  if (!ids.length) throw new Error('Укажите номер CVE.')
+  const invalid = ids.findIndex((id) => !/^CVE-\d{4}-\d{4,}$/.test(id))
+  if (invalid >= 0)
+    throw new Error(
+      (op === 'any' ? 'Элемент ' + (invalid + 1) + '. ' : '') + 'Ожидается номер вида CVE-2024-12345.',
+    )
+  return [...new Set(ids)]
+}
+
+export function valueError(item: Rule) {
+  if (item.field === 'cve') {
+    try {
+      cveValues(item)
+    } catch (e) {
+      return e instanceof Error ? e.message : 'Проверьте CVE.'
+    }
+  } else if (item.op === 'contains' && /[%_]/.test(item.value)) {
+    return 'Знаки % и _ задают маску. Для маски выберите «По шаблону», для точного значения — «Равно».'
+  }
+  return ''
+}
+
 export const devices = { Desktop: 'Рабочая станция', Server: 'Сервер' }
-const symbol: Record<Op, string> = {
+const symbol: Record<Exclude<Op, 'any'>, string> = {
   eq: '=',
   ne: '!=',
+  contains: 'like',
   like: 'like',
   after: '>=',
   before: '<',
@@ -137,6 +259,24 @@ export function buildQuery(q: Query) {
       const msg = 'Условие ' + ++number + ' · ' + f.label + '. '
       if (!options(f.kind).includes(item.op)) throw new Error(msg + 'Выберите допустимую операцию.')
       selected.add(f.path)
+      if (f.kind === 'cve') {
+        let ids: string[]
+        try {
+          ids = cveValues(item)
+        } catch (e) {
+          throw new Error(msg + (e instanceof Error ? e.message : 'Проверьте CVE.'))
+        }
+        const path = f.path + '.Item'
+        const checks = ids.map((id) =>
+          item.op === 'contains' ? path + " like '%" + id + "%'" : path + " = '" + id + "'",
+        )
+        parts.push(checks.length === 1 ? checks[0] : '(' + checks.join(' or ') + ')')
+        descriptions.push('CVE ' + operators[item.op].toLowerCase() + ' «' + ids.join(', ') + '»')
+        continue
+      }
+      if (item.op === 'any') throw new Error(msg + 'Список доступен только для CVE.')
+      const error = valueError(item)
+      if (error) throw new Error(msg + error)
       let literal = 'null',
         label = ''
       if (item.op !== 'empty' && item.op !== 'present') {
@@ -158,7 +298,8 @@ export function buildQuery(q: Query) {
             if (!Object.hasOwn(devices, v)) throw new Error(msg + 'Выберите тип устройства.')
             label = ' «' + devices[v as keyof typeof devices] + '»'
           }
-          literal = "'" + v.replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'"
+          const pattern = item.op === 'contains' ? '%' + v + '%' : v
+          literal = "'" + pattern.replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'"
         }
       }
       parts.push(f.path + ' ' + symbol[item.op] + ' ' + literal)
