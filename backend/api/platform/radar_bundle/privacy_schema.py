@@ -147,6 +147,7 @@ ACCESS_SEGMENT = {"protocol": PROTOCOL, "status": STATUS, "ports": "service", "s
                   "rules": many(ACCESS_RULE)}
 ACCESS = fields(text="reason", label="package", uid="snapshot_id", date="collected_at") | {
     "status": STATUS, "segments": many(ACCESS_SEGMENT), "interfaces": many("iface"),
+    "ingress_status": one_of("explicit inferred ambiguous unknown"),
     "snapshot": SNAPSHOT, "policy_source": SNAPSHOT,
 }
 FLOW = fields(ip="address", uid="entry_device_id", iface="entry_interface", port="port")

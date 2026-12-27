@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { dateText } from './api'
 import { Link } from '@/lib/router'
-import { accessLabels, firewallRulesUrl, type FirewallAccess, type FirewallStatus } from './firewall'
+import { accessLabels, firewallRulesUrl, ingressLabels, type FirewallAccess, type FirewallStatus } from './firewall'
 import type { PublicationGroup, PublicationRow } from './pathApi'
 
 const accessColors: Record<FirewallStatus, string> = {
@@ -14,7 +14,6 @@ export function FirewallEvidence({ access, device }: { access?: FirewallAccess; 
   return <div className="space-y-1 break-words">
     {(collected || policy) && <p className="text-text-secondary">{[policy && 'Пакет ' + policy, collected && 'Снимок ' + dateText(collected)].filter(Boolean).join(' · ')}</p>}
     {access?.reason ? <p>{access.reason}</p> : !access && <p>В сохранённой выгрузке отсутствует анализ правил firewall.</p>}
-    {!!access?.interfaces?.length && <p>Внешний вход · {access.interfaces.join(', ')}</p>}
     {access?.segments?.map((segment, i) => <div className="border-l border-grid pl-2" key={i}>
       <p className="font-medium">{segment.protocol === 'other' ? 'Другие IP-протоколы' : segment.protocol.toUpperCase() + '/' + segment.ports} · {segment.status === 'subset' ? 'Часть внешних источников' : accessLabels[segment.status]}</p>
       {!!segment.sources.length && <p>Источники · {segment.sources.map(v => v === '0.0.0.0/0' ? 'Все внешние IPv4' : v).join(', ')}</p>}
@@ -31,6 +30,46 @@ export function FirewallEvidence({ access, device }: { access?: FirewallAccess; 
   </div>
 }
 
+export function IngressEvidence({ access }: { access?: FirewallAccess }) {
+  const status = access?.ingress_status ?? 'unknown'
+  return <p className="break-words">
+    {ingressLabels[status]}
+    {!!access?.interfaces?.length && <span className="font-mono"> · {access.interfaces.join(', ')}</span>}
+  </p>
+}
+
+function MappingEvidence({ group, path = false }: { group: PublicationGroup; path?: boolean }) {
+  return group.mappings.map(m => <div className="space-y-1" key={JSON.stringify(m.publication)}>
+    <p className="font-medium">{m.publication.external} → {m.publication.internal} · {m.publication.protocol.toUpperCase()}/{m.publication.ports}</p>
+    {m.sources.map(s => <div key={s.device_row_id + '/' + s.publication_index} className="space-y-1 border-l border-grid pl-2">
+      <Link className="break-words text-primary underline" to={`/radar/access/${s.device_row_id}/${s.publication_index}`}>{s.source_name} · запись {s.publication_index + 1}</Link>
+      {path ? <IngressEvidence access={s.firewall_access} /> : <>
+        <p>{accessLabels[s.firewall_access?.status ?? 'unknown']}</p>
+        <FirewallEvidence device={s.device_row_id} access={s.firewall_access} />
+      </>}
+    </div>)}
+  </div>)
+}
+
+export function NetworkPathCell({ item }: { item: PublicationGroup | PublicationRow }) {
+  const [open, setOpen] = useState(false)
+  const sources = 'mappings' in item ? item.mappings.flatMap(m => m.sources) : [item]
+  const first = sources[0]
+  if (!first) return <>—</>
+  if (sources.length === 1) return <>
+    <IngressEvidence access={first.firewall_access} />
+    <Link className="text-xs text-primary underline" to={`/radar/access/${first.device_row_id}/${first.publication_index}`}>Проверка в NetTrace</Link>
+  </>
+  const states = new Set(sources.map(s => s.firewall_access?.ingress_status ?? 'unknown'))
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer rounded-sm focus-visible:outline">
+      {states.size === 1 ? ingressLabels[first.firewall_access?.ingress_status ?? 'unknown'] : 'Разные условия входа'}
+      <span className="block text-xs text-primary">Выбрать публикацию · {sources.length}</span>
+    </summary>
+    {open && 'mappings' in item && <div className="mt-1 min-w-44 space-y-3 text-xs"><MappingEvidence group={item} path /></div>}
+  </details>
+}
+
 export function FirewallAccessCell({ item }: { item: PublicationGroup | PublicationRow }) {
   const [open, setOpen] = useState(false)
   const statuses = new Set<FirewallStatus>()
@@ -43,14 +82,7 @@ export function FirewallAccessCell({ item }: { item: PublicationGroup | Publicat
       {statuses.size > 1 ? 'Разные результаты' : accessLabels[status]}
     </summary>
     {open && <div className="mt-1 min-w-44 space-y-3 text-xs">
-      {'mappings' in item ? item.mappings.map(m => <div className="space-y-1" key={JSON.stringify(m.publication)}>
-        <p className="font-medium">{m.publication.external} → {m.publication.internal} · {m.publication.protocol.toUpperCase()}/{m.publication.ports}</p>
-        {m.sources.map(s => <div key={s.device_row_id + '/' + s.publication_index} className="space-y-1 border-l border-grid pl-2">
-          <Link className="break-words text-primary underline" to={`/radar/access/${s.device_row_id}/${s.publication_index}`}>{s.source_name} · запись {s.publication_index + 1}</Link>
-          <p>{accessLabels[s.firewall_access?.status ?? 'unknown']}</p>
-          <FirewallEvidence device={s.device_row_id} access={s.firewall_access} />
-        </div>)}
-      </div>) : <FirewallEvidence device={item.device_row_id} access={item.firewall_access} />}
+      {'mappings' in item ? <MappingEvidence group={item} /> : <FirewallEvidence device={item.device_row_id} access={item.firewall_access} />}
     </div>}
   </details>
 }

@@ -29,5 +29,5 @@ export const candidateKey = (items: Candidate[], total: number) => JSON.stringif
 
 export const overviewFields = [
   ['external_ip', 'Внешний адрес'], ['internal_ip', 'Внутренний адрес'], ['protocol_filter', 'Протокол'],
-  ['port_filter', 'Порт'], ['firewall', 'Firewall или кластер'], ['severity_filter', 'Критичность сервера'], ['firewall_access', 'Доступ по firewall'],
+  ['port_filter', 'Порт'], ['firewall', 'Firewall или кластер'], ['severity_filter', 'Критичность сервера'], ['firewall_access', 'Политика firewall'],
 ] as const

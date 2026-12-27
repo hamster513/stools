@@ -44,11 +44,17 @@ def test_catalogue_paging_objects_and_overview_filter(inventory, db_session, cli
     assert who.get(url).json()['total'] == 1
 
 
-def test_legacy_snapshot_exposes_unknown_and_no_rules(inventory, client_as):
+def test_legacy_snapshot_exposes_unknown_and_no_rules(inventory, client_as, db_session):
     _, _, _, _, device, _ = inventory
+    device.document = {**device.document, 'interfaces': [
+        {'name': 'wan', 'zone_class': 'internet', 'network': '203.0.113.0/24'}]}
+    db_session.commit()
     who = client_as({'radar': 'read'})
     row, = who.get(BASE + '/paths/publications', params={'overview': 'true', 'firewall_access': 'unknown'}).json()['items']
     assert row['firewall_access']['status'] == 'unknown'
+    assert row['firewall_access']['ingress_status'] == 'inferred' and row['firewall_access']['interfaces'] == ['wan']
+    detail = who.get(BASE + f'/nettrace/publications/{device.id}/0/internet').json()
+    assert detail['firewall_access'] == row['firewall_access']
     listing = who.get(BASE + f'/nettrace/devices/{device.id}/firewall-rules').json()
     assert listing['status'] == 'not_collected' and listing['total'] == 0
 
@@ -71,3 +77,10 @@ def test_cluster_members_keep_distinct_firewall_decisions(inventory, db_session,
     grouped = auth_client.get(url, params={'overview': True, 'group_by': 'internal'}).json()
     sources = grouped['groups'][0]['mappings'][0]['sources']
     assert {s['firewall_access']['status'] for s in sources} == {'blocked', 'all'}
+    for device, ingress in ((first, 'unknown'), (second, 'inferred')):
+        save_firewall(db_session, device, {}, [{'status': 'all', 'segments': [], 'ingress_status': ingress,
+                                               'interfaces': ['wan'] if ingress == 'inferred' else []}])
+    db_session.commit()
+    access = auth_client.get(url, params={'with_checks': True}).json()
+    assert access['total'] == 2
+    assert {s['firewall_access']['ingress_status'] for s in access['items']} == {'unknown', 'inferred'}

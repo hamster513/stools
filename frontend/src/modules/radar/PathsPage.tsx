@@ -1,4 +1,4 @@
-import { FirewallAccessCell } from './FirewallAccess'
+import { FirewallAccessCell, IngressEvidence, NetworkPathCell } from './FirewallAccess'
 import { useState } from 'react'
 import { OverviewFilters } from './OverviewFilters'
 import { DestinationServers, OverviewGroupRows, PublicationHost } from './OverviewGroups'
@@ -137,7 +137,7 @@ export function PathsPage({ section }: { section: string }) {
   if (match) return <><Link className="text-sm text-primary underline" to="/radar/paths">← Публикации</Link>
     <PublicationDetail key={path} device={Number(match[1])} index={Number(match[2])} /></>
   return <div className="space-y-4">
-    {access && <p className="text-sm text-text-secondary">Выберите публикацию для проверки входящего потока по правилам firewall. NetTrace учитывает порядок фильтрации и NAT на устройстве.</p>}
+    {access && <p className="text-sm text-text-secondary">Политика показывает решение правил. Для проверки сетевого пути из конкретного источника откройте публикацию и выберите входящий интерфейс.</p>}
     {section === '/radar/paths' && <p className="text-sm text-text-secondary">Выберите публикацию, чтобы проследить путь через nginx до приложения.</p>}
     {overview ? <OverviewFilters params={params} setParam={setParam} assetsReadable={assetsReadable} vmReadable={vmReadable} /> : <label className="block space-y-1 text-sm"><span>Найти публикацию</span>
       <input className={FIELD + ' w-full'} placeholder="IP, имя сервера, HTTPS, TCP/443, UDP или имя firewall" value={q}
@@ -164,7 +164,13 @@ export function PathsPage({ section }: { section: string }) {
               {secondary.map(f => sortButton(f, f === 'severity' ? 'Критичность' : f === 'protocol' ? 'Протокол' : 'Порты'))}
             </div>}
           </th>
-        })}{overview && <><th scope="col" className="p-2 align-top">Доступ по firewall</th><th scope="col" className="p-2 align-top">Конечные серверы</th></>}{access && <th scope="col" className="p-2">Недавняя проверка потока</th>}</tr></thead>
+        })}
+          {(overview || access) && <>
+            <th scope="col" className="min-w-36 p-2 align-top">Политика firewall</th>
+            <th scope="col" className="min-w-36 p-2 align-top">Сетевой путь</th>
+          </>}
+          {overview && <th scope="col" className="p-2 align-top">Конечные серверы</th>}
+        </tr></thead>
         {overview && query.data.groups && <OverviewGroupRows groups={query.data.groups} vmReadable={vmReadable} />}
         {query.data.items.map(item => {
           const key = `${item.device_row_id}/${item.publication_index}`, pub = item.publication
@@ -182,15 +188,17 @@ export function PathsPage({ section }: { section: string }) {
               <td className="px-2 py-1"><PublicationHost server={server} overview={overview} vmReadable={vmReadable} /></td>
               {!overview && assetsReadable && <td className="whitespace-nowrap px-2 py-1"><HostSeverity server={server} vmReadable={vmReadable} /></td>}
               {overview && index === 0 && <td rowSpan={span} className="p-2"><FirewallAccessCell item={item} /></td>}
+              {overview && index === 0 && <td rowSpan={span} className="p-2"><NetworkPathCell item={item} /></td>}
               {overview && index === 0 && <td rowSpan={span} className="p-2">
                 <DestinationServers item={item} vmReadable={vmReadable} />
               </td>}
               {!overview && index === 0 && <>
                 <td rowSpan={span} className="p-2">{display(pub.protocol).toUpperCase()}</td><td rowSpan={span} className="p-2">{display(pub.ports)}</td>
                 <td rowSpan={span} className="p-2">{item.device_name}</td>
-                {access && <td rowSpan={span} className="p-2">{item.latest_check ? <>
+                {access && <td rowSpan={span} className="p-2"><FirewallAccessCell item={item} /></td>}
+                {access && <td rowSpan={span} className="p-2"><IngressEvidence access={item.firewall_access} />{item.latest_check ? <>
                   <Link to={to} className="font-medium text-primary underline">{verdicts[item.latest_check.verdict]}</Link>
-                  <p className="text-xs text-text-secondary">{item.latest_check.request.source.address} → {item.latest_check.request.protocol.toUpperCase()}/{item.latest_check.request.destination.port} · {dateText(item.latest_check.finished_at)}{item.latest_check.zone === 'unknown' && ' · зона входа неизвестна'}</p>
+                  <p className="text-xs text-text-secondary">{item.latest_check.request.source.address} → {item.latest_check.request.protocol.toUpperCase()}/{item.latest_check.request.destination.port} · {item.latest_check.request.source.entry_interface} · {dateText(item.latest_check.finished_at)}{item.latest_check.zone === 'unknown' && ' · зона входа неизвестна'}</p>
                 </> : <Link to={to} className="text-primary underline">{query.data.configured ? 'Проверить поток' : 'Открыть публикацию'}</Link>}</td>}
               </>}
             </tr>)}</tbody>

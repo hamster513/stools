@@ -13,7 +13,8 @@ from api.crypto import encrypt
 from api.db.models import AppUser
 from api.deps import get_current_user
 from api.modules.radar import clusters
-from api.modules.radar.firewall_store import LEGACY_ACCESS, rule_page
+from api.modules.radar.firewall_access import FirewallPolicy
+from api.modules.radar.firewall_store import legacy_access, rule_page
 from api.modules.radar.models import (
     NettraceConfig,
     NettraceDevice,
@@ -349,8 +350,11 @@ def internet_publication(device_id: int, index: int, db: DB) -> dict[str, Any]:
             if len(recent) == 10:
                 break
     assessment = db.get(PublicationAccess, (device.id, index))
+    access = assessment.data if assessment else {}
+    if not access.get('ingress_status'):
+        access = legacy_access(access, pub, FirewallPolicy({}, device.document.get('interfaces') or []))
     return {'configured': connection_ready(cfg), 'device_id': device.device_id, 'device_name': clusters.display_name(db, cfg, device), 'source_device_name': device.name, 'publication': pub, 'snapshot_set_id': snap.snapshot_set_id,
-            'firewall_access': assessment.data if assessment else LEGACY_ACCESS,
+            'firewall_access': access,
             'interfaces': interfaces, 'known_ports': bool(ranges), 'recent': recent}
 
 

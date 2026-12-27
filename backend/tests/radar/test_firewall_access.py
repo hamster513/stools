@@ -129,17 +129,49 @@ def test_full_any_includes_other_protocols_and_respects_negation():
     assert check(policy([rule('yes', 1, 'allow', service=cell('443', negated=True))]))['status'] == 'blocked'
 
 
-def test_no_conclusive_verdict_with_unconfirmed_ingress_or_incomplete_nat():
+@pytest.mark.parametrize(('action', 'sources', 'expected'), [
+    ('allow', cell(), 'all'), ('deny', cell(), 'blocked'), ('allow', cell('8.8.8.0/24'), 'subset'),
+])
+def test_policy_is_independent_of_missing_ingress(action, sources, expected):
+    fw = policy([rule('r1', 1, action, source=sources)])
+    explicit = check(fw)
+    assert explicit['ingress_status'] == 'explicit'
+    for ingress, interfaces in [
+        (None, []),
+        (None, [dict(ZONE[0], name=f'wan{i}') for i in range(7)]),
+        ('wan', [{'name': 'wan', 'zone_class': 'unknown'}]),
+        ('wan', [{'name': 'wan', 'zone_class': 'internal'}, dict(ZONE[0], name='wan2')]),
+    ]:
+        result = check(fw, dict(PUB, ingress_interface=ingress), interfaces=interfaces)
+        assert result['status'] == expected and not result['reason']
+        assert result['interfaces'] == [] and result['ingress_status'] == 'unknown'
+        assert result['segments'] == explicit['segments']
+        assert result['segments'][0]['rule_ids'] == ['r1']
+
+
+def test_unresolved_interface_condition_preserves_rule_and_other_service_decision():
+    fw = policy([rule('conditional', 1, 'allow', service=cell('443'), conditions=[{'type': 'ingress_interface'}]),
+                 rule('other', 2, 'deny')])
+    result = check(fw, dict(PUB, ingress_interface=None, ports='80,443'))
+    assert result['status'] == result['ingress_status'] == 'unknown'
+    denied, uncertain = result['segments']
+    assert denied['status'] == 'blocked' and denied['rule_ids'] == ['other']
+    assert uncertain['status'] == 'unknown' and uncertain['rule_ids'] == ['conditional']
+    assert uncertain['reasons'] and not uncertain['sources']
+
+
+def test_no_conclusive_verdict_with_incomplete_nat_or_missing_rules():
     fw = policy([rule('yes', 1, 'allow')])
-    assert check(fw, interfaces=[{'name': 'wan', 'zone_class': 'unknown'}])['status'] == 'unknown'
-    assert check(fw, interfaces=[{'name': 'wan', 'zone_class': 'internal'}, *[dict(ZONE[0], name='wan2')]])['status'] == 'unknown'
     assert check(fw, nat=None)['status'] == 'unknown'
     nat = deepcopy(NAT)
     nat['destination']['original']['truncated'] = True
     assert check(fw, nat=nat)['status'] == 'unknown'
     for status in ('no_snapshot', 'no_scope', 'unsupported_platform', 'unavailable'):
         why = check(dict(fw, status=status))
-        assert why['status'] == 'unknown' and why['reason']
+        assert why['status'] == 'unknown' and why['reason'] and why['ingress_status'] == 'explicit'
+    missing = policy([])
+    missing['rules_meta']['incomplete_reasons'] = ['rule_details_not_collected']
+    assert check(missing, dict(PUB, ingress_interface=None))['status'] == 'unknown'
 
 
 def test_unspecified_ingress_uses_published_ip_observation_or_reports_unknown():
@@ -147,7 +179,10 @@ def test_unspecified_ingress_uses_published_ip_observation_or_reports_unknown():
     pub = dict(PUB, ingress_interface=None)
     internet = {'name': 'wan', 'zone_class': 'internet', 'network': '203.0.113.0/24'}
     lan = {'name': 'lan', 'zone_class': 'internal', 'ip': '10.0.0.1', 'subnet': '255.255.0.0'}
-    assert check(fw, pub, interfaces=[lan, internet])['interfaces'] == ['wan']
-    assert check(fw, dict(pub, external='10.0.0.2'), interfaces=[lan, internet])['status'] == 'unknown'
-    assert check(fw, dict(pub, external='8.8.4.4'), interfaces=[lan, internet])['status'] == 'unknown'
-    assert check(fw, pub, interfaces=[dict(lan, network='203.0.113.2/24'), internet])['status'] == 'unknown'
+    single = check(fw, pub, interfaces=[lan, internet])
+    assert single['interfaces'] == ['wan'] and single['ingress_status'] == 'inferred'
+    multiple = check(fw, pub, interfaces=[internet, dict(internet, name='wan2')])
+    assert multiple['interfaces'] == ['wan', 'wan2'] and multiple['ingress_status'] == 'ambiguous'
+    assert check(fw, dict(pub, external='10.0.0.2'), interfaces=[lan, internet])['ingress_status'] == 'unknown'
+    assert check(fw, dict(pub, external='8.8.4.4'), interfaces=[lan, internet])['ingress_status'] == 'unknown'
+    assert check(fw, pub, interfaces=[dict(lan, network='203.0.113.2/24'), internet])['ingress_status'] == 'unknown'

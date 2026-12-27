@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { FirewallEvidence } from './FirewallAccess'
+import { FirewallEvidence, IngressEvidence } from './FirewallAccess'
 import { accessLabels, type FirewallAccess } from './firewall'
 import { ScanFactoryObservation } from './ScanFactory'
 import { NatGraphLink } from './DossierGraphLink'
@@ -31,7 +31,8 @@ function CheckForm({ data, url, onCreated }: { data: CheckInfo; url: string; onC
   const protocols = pub.protocol === 'any' ? ['tcp', 'udp'] : ['tcp', 'udp'].filter(p => p === pub.protocol)
   const interfaces = Object.entries(data.interfaces)
   const [source, setSource] = useState('')
-  const [iface, setIface] = useState(interfaces.length === 1 && interfaces[0][1] === 'internet' ? interfaces[0][0] : '')
+  const entrances = data.firewall_access?.interfaces
+  const [iface, setIface] = useState(entrances?.length === 1 && data.interfaces[entrances[0]] === 'internet' ? entrances[0] : '')
   const [protocol, setProtocol] = useState(protocols.length === 1 ? protocols[0] : '')
   const [port, setPort] = useState(/^\d+$/.test(display(pub.ports)) ? display(pub.ports) : '')
   const check = useMutation({ mutationFn: () => api.post<{ id: number }>(url, { source: source.trim(), interface: iface, protocol, port: Number(port) }),
@@ -50,7 +51,7 @@ function CheckForm({ data, url, onCreated }: { data: CheckInfo; url: string; onC
       <label className="text-sm">Внешний порт<input className={FIELD + ' w-full'} type="number" min={1} max={65535} required value={port} onChange={e => setPort(e.target.value)} /></label>
     </div>
     {iface && data.interfaces[iface] === 'unknown' && <p className="text-xs text-kind-2">NetTrace не определил зону. Проверьте, что выбранный интерфейс обращён в интернет.</p>}
-    <Button type="submit" variant="primary" loading={check.isPending}>Проверить по правилам firewall</Button>
+    <Button type="submit" variant="primary" loading={check.isPending}>Проверить путь в NetTrace</Button>
     {check.error && <p role="alert">{check.error.message}</p>}
   </form>
 }
@@ -71,20 +72,24 @@ export function InternetPublication({ device, index }: { device: number; index: 
       <div><h2 className="text-lg font-semibold">{display(data.publication.external)} → {display(data.publication.internal)}</h2>
         <NatGraphLink record={data.publication} />
         <p>{data.device_name}{data.source_device_name && data.source_device_name !== data.device_name && ' · узел ' + data.source_device_name} · {display(data.publication.protocol).toUpperCase()} / {display(data.publication.ports)}</p></div>
-      <section aria-label="Доступ по firewall" className="space-y-1 rounded border border-border p-3 text-sm">
-        <h3 className="font-semibold">Доступ по firewall · {accessLabels[data.firewall_access?.status ?? 'unknown']}</h3>
+      <section aria-label="Политика firewall" className="space-y-1 rounded border border-border p-3 text-sm">
+        <h3 className="font-semibold">Политика firewall · {accessLabels[data.firewall_access?.status ?? 'unknown']}</h3>
         <FirewallEvidence device={device} access={data.firewall_access} />
       </section>
-      {typeof data.publication.external === 'string' && <ScanFactoryObservation ip={data.publication.external} />}
-      {!data.configured && <p className="text-sm text-text-secondary">{offlineNotice}</p>}
-      {write && data.configured && <CheckForm data={data} url={url} onCreated={id => { setChosen(id); void qc.invalidateQueries({ queryKey: ['radar', 'internet', device, index] }) }} />}
-      <section className="space-y-2"><h3 className="font-semibold">Недавние проверки входящего потока</h3>
+      <section aria-label="Сетевой путь" className="space-y-3 rounded border border-border p-3 text-sm">
+        <h3 className="font-semibold">Сетевой путь · NetTrace</h3>
+        <IngressEvidence access={data.firewall_access} />
+        <p className="text-text-secondary">Для подтверждения пути нужен расчёт NetTrace. Результат относится только к выбранному источнику, интерфейсу и сервису в этом снимке.</p>
+        {!data.configured && <p className="text-text-secondary">{offlineNotice}</p>}
+        {write && data.configured && <CheckForm data={data} url={url} onCreated={id => { setChosen(id); void qc.invalidateQueries({ queryKey: ['radar', 'internet', device, index] }) }} />}
+        <h4 className="font-semibold">Недавние проверки входящего потока</h4>
         {!data.recent.length && <p className="text-sm text-text-secondary">Проверок этого адреса и сервиса в текущем снимке не найдено.</p>}
         {data.recent.map(e => <div key={e.id} className="text-sm"><button className="text-left text-primary underline" onClick={() => setChosen(e.id)}>
-          {e.request.source.address} → {e.request.destination.address}:{e.request.destination.port} / {e.request.protocol.toUpperCase()}</button>
+          {e.request.source.address} → {e.request.destination.address}:{e.request.destination.port} / {e.request.protocol.toUpperCase()} · {e.request.source.entry_interface}</button>
           {' · '}{e.status === 'done' ? verdicts[e.verdict] : statuses[e.status] ?? e.status} · {dateText(e.created_at)}</div>)}
       </section>
       {chosen !== null && <EvaluationDetail key={chosen} id={chosen} publication={data.publication} deviceId={data.device_id} />}
+      {typeof data.publication.external === 'string' && <ScanFactoryObservation ip={data.publication.external} />}
     </>}
   </div>
 }

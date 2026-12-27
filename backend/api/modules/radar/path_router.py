@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from api.modules.radar import clusters
 from api.modules.radar.catalog import catalog_asset, nginx_catalog
 from api.modules.radar.destinations import DestinationIndex, DestinationReason
-from api.modules.radar.firewall_store import LEGACY_ACCESS
+from api.modules.radar.firewall_store import fill_legacy_ingress
 from api.modules.radar.models import (
     NettraceConfig,
     NettraceDevice,
@@ -193,12 +193,14 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
     restriction = " WHERE d.snapshot_id=:sid AND d.document->'publications_meta'->>'status'='ok'"
     params: dict[str, Any] = {'sid': snap.id, 'limit': limit, 'offset': offset}
     prefix = ''
+    include_policy = overview or with_checks
     members = clusters.membership(clusters.directory(db, cfg)['groups'])
     if members:
         params['members'] = json.dumps(members)
         # A cluster can publish the same tuple with different member policies.
-        distinguish_access = overview and not group_by
-        access_partition = "coalesce(member_access.status, 'unknown')," if distinguish_access else ''
+        distinguish_access = include_policy and not group_by
+        access_partition = ("coalesce(member_access.status, 'unknown'), member_access.data->>'ingress_status', "
+                            "member_access.data->'interfaces',") if distinguish_access else ''
         member_join = ('LEFT JOIN radar_publication_access member_access ON member_access.device_row_id=r.id '
                        'AND member_access.publication_index=p.idx-1') if distinguish_access else ''
         prefix = f'''WITH roster AS (
@@ -233,7 +235,7 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
         source += " LEFT JOIN publication_hosts h ON h.raw = p.value->>'internal'"
     if expand_servers:
         source += " LEFT JOIN LATERAL jsonb_array_elements(h.servers) AS member(value) ON true"
-    if overview:
+    if include_policy:
         source += ' LEFT JOIN radar_publication_access fa ON fa.device_row_id=d.id AND fa.publication_index=p.idx-1'
     clause = source + restriction
     if firewall_access:
@@ -288,7 +290,7 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
     select_servers = ", coalesce(h.servers, '[]'::jsonb) AS servers" if global_hosts else ''
     if expand_servers:
         select_servers = ", CASE WHEN member.value IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(member.value - 'alias') END AS servers"
-    if overview:
+    if include_policy:
         select_servers += ', fa.data AS firewall_access'
     if group_by:
         page, total = grouped_page(db, prefix, clause, params, order, server_groups, select_servers, bool(members))
@@ -304,10 +306,9 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
             total = db.scalar(text(prefix + 'SELECT count(*) ' + clause), params)
     if not global_hosts:
         enrich_page(db, page, assets_readable)
+    if include_policy and page:
+        fill_legacy_ingress(db, page)
     if overview and page:
-        for row in page:
-            if row['firewall_access'] is None:
-                row['firewall_access'] = LEGACY_ACCESS
         _overview_destinations(db, access or {}, page)
     if assets_readable:
         hosts = [h for row in page for h in row['servers'] if h['source'] == 'asset']

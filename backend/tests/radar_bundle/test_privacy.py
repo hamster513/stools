@@ -171,6 +171,9 @@ def test_firewall_policy_and_path_ids_use_one_map(masker):
     def check(pol, rule_, nat_, pub_, iface_):
         return FirewallPolicy({"status": "ok", "policies": [pol], "rules": [rule_]}, [iface_]).publication_access(pub_, nat_)
     source_result = check(policy, rule, nat, pub, interface)
+    saved = checked(masker, "radar_publication_access", {"status": "subset", "data": source_result})
+    assert saved["data"]["ingress_status"] == "explicit"
+    assert saved["data"]["interfaces"] == [device["document"]["interfaces"][0]["name"]]
     pol = checked(masker, "radar_firewall_entry", {"kind": "policy", "ref": policy["id"], "data": policy})
     r = checked(masker, "radar_firewall_entry", {"kind": "rule", "ref": rule["rule_id"], "data": rule})
     assert pol["ref"] == r["data"]["policy_id"]

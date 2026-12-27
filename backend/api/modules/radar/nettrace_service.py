@@ -14,12 +14,14 @@ from sqlalchemy.orm import Session
 from api.crypto import decrypt
 from api.jobs import JobCancelled, JobHandle
 from api.modules.radar.firewall_access import FirewallPolicy
-from api.modules.radar.firewall_store import save_firewall
+from api.modules.radar.firewall_store import save_assessments, save_firewall
 from api.modules.radar.models import (
+    FirewallEntry,
     NettraceConfig,
     NettraceDevice,
     NettraceEvaluation,
     NettraceSnapshot,
+    PublicationAccess,
 )
 from api.modules.radar.nettrace_client import (
     NettraceClient,
@@ -141,13 +143,29 @@ def _nat_inventory(client: NettraceClient, device: dict, entry: dict, set_id: st
             'interfaces_meta': tm, 'rules_meta': rm, 'publications_meta': pm}
 
 
-def _store_catalog(db: Session, row: NettraceDevice, fw: dict) -> None:
-    doc = row.document
+def _assessments(doc: dict, fw: dict) -> list[dict]:
     nat_by_id = {rule['id']: rule for rule in doc['rules'] if rule.get('id')}
-    policy = FirewallPolicy(fw, doc['interfaces'])
-    assessments = [policy.publication_access(pub, nat_by_id.get(pub.get('nat_rule_id'))) for pub in doc['publications']]
-    row.document = {**doc, 'firewall': {key: fw[key] for key in ('status', 'rules_meta', 'objects_meta')}}
-    save_firewall(db, row, fw, assessments)
+    policy = FirewallPolicy(fw, doc.get('interfaces') or [])
+    return [policy.publication_access(pub, nat_by_id.get(pub.get('nat_rule_id'))) for pub in doc['publications']]
+
+
+def _refresh_legacy_access(db: Session, snapshot_id: int) -> bool:
+    """Re-evaluate pre-split decisions once, from the same immutable catalogue."""
+    old = select(PublicationAccess.device_row_id).where(
+        PublicationAccess.device_row_id == NettraceDevice.id, PublicationAccess.data['ingress_status'].as_string().is_(None))
+    devices = db.scalars(select(NettraceDevice).where(
+        NettraceDevice.snapshot_id == snapshot_id, old.exists(),
+        NettraceDevice.document['firewall']['status'].as_string() == 'ok').execution_options(yield_per=1))
+    changed = False
+    for device in devices:
+        fw = {**device.document['firewall'], 'rules': [], 'policies': [], 'objects': []}
+        sections = {'rule': 'rules', 'policy': 'policies', 'object': 'objects'}
+        for kind, data in db.execute(select(FirewallEntry.kind, FirewallEntry.data)
+                                     .where(FirewallEntry.device_row_id == device.id).order_by(FirewallEntry.ordinal)):
+            fw[sections[kind]].append(data)
+        save_assessments(db, device, fw, _assessments(device.document, fw))
+        changed = True
+    return changed
 
 
 def _synchronize_set(db: Session, client: NettraceClient, generation: int, handle: JobHandle | None) -> dict[str, Any]:
@@ -178,7 +196,7 @@ def _synchronize_set(db: Session, client: NettraceClient, generation: int, handl
         db.add(snap)
         db.flush()
     scope_denied = None
-    changed = not same_set
+    changed = not same_set or _refresh_legacy_access(db, snap.id)
     nat_bytes = 0
     for index, device in enumerate(devices):
         try:
@@ -203,7 +221,8 @@ def _synchronize_set(db: Session, client: NettraceClient, generation: int, handl
         if fw['status'] == 'no_scope':
             scope_denied = fw
         if not same_set or target.document.get('firewall', {}).get('status') != fw['status']:
-            _store_catalog(db, target, fw)
+            target.document = {**target.document, 'firewall': {key: fw[key] for key in ('status', 'rules_meta', 'objects_meta')}}
+            save_firewall(db, target, fw, _assessments(target.document, fw))
             db.flush()
             changed = True
         if handle:

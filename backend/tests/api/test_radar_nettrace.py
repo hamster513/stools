@@ -10,6 +10,7 @@ from api.modules.radar.models import (
     NettraceDevice,
     NettraceEvaluation,
     NettraceSnapshot,
+    PublicationAccess,
 )
 from api.modules.radar.nettrace_client import NettraceError, NettraceHttpError, SnapshotChanged
 from api.platform.sync_queue import worker
@@ -282,7 +283,7 @@ def test_real_client_contract_feeds_atomic_sync(auth_client, db_session, monkeyp
         elif suffix.endswith('/nat-publications'):
             data = {'snapshot': {'id': 'p1'}, 'status': 'ok', 'total': 1, 'items': [
                 {'external': '203.0.113.15', 'internal': '10.0.0.5', 'protocol': 'tcp', 'ports': '443',
-                 'kind': 'static', 'ingress_interface': 'outside', 'nat_rule_id': 'nat1'}]}
+                 'kind': 'static', 'ingress_interface': None, 'nat_rule_id': 'nat1'}]}
         else:
             pytest.fail(f'Unexpected request: {suffix}')
         return httpx.Response(200, json=data)
@@ -293,9 +294,33 @@ def test_real_client_contract_feeds_atomic_sync(auth_client, db_session, monkeyp
     assert auth_client.get(BASE + '/inventory').json()['items'][0]['interfaces_count'] == 1
     page = auth_client.get('/api/radar/paths/publications', params={'overview': True, 'firewall_access': 'all'}).json()
     item, = page['items']
-    assert item['firewall_access']['status'] == 'all'
+    access = item['firewall_access']
+    assert access['status'] == 'all' and access['ingress_status'] == 'unknown'
+    assert not access['interfaces'] and access['segments'][0]['rule_ids'] == ['rule']
     rule, = auth_client.get(BASE + f"/devices/{item['device_row_id']}/firewall-rules").json()['items']
     assert rule['rule_id'] == 'rule'
+    url = BASE + f"/publications/{item['device_row_id']}/0/internet"
+    detail = auth_client.get(url).json()
+    assert detail['firewall_access'] == access and detail['interfaces'] == {'outside': 'internet'}
+    assert not detail['recent']
+    flows = auth_client.get('/api/radar/paths/publications', params={'with_checks': True}).json()
+    assert flows['items'][0]['firewall_access'] == access and 'latest_check' not in flows['items'][0]
+
+    # A previous release stopped before evaluating this publication. Same snapshot, no re-download.
+    saved = db_session.get(PublicationAccess, (item['device_row_id'], 0))
+    saved.status = 'unknown'
+    saved.data = {'status': 'unknown', 'interfaces': [], 'segments': [], 'reason': 'В NAT не указан вход.'}
+    db_session.commit()
+    assert 'синхронизацию NetTrace' in auth_client.get(url).json()['firewall_access']['reason']
+    requested.clear()
+    refreshed = service.synchronize(db_session)
+    assert refreshed['snapshot_id'] == outcome['snapshot_id'] and not refreshed['unchanged']
+    assert auth_client.get(url).json()['firewall_access'] == access
+    grouped = auth_client.get('/api/radar/paths/publications', params={
+        'overview': True, 'group_by': 'internal', 'firewall_access': 'all'}).json()
+    assert grouped['groups'][0]['mappings'][0]['sources'][0]['firewall_access'] == access
+    assert service.synchronize(db_session)['unchanged']
+    assert len(requested) == 2 and all(path.endswith('/snapshot-set') for path in requested)
 
 
 @pytest.mark.parametrize('missing', [403, 404])

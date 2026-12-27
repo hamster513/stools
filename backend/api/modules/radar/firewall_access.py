@@ -228,18 +228,24 @@ class FirewallPolicy:
                 self.cells[key] = None
         return self.cells[key]
 
+    def ingress(self, pub):
+        """Topology evidence only. Even a unique ingress does not prove a route."""
+        if pub.get('ingress_interface'):
+            candidates = publication_interfaces(pub, self.interfaces)
+            entrances = sorted(n for n, zone in candidates.items() if zone == 'internet')
+            return {'ingress_status': 'explicit' if entrances else 'unknown', 'interfaces': entrances}
+        try:
+            address = IPv4Address(pub.get('external'))
+            matches = [(name, zone) for net, name, zone in self.interface_networks if address in net]
+        except (ValueError, TypeError):
+            matches = []
+        entrances = sorted({name for name, _ in matches}) if all(z == 'internet' for _, z in matches) else []
+        status = 'ambiguous' if len(entrances) > 1 else 'inferred' if entrances else 'unknown'
+        return {'ingress_status': status, 'interfaces': entrances}
+
     def publication_access(self, pub, nat_rule):
         meta = self.firewall.get('rules_meta') or {}
-        candidates = publication_interfaces(pub, self.interfaces)
-        entrances = sorted(n for n, zone in candidates.items() if zone == 'internet')
-        if not pub.get('ingress_interface'):
-            try:
-                address = IPv4Address(pub.get('external'))
-                matches = [(name, zone) for net, name, zone in self.interface_networks if address in net]
-            except (ValueError, TypeError):
-                matches = []
-            entrances = sorted({name for name, _ in matches}) if all(z == 'internet' for _, z in matches) else []
-        result = {'status': 'unknown', 'reason': '', 'segments': [], 'interfaces': entrances,
+        result = {'status': 'unknown', 'reason': '', 'segments': [], **self.ingress(pub),
                   'package': (meta.get('policy_source') or {}).get('name'),
                   'snapshot_id': (meta.get('snapshot') or {}).get('id'),
                   'collected_at': (meta.get('snapshot') or {}).get('collected_at')}
@@ -250,10 +256,9 @@ class FirewallPolicy:
                                 'unsupported_platform': 'Экспорт политики этой платформы не поддерживается.'}.get(
                                     status, 'Выгрузка политики firewall недоступна.')
             return result
-        if not entrances:
-            result['reason'] = ('Внешний вход публикации не установлен. Укажите его в расчёте потока.'
-                                if pub.get('ingress_interface') else
-                                'В NAT не указан вход, внешний адрес не привязан однозначно к интернет-интерфейсу.')
+        # A missing rule export must not turn into a platform-default deny.
+        if 'rule_details_not_collected' in (meta.get('incomplete_reasons') or []) and not self.rules:
+            result['reason'] = 'NetTrace не собрал данные правил firewall.'
             return result
         if self.bad_order or not self.ordered:
             result['reason'] = 'Отсутствует однозначный порядок слоёв или правил.'
