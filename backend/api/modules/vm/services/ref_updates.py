@@ -386,7 +386,8 @@ def _ghsa(db: Session, handle: Any, entry: dict[str, Any], paths: dict[str, Path
     return len(seen), deleted
 
 
-def apply_update_bundle(db: Session, handle: Any, path: Path, source: str = "bundle") -> set[str]:
+def apply_update_bundle(db: Session, handle: Any, path: Path, source: str = "bundle", *,
+                        expected: tuple[str, dict, dict] | None = None) -> set[str]:
     from api.modules.vm.core.ref_updates import MAX_BUNDLE_BYTES
     from api.modules.vm.services import refs
     from api.modules.vm.services.ref_snapshots import merge_snapshot
@@ -399,6 +400,11 @@ def apply_update_bundle(db: Session, handle: Any, path: Path, source: str = "bun
         manifest = _read_manifest(archive)
         entries = manifest["sources"]
         windowed = manifest["version"] == 2
+        # A server catalog entry authorizes a single exact transition. Manual
+        # imports can still contain period ZIPs or multiple datasets.
+        if expected is not None and (windowed or len(entries) != 1 or (
+                entries[0]["name"], entries[0]["base"], entries[0]["target"]) != expected):
+            raise ValueError("Версия или состав пакета не соответствует каталогу сервера обновлений")
         digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         paths = _extract(archive, entries, Path(directory), handle)
         for entry in entries:

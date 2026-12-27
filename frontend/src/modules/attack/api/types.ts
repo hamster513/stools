@@ -241,6 +241,7 @@ export interface BundleReplacement {
 }
 
 export interface AttackBundleState {
+  update_mode?: 'direct' | 'server' | 'files'
   version: string | null
   /** builtin — вложенный в образ, uploaded — загруженный человеком файлом,
    *  online — скачанный с сайта MITRE и подтверждённый. */

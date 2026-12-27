@@ -98,7 +98,7 @@ def needed(method: str, path: str) -> tuple[str, str] | None:
         return None
     if path == "/api/settings/thewasp" or path.startswith("/api/settings/thewasp/"):
         return "platform", "admin"
-    if path == "/api/settings/proxy" or path.startswith("/api/settings/proxy/"):
+    if path in ("/api/settings/proxy", "/api/settings/updates") or path.startswith(("/api/settings/proxy/", "/api/settings/updates/")):
         return "platform", "admin"
     if path.startswith("/api/settings/diagnostics/"):
         return "platform", "admin"

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from api.db.base import get_db
 from api.deps import get_current_user
 from api.modules.vm.services.jobs import active_job, run_job, start_job
+from api.modules.vm.services.remote_settings import load_remote_settings
 from api.modules.vm.services.trends import query, poc, policies, assistant
 from api.modules.vm.services.trends.analyze import process_pending
 from api.modules.vm.services.trends.bundle import import_bundle
@@ -30,13 +31,19 @@ router = APIRouter(prefix="/trends", tags=["vm"])
 
 @router.get("/settings")
 def settings(db: Session = Depends(get_db)) -> Any:
-    return public_connection(load_connection(db))
+    mode = load_remote_settings(db).mode
+    data = public_connection(load_connection(db))
+    if mode != "direct":
+        data["update_mode"] = mode
+        data["configured"] = mode == "server" and data["mode"] == "online"
+    return data
 
 
 @router.put("/settings")
 def save(payload: TrendConnectionIn, db: Session = Depends(get_db), user: Any=Depends(get_current_user)) -> Any:
     try:
-        return public_connection(save_connection(db, payload, user.login))
+        save_connection(db, payload, user.login)
+        return settings(db)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -44,6 +51,8 @@ def save(payload: TrendConnectionIn, db: Session = Depends(get_db), user: Any=De
 @router.post("/settings/test")
 def test(payload: TrendConnectionIn, db: Session = Depends(get_db)) -> Any:
     try:
+        if load_remote_settings(db).mode != "direct":
+            return {"ok": False, "message": "Прямое соединение отключено в настройках обновлений"}
         saved = load_connection(db)
         if saved.mode == "offline":
             return {"ok": False, "message": OFFLINE_MESSAGE}
@@ -61,12 +70,15 @@ def status(db: Session = Depends(get_db)) -> Any:
     counts = {key: count for key, count in db.execute(select(VmTrendPublication.processing, func.count()).where(
         VmTrendPublication.generation == (state.generation if state else "")).group_by(VmTrendPublication.processing)).all()}
     running = active_job(db, ("trends_sync", "trends_import"))
-    return {"mode": load_connection(db).mode, "received_at": state.received_at if state else None, "cursor": state.cursor if state else 0,
+    mode = load_remote_settings(db).mode
+    return {"mode": "offline" if mode == "files" else load_connection(db).mode, "update_mode": mode, "received_at": state.received_at if state else None, "cursor": state.cursor if state else 0,
             "collector_id": state.collector_id if state else None, "processing": counts,
             "rebuilding": bool(state and state.generation != state.active_generation), "job_id": running.id if running else None}
 
 
 def remote_request(db: Session, method: Any, path: Any, **kwargs: Any) -> Any:
+    if load_remote_settings(db).mode != "direct":
+        raise HTTPException(409, "Управление общим сборщиком из STools отключено")
     connection = load_connection(db)
     if connection.mode == "offline":
         raise HTTPException(409, OFFLINE_MESSAGE)

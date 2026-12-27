@@ -299,6 +299,9 @@ export const JOB_KIND_LABELS: Record<string, string> = {
   ref_exploitdb: 'Справочник ExploitDB',
   ref_msf: 'Справочник Metasploit',
   ref_kev: 'Справочник KEV',
+  ref_news: 'Новости ИБ',
+  ref_sigma: 'Правила Sigma',
+  ref_elastic: 'Правила Elastic',
   ref_trivy: 'База Trivy',
   ref_oval: 'Бюллетени РЕД ОС и Astra Linux',
   'ref_os-lifecycle': 'Сроки поддержки ОС',
@@ -345,6 +348,7 @@ export interface ImportState {
 export type RefDownloadMode = 'auto' | 'updates' | 'full'
 
 export interface RefState {
+  update_mode?: 'direct' | 'server' | 'files'
   name: string
   title: string
   url: string

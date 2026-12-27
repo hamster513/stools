@@ -10,7 +10,7 @@ from api.modules.vm.trend_models import VmTrendIngestState
 from .ingest import ChangePage, apply_page, apply_snapshot_page
 
 
-def import_bundle(db: Session, stream: Any, reset: Any=False) -> None:
+def import_bundle(db: Session, stream: Any, reset: Any=False, *, delivery: Any = None) -> None:
     with zipfile.ZipFile(stream) as archive:
         if sorted(archive.namelist()) != ["manifest.json", "pages.jsonl"]:
             raise ValueError("неверный состав пакета")
@@ -54,9 +54,15 @@ def import_bundle(db: Session, stream: Any, reset: Any=False) -> None:
                 previous = page.next_cursor
         if previous != manifest["until_seq"]:
             raise ValueError("неполный пакет")
+        state = db.get(VmTrendIngestState, 1)
+        after = 0 if snapshot or reset or not state or state.collector_id == "offline-news-archives" else state.cursor
         with archive.open("pages.jsonl") as member:
             for index, line in enumerate(member):
+                page = json.loads(line)
                 if snapshot:
-                    apply_snapshot_page(db, json.loads(line), reset=index == 0)
+                    apply_snapshot_page(db, page, reset=index == 0)
                 else:
-                    apply_page(db, json.loads(line), reset=reset and index == 0)
+                    apply_page(db, page, reset=reset and index == 0)
+                if delivery is not None:
+                    delivery.snapshot_used = snapshot
+                    delivery.record(page, after, snapshot=snapshot)

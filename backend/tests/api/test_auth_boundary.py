@@ -430,7 +430,7 @@ def _platform_need(method: str, path: str) -> tuple[str, str] | None:
     read = method == "GET"
     if path == "/api/settings/thewasp" or path.startswith("/api/settings/thewasp/"):
         return "platform", "admin"
-    if path == "/api/settings/proxy" or path.startswith(("/api/settings/proxy/", "/api/settings/diagnostics/")):
+    if path in ("/api/settings/proxy", "/api/settings/updates") or path.startswith(("/api/settings/proxy/", "/api/settings/diagnostics/", "/api/settings/updates/")):
         return "platform", "admin"
     if path.startswith("/api/settings/attack"):
         return None if read else ("attack", "admin")

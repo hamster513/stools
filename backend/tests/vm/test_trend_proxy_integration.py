@@ -47,6 +47,12 @@ def serving(server, context=None):
 def loopback_proxy(context, scheme, expected_auth):
     requests, tunnels = [], []
     class Origin(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            requests.append((self.path, self.headers.get('Authorization'), self.headers.get('Proxy-Authorization')))
+            self.send_response(401)
+            self.send_header('WWW-Authenticate', 'Bearer')
+            self.end_headers()
+
         def do_GET(self):
             requests.append((self.path, self.headers.get('Authorization'), self.headers.get('Proxy-Authorization')))
             payload = json.dumps({'protocol_version': 1, 'collector_id': 'test', 'epoch': 'one', 'last_seq': 2}).encode()
@@ -141,3 +147,32 @@ def test_platform_proxy_tunnel(certificates, tmp_path, monkeypatch, scheme, basi
         with pytest.raises(ModelError, match="407") as exc:
             remote_json(request, 5, wrong.url_for("llm"))
         assert "incorrect" not in str(exc.value) and len(requests) == 1 and len(tunnels) == 2
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_update_proxy_preview_connects_without_sending_key(auth_client, certificates, scheme, tmp_path, monkeypatch):
+    from api.modules.vm.services import remote_settings
+
+    context, pem = certificates
+    ca = tmp_path / "proxy.pem"
+    ca.write_text(pem)
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca))
+    monkeypatch.setenv("NO_PROXY", "*")
+    expected = "Basic " + base64.b64encode(b"a@b:temp:@#/%").decode()
+    with loopback_proxy(context, scheme, expected) as (origin, port, requests, tunnels):
+        settings = remote_settings.RemoteSettings(
+            mode="server", url=f"https://localhost:{origin}", ca_pem=pem, token="enc:unused"
+        )
+        monkeypatch.setattr(remote_settings, "load_remote_settings", lambda db: settings)
+        form = {"enabled": True, "address": f"{scheme}://localhost:{port}", "auth": "basic",
+                "username": "a@b", "password": "temp:@#/%"}
+        route = "/api/settings/proxy"
+        result = auth_client.post(route + "/test", json=form)
+        assert result.is_success and result.json()["target"] == "server"
+        assert requests == [("/v1/catalog", None, None)]
+        assert len(tunnels) == 1 and tunnels[0][1]["proxy-authorization"] == expected
+        assert "authorization" not in tunnels[0][1]
+        failed = auth_client.post(route + "/test", json={**form, "password": "incorrect"})
+        assert failed.status_code == 502 and "407" in failed.text and "incorrect" not in failed.text
+        assert len(tunnels) == 2 and len(requests) == 1
+        assert auth_client.get(route).json()["enabled"] is False

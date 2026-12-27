@@ -13,7 +13,6 @@ from api.db.models import AppUser
 from api.deps import get_current_user
 from api.platform.services.access import Access, allows
 from api.rbac import current_access
-
 from api.settings import get_settings
 
 from . import service
@@ -56,13 +55,16 @@ def catalog(db: Db, access: Permissions) -> dict[str, Any]:
     graph = service.configs(db)
     from .adapters import observations
     available = [task for task in targets(db) if allows(access, task.module, "read")]
+    from api.modules.vm.services.remote_settings import task_versions
+    versions = task_versions(db)
     stamps = observations(db, available)
     items = []
     for task in available:
         needs = graph.get(task.key, [])
         # Do not disclose identifiers from inaccessible modules.
         shown = [e for e in needs if allows(access, e["key"].split("/")[0], "read")]
-        items.append({"module": task.module, "kind": task.kind, "target_id": task.target_id,
+        items.append({**({"update": versions[task.key]} if task.key in versions else {}),
+                      "module": task.module, "kind": task.kind, "target_id": task.target_id,
                       "key": task.key, "title": task.title, "dependencies": shown,
                       "last_updated_at": stamps.get(task.key), "hidden_dependencies": len(needs) - len(shown),
                       "can_run": allows(access, task.module, task.manual_level),

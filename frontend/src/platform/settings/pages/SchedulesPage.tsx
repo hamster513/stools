@@ -57,6 +57,16 @@ function TaskDetails({ task, meta, tasks, admin, stats, when, close }: {
         ['Типичная длительность за 30 дней', duration(stats?.median)], ['Последняя успешная задача', duration(stats?.last)],
         ['Успешных замеров за 30 дней', String(stats?.count ?? 0)],
       ].map(([label, value]) => <div key={label}><dt className="text-text-secondary">{label}</dt><dd className="mt-0.5 font-medium">{value}</dd></div>)}</dl>
+      {meta?.update && <details className="rounded border border-grid p-3 text-xs">
+        <summary className="cursor-pointer">Сервер обновлений · каталог от {when(meta.update.catalog_at)}</summary>
+        <dl className="mt-2 grid gap-2 sm:grid-cols-2">{[
+          ['Полученная версия', when(meta.update.local)], ['Применено', when(meta.update.applied_at)],
+          ['Доступная версия', when(meta.update.available)], ['Пакет', meta.update.size ? meta.update.size.toLocaleString('ru-RU') + ' байт' : '—'],
+        ].map(([label, value]) => <div key={label}><dt className="text-text-secondary">{label}</dt><dd>{value}</dd></div>)}</dl>
+        {meta.update.state === 'error' && <p className="mt-2 text-danger">Последняя загрузка на сервере завершилась ошибкой.</p>}
+        {meta.update.state === 'partial' && <p className="mt-2 text-risk-medium">Получены данные от части источников.</p>}
+        {task.module === 'attack' && <p className="mt-2">Матрицу необходимо подтвердить отдельно.</p>}
+      </details>}
       {admin && <div className="border-t border-grid"><Editor key={task.schedule?.id ?? 'new'} task={task}/></div>}
       {admin && meta && <DependencyEditor task={meta} tasks={tasks}/>}
       {!admin && meta && <div className="border-t border-grid pt-3 text-xs"><h3 className="font-semibold">Зависимости</h3>

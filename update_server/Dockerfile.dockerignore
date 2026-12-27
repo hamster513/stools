@@ -1,0 +1,12 @@
+**
+!update_server/
+!update_server/*.py
+!update_server/admin_templates/
+!update_server/admin_templates/*.html
+update_server/test*.py
+!collector/pyproject.toml
+!collector/src/**
+!frontend/public/offline/*.py
+!frontend/public/offline/telegram-sources.json
+!backend/api/modules/vm/core/ghsa.py
+**/__pycache__/

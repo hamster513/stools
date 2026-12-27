@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 from lxml import etree
 
+from api.modules.vm.core.vendor_oval_archive import xml_limit
+
 _OVAL = "{http://oval.mitre.org/XMLSchema/oval-definitions-5}"
 _LINUX = "{http://oval.mitre.org/XMLSchema/oval-definitions-5#linux}"
 # Release families and architectures published in the official feed catalogs.
@@ -24,7 +26,6 @@ _PROFILES = {
 }
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,254}")
-_XML_LIMIT = 256 * 1024 * 1024
 _INDEX_LIMIT = 64 * 1024 * 1024
 _COMPARE = {"equals": {0}, "not equal": {-1, 1}, "less than": {-1},
             "less than or equal": {-1, 0}, "greater than": {1}, "greater than or equal": {0, 1}}
@@ -248,24 +249,25 @@ def _test(elem):
 
 
 class _LimitedXML:
-    def __init__(self, stream):
+    def __init__(self, stream, limit):
+        self.limit = limit
         self.stream = stream
         self.size = 0
 
     def read(self, length):
-        remaining = _XML_LIMIT - self.size + 1
+        remaining = self.limit - self.size + 1
         data = self.stream.read(min(length, remaining) if length >= 0 else remaining)
         self.size += len(data)
-        if self.size > _XML_LIMIT:
+        if self.size > self.limit:
             raise ValueError("OVAL XML exceeds the size limit")
         return data
 
 
 @contextmanager
-def _xml_records(source):
+def _xml_records(source, profile):
     with (nullcontext(source) if hasattr(source, "read") else open(source, "rb")) as stream:
         try:
-            yield etree.iterparse(_LimitedXML(stream), events=("end",), load_dtd=False, no_network=True,
+            yield etree.iterparse(_LimitedXML(stream, xml_limit(profile)), events=("end",), load_dtd=False, no_network=True,
                                   resolve_entities=False, remove_comments=True, remove_pis=True)
         except etree.XMLSyntaxError as exc:
             raise ValueError(f"Malformed OVAL XML at line {exc.position[0]}") from exc
@@ -289,7 +291,7 @@ def compile_oval(source, profile):
     objects, states, raw_tests, records = {}, {}, {}, []
     saw_platform = False
     sections = {_OVAL + name for name in ("definitions", "tests", "objects", "states", "variables")}
-    with _xml_records(source) as parser:
+    with _xml_records(source, profile) as parser:
         for _, elem in parser:
             parent = elem.getparent()
             if parent is None or parent.tag not in sections:

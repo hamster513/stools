@@ -21,6 +21,7 @@ export function trendPeriodLabel(scope: TrendScope) {
 }
 
 export interface TrendConnection {
+  update_mode?: 'direct' | 'server' | 'files'
   mode: 'online' | 'offline'
   url: string; local_default: boolean; token?: string; token_set: boolean; ca_pem: string; configured: boolean
   proxy_enabled: boolean; proxy_scheme: 'http' | 'https'; proxy_host: string; proxy_port: number

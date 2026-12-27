@@ -19,6 +19,7 @@ from api.limits import VM_UPLOAD, check_upload_size
 from api.modules.vm.core.os_lifecycle_archive import MAX_ARCHIVE_BYTES as OS_LIFECYCLE_LIMIT
 from api.modules.vm.core.refs import DOWNLOADABLE_REFS
 from api.modules.vm.routers.import_ import JobStarted
+from api.modules.vm.services import remote_import, remote_settings
 from api.modules.vm.services.bundle import classify, run_bundle
 from api.modules.vm.services.jobs import (
     DATA_KINDS,
@@ -53,7 +54,7 @@ def _reject_if_running(db: Session, name: str) -> None:
     conflicts: tuple[str, ...]
     if name == "os-lifecycle":
         conflicts = ("ref_os-lifecycle", "archive_import")
-    elif name in {"trivy", "oval"}:
+    elif name in {"trivy", "oval"} or name in remote_settings.INTEL:
         conflicts = (f"ref_{name}",)
     else:
         conflicts = BUNDLE_CONFLICTS
@@ -167,15 +168,26 @@ def download_ref(
 
 
 def start_download(db: Session, login: str, submit: Submit, *, name: str, years: list[int] | None = None, mode: str = "auto") -> int:
-    _check_name(name)
+    if name not in remote_settings.INTEL:
+        _check_name(name)
+    source = remote_settings.load_remote_settings(db).mode
+    if source == "files":
+        raise HTTPException(400, detail=remote_settings.FILES_ONLY)
+    if source != "server" and name in remote_settings.INTEL:
+        raise HTTPException(400, detail=remote_import.SERVER_ONLY)
+    if source == "server" and name == "nvd" and years and set(years) != set(nvd_years_default()):
+        raise HTTPException(422, detail=remote_import.ALL_YEARS)
     _reject_if_running(db, name)
     years = years or (nvd_years_default() if name == "nvd" else None)
     if name == "nvd" and years and any(y < 1999 or y > dt.datetime.now(dt.UTC).year for y in years):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="год вне диапазона фидов NVD")
-    job_id = start_job(db, f"ref_{name}", login, message="из сети")
+    job_id = start_job(db, f"ref_{name}", login, message="с сервера обновлений" if source == "server" else "из сети")
 
     def work(session: Session, handle: JobHandle) -> None:
-        run_ref_download(session, handle, name, load_settings(session).weights, years, mode=mode)
+        if name in remote_settings.INTEL:
+            remote_import.run_intel_download(session, handle, name, login, mode)
+        else:
+            run_ref_download(session, handle, name, load_settings(session).weights, years, mode=mode)
 
     submit(lambda: run_job(job_id, work))
     return job_id

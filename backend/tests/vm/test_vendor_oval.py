@@ -236,7 +236,7 @@ def test_bounded_xml_rejects_doctypes_and_corrupt_index(monkeypatch):
         oval.compile_oval(BytesIO(b'<!DOCTYPE oval_definitions [<!ENTITY one "A">]>' + xml), "redos-8")
     with pytest.raises(ValueError, match="Malformed OVAL XML"):
         oval.compile_oval(BytesIO(xml[:-10]), "redos-8")
-    monkeypatch.setattr(oval, "_XML_LIMIT", 100)
+    monkeypatch.setattr(oval, "xml_limit", lambda _: 100)
     with pytest.raises(ValueError, match="size limit"):
         oval.compile_oval(BytesIO(xml), "redos-8")
     malformed = b'{"format":1,"profile":"redos-8","tests":[],"rules":[-1],"definitions":{}}'

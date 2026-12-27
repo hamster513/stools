@@ -88,9 +88,8 @@ def load_proxy(db: Session) -> StoredProxy:
     return StoredProxy.model_validate_json(row.value_json) if row else StoredProxy()
 
 
-def save_proxy(db: Session, form: ProxyUpdate, actor: str) -> ProxyView:
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": KEY})
-    previous = load_proxy(db)
+def prepare_proxy(form: ProxyUpdate, previous: StoredProxy) -> StoredProxy:
+    """Validate a draft without persisting it or moving credentials to a different proxy."""
     config = form.model_dump(exclude={"password"})
     sealed = previous.password.get_secret_value()
     if form.enabled and not form.address:
@@ -110,10 +109,16 @@ def save_proxy(db: Session, form: ProxyUpdate, actor: str) -> ProxyView:
     else:
         config["username"] = ""
         sealed = ""
+    return StoredProxy(**config, password=SecretStr(sealed))
+
+
+def save_proxy(db: Session, form: ProxyUpdate, actor: str) -> ProxyView:
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": KEY})
+    proxy = prepare_proxy(form, load_proxy(db))
     row = db.get(AppSetting, KEY) or AppSetting(key=KEY)
-    row.value_json = json.dumps({**config, "password": sealed}, ensure_ascii=False)
+    row.value_json = json.dumps({**proxy.model_dump(), "password": proxy.password.get_secret_value()}, ensure_ascii=False)
     row.updated_at = dt.datetime.now(dt.UTC)
     row.updated_by = actor
     db.add(row)
     db.commit()
-    return ProxyView(**config, has_password=bool(sealed))
+    return proxy.view()

@@ -85,11 +85,11 @@ def _record(db: Session, handle: JobHandle, result: dict, digest: str | None) ->
     handle.stage("done", message="База Trivy уже актуальна" if result["duplicate"] else "База Trivy обновлена")
 
 
-def upload(db: Session, handle: JobHandle, path: Path) -> None:
+def upload(db: Session, handle: JobHandle, path: Path, *, source: str = "bundle") -> None:
     handle.stage("loading", message="Проверка и установка ZIP базы Trivy")
     if handle.cancelled():
         raise JobCancelled()
-    _record(db, handle, trivy_update.install(path, get_settings().data_dir), None)
+    _record(db, handle, trivy_update.install(path, get_settings().data_dir, source=source), None)
 
 
 def download(db: Session, handle: JobHandle, mode: str, http_factory: Callable[[], httpx.Client] | None) -> None:

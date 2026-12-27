@@ -55,6 +55,7 @@ from api.platform.change_analysis.router import router as change_router
 from api.platform.diagnostics.router import router as diagnostics_router
 from api.platform.findings.expiry import ensure_platform_schedules
 from api.platform.findings.router import router as findings_router
+from api.platform.routers.updates import router as updates_router
 from api.platform.scheduler import Scheduler
 from api.platform.search.router import router as search_router
 from api.platform.services.access import ensure_builtin
@@ -128,6 +129,7 @@ def create_app() -> FastAPI:
     app.include_router(irp_integration.router)
     app.include_router(auth.router, dependencies=[Depends(require_access)])
     app.include_router(settings_router, dependencies=[Depends(require_access)])
+    app.include_router(updates_router, prefix="/api/settings", dependencies=[Depends(require_access)])
     app.include_router(findings_router, dependencies=[Depends(require_access)])
     app.include_router(change_router, dependencies=[Depends(require_access)])
     app.include_router(search_router, dependencies=[Depends(require_access)])
