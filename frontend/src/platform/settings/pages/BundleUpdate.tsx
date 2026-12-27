@@ -142,14 +142,14 @@ export function BundleUpdate() {
   }
 
   const s = state.data
+  const mirror = s?.update_mode === 'server'
   const waiting = pending.data ?? null
 
   return (
     <section className="rounded border border-grid bg-surface p-4">
       <h2 className="mb-1 text-sm font-semibold text-text">Матрица ATT&CK</h2>
       <p className="mb-4 text-xs text-text-secondary">
-        Матрица вложена в поставку и работает без сети. Более новую можно скачать с сайта MITRE
-        или загрузить файлом — обновление матрицы не трогает разметку: она привязана к
+        Матрица вложена в поставку и работает без сети. Обновить её можно {s?.update_mode !== 'files' && <>через {mirror ? 'сервер обновлений' : 'сайт MITRE'} или </>}из файла. Разметка привязана к
         идентификаторам техник, а не к версии. Разметка, подтверждённая на прежней версии,
         помечается на пересмотр.
       </p>
@@ -188,7 +188,7 @@ export function BundleUpdate() {
       {/* Загрузка с сайта MITRE. Скачанное кладётся рядом с действующей
           матрицей и ждёт подтверждения — до него в продукте ничего
           не меняется. */}
-      {admin && (
+      {admin && s?.update_mode !== 'files' && (
         <div className="flex flex-wrap items-center gap-2 border-t border-grid pt-3">
           <Button
             loading={download.isPending || downloading}
@@ -204,14 +204,14 @@ export function BundleUpdate() {
                 onError: (e) => setOutcome({ failed: true, text: message(e, 'не удалось начать загрузку') }),
               })
             }
-            title="Скачать enterprise-attack.json с сайта MITRE. Применится только после подтверждения"
+            title="Скачать enterprise-attack.json. Применится только после подтверждения"
           >
             <CloudDownload size={14} aria-hidden />
-            {downloading ? 'Скачиваю…' : 'Скачать с сайта MITRE'}
+            {downloading ? 'Скачиваю…' : mirror ? 'Скачать с сервера обновлений' : 'Скачать с сайта MITRE'}
           </Button>
           {downloading && (
             <span className="text-xs text-text-secondary">
-              {downloadJob.data?.message || 'соединяюсь с сайтом MITRE…'}
+              {downloadJob.data?.message || 'получаю матрицу…'}
             </span>
           )}
         </div>

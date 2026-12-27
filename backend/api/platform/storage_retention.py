@@ -100,12 +100,13 @@ def item(id_, title, eligible=0, protected=0, size=None, status='ready', reason=
 
 
 def collector_items(db, value, *, execute=False, as_of=None, categories=None):
+    from api.modules.vm.services.remote_settings import load_remote_settings
     from api.modules.vm.services.trends.client import CollectorClient, CollectorError
     from api.modules.vm.services.trends.settings import load_connection
     connection = load_connection(db)
     unavailable = item('collector', 'Журналы коллектора', None, None, status='unavailable',
                        reason='Коллектор недоступен или не поддерживает безопасную очистку')
-    if not connection.configured:
+    if load_remote_settings(db).mode != "direct" or not connection.configured:
         unavailable.update(status='skipped', reason='Подключение к коллектору не настроено')
         return [unavailable], [unavailable['reason']]
     try:

@@ -33,10 +33,11 @@ def table_module(schema: str, name: str) -> str:
 
 
 def collector_usage(db: Session) -> dict:
+    from api.modules.vm.services.remote_settings import load_remote_settings
     from api.modules.vm.services.trends.client import CollectorClient
     from api.modules.vm.services.trends.settings import load_connection
     connection = load_connection(db)
-    if not connection.configured:
+    if load_remote_settings(db).mode != "direct" or not connection.configured:
         return {'status': 'not_configured', 'bytes': None}
     try:
         with CollectorClient(connection.unsealed()) as client:

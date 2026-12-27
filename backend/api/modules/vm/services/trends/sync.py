@@ -9,7 +9,10 @@ from api.modules.vm.models import VmJob
 from api.modules.vm.services.jobs import active_job, fail_job, run_job, start_job
 from api.modules.vm.trend_models import VmTrendIngestState
 
+from ..remote_settings import FILES_ONLY, load_remote_settings
+from ..remote_transport import RemoteClient
 from .analyze import process_pending
+from .bundle import import_bundle
 from .client import CollectorClient, CollectorCursorExpired, CollectorError
 from .ingest import apply_page, apply_snapshot_page
 from .poll import SourcePoll, poll_enabled
@@ -54,7 +57,10 @@ def start_trend_sync(db: Session, started_by: Any, submit: Any, reset: bool = Fa
     connection = load_connection(db)
     if connection.mode == "offline":
         raise HTTPException(409, OFFLINE_MESSAGE)
-    if not connection.configured:
+    route = load_remote_settings(db).mode
+    if route == "files":
+        raise HTTPException(409, FILES_ONLY)
+    if route == "direct" and not connection.configured:
         raise HTTPException(400, "настройте подключение к сборщику")
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('vm_trend_start'))"))
     if active_job(db, ("trends_sync", "trends_import")):
@@ -64,6 +70,8 @@ def start_trend_sync(db: Session, started_by: Any, submit: Any, reset: bool = Fa
         # A queued job may start after the operator switched the saved mode.
         current = load_connection(session, refresh=True)
         def check_mode():
+            if load_remote_settings(session).mode != route:
+                raise CollectorError("Способ получения обновлений изменился. Повторите запуск.")
             if load_connection(session, refresh=True).mode == "offline":
                 raise CollectorError(OFFLINE_MESSAGE)
         sources = SourcePoll() if collect_sources else None
@@ -80,6 +88,28 @@ def start_trend_sync(db: Session, started_by: Any, submit: Any, reset: bool = Fa
             session.commit()
         try:
             check_mode()
+            if route == "server":
+                with RemoteClient(session) as mirror:
+                    entry = mirror.entries("trends")[-1]
+                    state = session.get(VmTrendIngestState, 1)
+                    if (not reset and state and state.active_generation == state.generation
+                            and mirror.is_applied("trends", entry, generation=state.generation)):
+                        delivery.received = True
+                    else:
+                        handle.stage("receiving", message="Получение публикаций с сервера обновлений")
+                        archive = mirror.download(entry)
+                        check_mode()
+                        import_bundle(session, archive, reset=reset, delivery=delivery)
+                        handle.stage("analyzing", message="Анализ внешних сигналов")
+                        process_pending(session)
+                        state = session.get(VmTrendIngestState, 1, populate_existing=True)
+                        if state is None:
+                            raise CollectorError("Сервер передал пустой пакет трендов")
+                        mirror.mark_applied("trends", entry, generation=state.generation)
+                        delivery.received = True
+                    sources = None
+                    save("done")
+                    return
             with CollectorClient(current.unsealed()) as client:
                 client.before_request = check_mode
                 if sources is not None:

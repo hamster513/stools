@@ -19,7 +19,8 @@ BATCH_SIZE = 1000
 MAX_BATCH_BYTES = 8 * 1024 * 1024
 
 
-def load_ghsa(db: Session, path: Path, handle: JobHandle, source: str, detail: str = "") -> int:
+def load_ghsa(db: Session, path: Path, handle: JobHandle, source: str, detail: str = "", *,
+              expected: dict | None = None) -> int:
     """A bad/empty/cancelled archive rolls back rows, child tables and state.
 
     JobHandle.tick commits its own session. Never share that transaction with
@@ -68,6 +69,10 @@ def load_ghsa(db: Session, path: Path, handle: JobHandle, source: str, detail: s
         state.source, state.records, state.detail = source, count, detail
         from api.modules.vm.services.ref_updates import record_full_checkpoint
         record_full_checkpoint(catalog, "ghsa", path)
+        if expected is not None:
+            from api.modules.vm.sync_models import VmRefSyncState
+            if catalog.get(VmRefSyncState, "ghsa").checkpoint != expected:
+                raise ValueError("Версия GHSA не соответствует каталогу сервера обновлений")
     # Full replacement invalidates cardinality estimates. Refresh them after
     # publication, before alias-aware scoring/search plans are constructed.
     with Session(db.get_bind()) as statistics, statistics.begin():

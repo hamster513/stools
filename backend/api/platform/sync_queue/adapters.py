@@ -79,7 +79,7 @@ def start_task(db: Session, task: Task, actor: str, options: dict[str, Any]) -> 
 
     job_id: int | None
     if task.module == "assets" and task.kind in ("dns", "rt", "inventoryfeed"):
-        from api.modules.assets.models import AssetDns, AssetRacktables, AssetInventoryFeed
+        from api.modules.assets.models import AssetDns, AssetInventoryFeed, AssetRacktables
         source = db.get({"dns": AssetDns, "rt": AssetRacktables, "inventoryfeed": AssetInventoryFeed}[task.kind], task.target_id)
         if source is None or not source.enabled:
             raise SourceUnavailable("Источник отключён или удалён; проверьте настройки подключения")
@@ -187,6 +187,9 @@ def data_key(task: Task) -> str | None:
         ("assets", "sync"): "sync", ("vm", "import_vm"): "import", ("vm", "harbor"): "harbor",
         ("siem", "kb_collect"): "kb-connection",
     }
+    # Intel imports have queue observations but no matching VM reference row.
+    if task.module == "vm" and task.kind in ("ref_news", "ref_sigma", "ref_elastic"):
+        return None
     return f"ref:{task.kind[4:]}" if task.module == "vm" and task.kind.startswith("ref_") else keys.get((task.module, task.kind))
 
 

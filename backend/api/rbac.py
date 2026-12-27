@@ -94,7 +94,7 @@ def needed(method: str, path: str) -> tuple[str, str] | None:
         return None if read else ("attack", "admin")
     if read and path in OPEN_SETTINGS_READS:
         return None
-    if path == "/api/settings/proxy" or path.startswith("/api/settings/proxy/"):
+    if path in ("/api/settings/proxy", "/api/settings/updates") or path.startswith(("/api/settings/proxy/", "/api/settings/updates/")):
         return "platform", "admin"
     if path.startswith("/api/settings/diagnostics/"):
         return "platform", "admin"

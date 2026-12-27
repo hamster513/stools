@@ -39,7 +39,8 @@ class Sources:
     def download(self, url, target, *, limit, **_):
         key = next(k for k, v in FEEDS.items() if v == url)
         self.calls.append(key)
-        assert len(self.files[key]) < limit
+        if len(self.files[key]) > limit:
+            raise ValueError("Превышен суммарный размер OVAL")
         target.write_bytes(self.files[key])
 
 
@@ -88,6 +89,34 @@ def test_kit_catalog_is_atomic_and_independent_of_trivy(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         vendor_bulletins.install(repacked, data)
     assert vendor_bulletins.vendor_revision(data) == latest and trivy.read_bytes() == b"current Trivy"
+
+
+def test_oversized_astra_profiles_keep_aggregate_and_parser_limits(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    from api.modules.vm.core import vendor_oval as parser
+    from api.modules.vm.core import vendor_oval_archive as archive
+
+    assert archive.xml_limit("astra-1.7") == archive.xml_limit("astra-1.8") == 384 * 1024**2
+    assert all(archive.xml_limit(p) == 256 * 1024**2 for p in FEEDS if p not in {"astra-1.7", "astra-1.8"})
+    assert archive.MAX_TOTAL_XML == len(FEEDS) * 256 * 1024**2
+    monkeypatch.setattr(archive, "MAX_XML", 1024)
+    monkeypatch.setattr(archive, "MAX_ASTRA_XML", 1536)
+    sources = Sources()
+    sources.files["astra-1.7"] = xml("astra-1.7").ljust(1400)
+    path = pack(tmp_path, sources)
+    with zipfile.ZipFile(path) as valid:
+        info = archive.read_manifest(valid)
+        assert info["astra-1.7"]["bytes"] == 1400
+        monkeypatch.setattr(archive, "MAX_TOTAL_XML", sum(i["bytes"] for i in info.values()) - 1)
+        with pytest.raises(ValueError, match="суммарный"):
+            archive.read_manifest(valid)
+    with pytest.raises(ValueError, match="суммарный"):
+        pack(tmp_path, sources)
+    with pytest.raises(ValueError, match="OVAL astra-3.8"):
+        archive.inspect_xml(BytesIO(xml("astra-3.8").ljust(1400)), "astra-3.8")
+    with pytest.raises(ValueError, match="size limit"):
+        parser.compile_oval(BytesIO(xml("astra-1.7").ljust(1537)), "astra-1.7")
 
 
 def test_official_hash_branch_and_doctype_fail_closed(tmp_path):

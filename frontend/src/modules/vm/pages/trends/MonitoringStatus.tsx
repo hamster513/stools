@@ -14,12 +14,14 @@ export function MonitoringStatus() {
 
 function MonitoringDetails() {
   const local = useQuery({ queryKey: ['vm-trends', 'status'], queryFn: () => api.get<{
-    mode: 'online' | 'offline'; cursor: number; received_at: string | null;
+    update_mode?: 'direct' | 'server' | 'files'; mode: 'online' | 'offline'; cursor: number; received_at: string | null;
     processing: Record<string, number>; rebuilding: boolean
   }>(TREND_BASE + '/status'), refetchInterval: 15000 })
-  const collector = useMonitoring(local.data?.mode === 'online')
+  const mirror = local.data?.update_mode === 'server'
+  const collector = useMonitoring(!mirror && local.data?.mode === 'online')
   return <div className="mt-2 space-y-1">
     {local.data?.mode === 'offline' ? <p>Offline · данные загружаются из архивов. Опрос сборщика отключён.</p>
+      : mirror ? <p>Публикации поступают через сервер обновлений.</p>
       : local.data?.mode === 'online' && (collector.error
         ? <p>Сборщик недоступен: {collector.error.message}</p>
         : <p>Сборщик: {collector.data?.info.last_seq ?? '—'} событий · {collector.data?.settings.collection_enabled ? 'опрос включён' : 'опрос выключен'}</p>)}

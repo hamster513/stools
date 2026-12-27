@@ -209,7 +209,8 @@ def test_bundle_chooses_one_ghsa_snapshot(second: str) -> None:
 
 
 @pytest.mark.parametrize("chunked", [False, True])
-def test_ghsa_download_has_separate_bounded_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunked: bool) -> None:
+def test_ghsa_download_has_separate_bounded_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   chunked: bool, db_session: Any) -> None:
     import httpx
 
     from api.modules.vm.services import refs
@@ -222,7 +223,7 @@ def test_ghsa_download_has_separate_bounded_limit(tmp_path: Path, monkeypatch: p
         response = httpx.Response(200, content=iter([b"x" * 11, b"x" * 11]) if chunked else b"x" * 22)
         return httpx.Client(transport=httpx.MockTransport(lambda request: response))
     with pytest.raises(ValueError, match="больше лимита"):
-        refs.run_ref_download(None, DownloadHandle(), "ghsa", None, http_factory=factory, mode="full")
+        refs.run_ref_download(db_session, DownloadHandle(), "ghsa", None, http_factory=factory, mode="full")
     with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"x" * 15))) as client:
         assert refs.download(refs.URLS["ghsa"], tmp_path / "feed", DownloadHandle(), client, max_bytes=20) == 15
         with pytest.raises(ValueError, match="больше лимита"):

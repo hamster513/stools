@@ -25,7 +25,6 @@ from sqlalchemy.orm import Session
 from api.db.base import get_db
 from api.db.models import AppUser
 from api.deps import get_current_user
-from api.platform.sync_jobs import Submit
 from api.jobs import active_job, cancel_job, run_job, start_job
 from api.limits import ATTACK_BUNDLE_UPLOAD, check_upload_size
 from api.llm_settings import load_llm
@@ -42,6 +41,7 @@ from api.modules.attack.services.attack_bundle import (
     replacement_notice,
 )
 from api.modules.attack.services.translate_job import run_translation
+from api.platform.sync_jobs import Submit
 
 router = APIRouter(prefix="/attack", tags=["settings"])
 
@@ -51,10 +51,12 @@ def bundle_state(
     db: Session = Depends(get_db), _user: AppUser = Depends(get_current_user)
 ) -> dict[str, Any]:
     """Состояние матрицы: версия, происхождение, полнота перевода."""
+    from api.modules.vm.services.remote_settings import load_remote_settings
     row = ensure_bundle(db)
     book = current_bundle(db)
     pending = gaps(db, book)
     return {
+        "update_mode": load_remote_settings(db).mode,
         "version": row.version,
         "source": row.source,
         "loaded_at": row.loaded_at.isoformat(),
@@ -142,11 +144,15 @@ def download_bundle(
     db: Session = Depends(get_db),
     user: AppUser = Depends(get_current_user),
 ) -> dict[str, int]:
-    """Скачать бандл с сайта MITRE. Применится только после подтверждения."""
+    """Скачать бандл MITRE из выбранного источника. Применится только после подтверждения."""
     return {"job_id": start_download(db, user.login, background_tasks.add_task)}
 
 
 def start_download(db: Session, login: str, submit: Submit) -> int:
+    from api.modules.vm.services import remote_settings
+
+    if remote_settings.load_remote_settings(db).mode == "files":
+        raise HTTPException(400, detail=remote_settings.FILES_ONLY)
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('attack_download'))"))
     if active_job(db, AttackJob, ["download"]) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="загрузка уже идёт")

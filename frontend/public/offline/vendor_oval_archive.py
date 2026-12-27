@@ -12,6 +12,7 @@ from xml.parsers import expat
 MANIFEST = "vendor-oval.json"
 MAX_MANIFEST = 32 * 1024
 MAX_XML = 256 * 1024**2
+MAX_ASTRA_XML = 384 * 1024**2
 ASTRA_BASE = "https://dl.astralinux.ru/astra/oval"
 ASTRA_META = ASTRA_BASE + "/oval_meta.json"
 ASTRA_TARGETS = {"1.7": "x86-64", "1.8": "x86-64", "3.8": "s390x", "4.7": "arm", "4.8": "arm"}
@@ -21,8 +22,14 @@ FEEDS = {
     **{f"astra-{v}": f"{ASTRA_BASE}/{v}_{arch}/oval-definitions-alse-{v}.xml"
        for v, arch in ASTRA_TARGETS.items()},
 }
+MAX_TOTAL_XML = len(FEEDS) * MAX_XML
 OVAL = "http://oval.mitre.org/XMLSchema/oval-definitions-5"
 GENERATOR = "http://oval.mitre.org/XMLSchema/oval-common-5"
+
+
+def xml_limit(profile: str) -> int:
+    # Only the two large official x86-64 feeds may borrow from the whole archive budget.
+    return MAX_ASTRA_XML if profile in ("astra-1.7", "astra-1.8") else MAX_XML
 
 
 def inspect_xml(source, profile, target=None):
@@ -76,7 +83,7 @@ def inspect_xml(source, profile, target=None):
     try:
         while block := source.read(256 * 1024):
             size += len(block)
-            if size > MAX_XML:
+            if size > xml_limit(profile):
                 invalid()
             parser.Parse(block, False)
             digest.update(block)
@@ -103,9 +110,11 @@ def read_manifest(archive):
     names = {p + ".xml" for p in FEEDS} | {MANIFEST}
     if len(archive.infolist()) != len(names) or set(archive.namelist()) != names:
         raise ValueError("Неизвестные или повторяющиеся файлы OVAL")
+    if sum(archive.getinfo(p + ".xml").file_size for p in FEEDS) > MAX_TOTAL_XML:
+        raise ValueError("Превышен суммарный размер OVAL")
     for profile, item in doc["feeds"].items():
         entry = archive.getinfo(profile + ".xml")
-        if (not isinstance(item, dict) or item.get("url") != FEEDS[profile] or not 0 < entry.file_size <= MAX_XML
+        if (not isinstance(item, dict) or item.get("url") != FEEDS[profile] or not 0 < entry.file_size <= xml_limit(profile)
                 or entry.file_size != item.get("bytes") or entry.flag_bits & 1
                 or entry.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)):
             raise ValueError(f"Некорректный файл OVAL {profile}")
@@ -139,6 +148,7 @@ def download_archive(output: Path, cache: Path, transport, progress) -> dict:
     cache.mkdir(parents=True, exist_ok=True)
     digests = _astra_checksums(transport.fetch(ASTRA_META, MAX_MANIFEST, 60))
     items = {}
+    remaining = MAX_TOTAL_XML
     with tempfile.TemporaryDirectory(dir=output.parent) as dirname:
         work = Path(dirname)
         dest = work / "oval.zip"
@@ -147,15 +157,21 @@ def download_archive(output: Path, cache: Path, transport, progress) -> dict:
                 progress(f"OVAL · {profile}")
                 expected = digests.get(profile)
                 cached = cache / (profile + ".xml")
+                limit = min(xml_limit(profile), remaining)
+                if limit < 1:
+                    raise ValueError("Превышен суммарный размер OVAL")
                 valid = False
-                if expected and cached.is_file() and 0 < cached.stat().st_size <= MAX_XML:
+                if expected and cached.is_file() and 0 < cached.stat().st_size <= limit:
                     with cached.open("rb") as source:
                         valid = hashlib.file_digest(source, "sha256").hexdigest() == expected
                 path = cached if valid else work / (profile + ".xml")
                 if not valid:
-                    transport.download(url, path, headers={}, limit=MAX_XML, timeout=600)
+                    transport.download(url, path, headers={}, limit=limit, timeout=600)
                 with path.open("rb") as source, archive.open(profile + ".xml", "w") as target:
                     items[profile] = inspect_xml(source, profile, target)
+                remaining -= items[profile]["bytes"]
+                if remaining < 0:
+                    raise ValueError("Превышен суммарный размер OVAL")
                 if expected and items[profile]["sha256"] != expected:
                     raise ValueError(f"SHA-256 OVAL {profile} отличается от каталога Astra Linux")
                 if expected and not valid:

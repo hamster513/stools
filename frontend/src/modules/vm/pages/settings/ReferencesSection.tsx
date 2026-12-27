@@ -33,6 +33,8 @@ function RefCard({ r }: { r: RefState }) {
   const lifecycle = r.name === 'os-lifecycle'
   const failedSources = r.lifecycle_sources?.filter(item => item.error).length ?? 0
   const download = useDownloadRef()
+  const direct = (r.update_mode ?? 'direct') === 'direct'
+  const files = r.update_mode === 'files'
   const upload = useUploadRef()
   const inputRef = useRef<HTMLInputElement>(null)
   const thisYear = new Date().getFullYear()
@@ -105,7 +107,7 @@ function RefCard({ r }: { r: RefState }) {
         </p>
       )}
       {r.pending_rebuild && <p className="mb-2 text-[11px] text-risk-medium">Ожидается пересчёт риска по обновлённой базе.</p>}
-      {admin && !lifecycle && <label className="mb-2 block text-[11px] text-text-secondary">
+      {admin && !files && !lifecycle && <label className="mb-2 block text-[11px] text-text-secondary">
         <span>Режим загрузки</span>
         <select aria-label={`Режим загрузки: ${r.title}`} className="mt-1 w-full rounded border border-border bg-surface px-2 py-1 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" value={mode} onChange={e => setMode(e.target.value as RefDownloadMode)} disabled={busy}>
           <option value="auto">Автоматически</option>
@@ -116,7 +118,7 @@ function RefCard({ r }: { r: RefState }) {
       <p className="mb-2 text-[11px] text-text-secondary">{modeNote}{trivy && ' Для загрузки с диска выберите trivy-full.zip или trivy-updates.zip.'}</p>
       {lifecycle && <p className="mb-2 text-xs"><Link to="/settings/schedules" className="text-primary underline">Расписание обновления</Link></p>}
       {r.update_reason && <p className="mb-2 text-[11px] text-risk-medium">{r.update_reason}</p>}
-      {admin && r.name === 'nvd' && fullDownload && (
+      {admin && direct && r.name === 'nvd' && fullDownload && (
         <label className="mb-2 block text-[11px] text-text-secondary">
           <span>Годы для скачивания</span>
           <input className="mt-1 w-full rounded border border-border bg-surface px-2 py-1 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" value={years} onChange={(e) => setYears(e.target.value)} placeholder="2002-2026 или 2023, 2024" />
@@ -125,8 +127,8 @@ function RefCard({ r }: { r: RefState }) {
       <div className="flex flex-wrap items-center gap-2">
         {admin && (
           <>
-            <Button onClick={() => download.mutate({ name: r.name, mode, years: r.name === 'nvd' && fullDownload ? parseYears() : undefined })} loading={download.isPending} disabled={busy || unavailable} title={r.url}>
-              <Download size={13} aria-hidden /> {lifecycle ? 'Проверить источники' : fullDownload ? 'Скачать базу' : 'Проверить обновления'}
+            <Button onClick={() => download.mutate({ name: r.name, mode, years: direct && r.name === 'nvd' && fullDownload ? parseYears() : undefined })} loading={download.isPending} disabled={busy || unavailable || files} title={files ? 'Сеть отключена в настройках обновлений' : direct ? r.url : 'Сервер обновлений'}>
+              <Download size={13} aria-hidden /> {files ? 'Только файлы' : lifecycle ? 'Проверить источники' : fullDownload ? 'Скачать базу' : 'Проверить обновления'}
             </Button>
             <Button onClick={() => inputRef.current?.click()} disabled={busy}>
               <Upload size={13} aria-hidden /> {lifecycle ? 'Загрузить ZIP' : 'Загрузить полный файл'}

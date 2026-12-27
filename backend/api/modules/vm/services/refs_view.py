@@ -41,6 +41,7 @@ class LifecycleSource(BaseModel):
 
 
 class RefView(BaseModel):
+    update_mode: str = "direct"
     name: str
     title: str
     url: str
@@ -164,4 +165,8 @@ def ref_views(db: Session) -> list[RefView]:
         last_error=last.error if last and last.status == "failed" else None,
     ))
     out.insert(2, _lifecycle_view(db, sync_states.get("os-lifecycle"), now))
+    from .remote_settings import load_remote_settings
+    mode = load_remote_settings(db).mode
+    for view in out:
+        view.update_mode = mode
     return out

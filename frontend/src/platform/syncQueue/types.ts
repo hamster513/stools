@@ -1,6 +1,7 @@
 export interface TaskRequest { module: string; kind: string; target_id: number; options?: Record<string, unknown> }
 export interface Dependency { key: string; max_age_minutes: number }
 export interface QueueTask extends TaskRequest {
+  update?: { local: string | null; applied_at: string | null; available: string | null; size: number | null; state: string; catalog_at: string }
   key: string; title: string; dependencies: Dependency[]; hidden_dependencies: number
   can_run: boolean; can_configure: boolean; dependency_allowed: boolean; last_updated_at?: string | null
 }

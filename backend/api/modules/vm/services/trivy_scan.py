@@ -30,7 +30,7 @@ class ScanError(RuntimeError):
 def _run_output(args, directory, timeout, limit):
     deadline = time.monotonic() + timeout
     env = {"HOME": str(directory), "TMPDIR": str(directory), "PATH": os.defpath,
-           "TRIVY_DISABLE_TELEMETRY": "true"}
+           "TRIVY_DISABLE_TELEMETRY": "true", "TRIVY_SKIP_VERSION_CHECK": "true"}
     try:
         with subprocess.Popen(args, cwd=directory, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:

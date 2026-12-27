@@ -97,14 +97,37 @@ def run_download(
     Действующая матрица не трогается: подмена молча — худший вариант,
     человек должен сперва увидеть, что именно приедет.
     """
-    url = get_settings().attack_bundle_url
-    handle.stage("download", message=url)
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "enterprise-attack.json"
-        with http_factory() if http_factory else httpx.Client(
-            timeout=600.0, follow_redirects=True, **client_options(load_proxy(db).url_for("updates"))
-        ) as http:
-            download(url, path, handle, http, max_bytes=MAX_BUNDLE_BYTES)
+    from api.modules.vm.services import remote_settings
+
+    mirror_entry = None
+    source = remote_settings.load_remote_settings(db).mode
+    if source == "files":
+        raise ValueError(remote_settings.FILES_ONLY)
+    with ExitStack() as stack:
+        if source == "server":
+            from api.modules.vm.services.remote_import import latest_snapshot
+            from api.modules.vm.services.remote_transport import RemoteClient
+
+            handle.stage("download", message="Сервер обновлений · MITRE ATT&CK Enterprise")
+            client = stack.enter_context(RemoteClient(db))
+            entry = latest_snapshot(client.entries("mitre"))
+            if entry["size"] > MAX_BUNDLE_BYTES:
+                raise ValueError("Превышен лимит размера бандла MITRE ATT&CK")
+            url = f"Сервер обновлений · {entry['filename']}"
+            mirror_entry = {k: entry[k] for k in ("sha256", "size", "created_at")}
+            waiting = _stored(db)
+            if waiting and waiting.get("mirror") == mirror_entry and pending(db) is not None:
+                handle.stage("done", message="Эта версия уже ожидает подтверждения")
+                return
+            path = client.download(entry)
+        else:
+            url = get_settings().attack_bundle_url
+            handle.stage("download", message=url)
+            path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "enterprise-attack.json"
+            with http_factory() if http_factory else httpx.Client(
+                timeout=600.0, follow_redirects=True, **client_options(load_proxy(db).url_for("updates"))
+            ) as http:
+                download(url, path, handle, http, max_bytes=MAX_BUNDLE_BYTES)
         handle.stage("parse", message="разбор бандла")
         bundle = load_bundle(path)
     if not bundle.techniques:
@@ -120,6 +143,7 @@ def run_download(
     row.value_json = json.dumps(
         {
             "meta": json.loads(meta.model_dump_json()),
+            "mirror": mirror_entry,
             "bundle_z": base64.b64encode(
                 zlib.compress(bundle.model_dump_json().encode("utf-8"))
             ).decode("ascii"),
@@ -195,7 +219,12 @@ def apply_pending(db: Session, login: str | None) -> BundleDiff:
     waiting = pending_bundle(db)
     if waiting is None:
         raise ValueError("ожидающего бандла нет")
+    from api.modules.vm.services.remote_settings import save_applied
+
     summary = diff(db, waiting)
+    mirror = (_stored(db) or {}).get("mirror")
     accept(db, waiting, login, source=SOURCE_ONLINE)
+    if mirror:
+        save_applied(db, "mitre", mirror)
     discard_pending(db)
     return summary

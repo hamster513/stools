@@ -1,0 +1,97 @@
+name: stools-updates
+
+x-safe: &safe
+  user: "${UPDATES_UID:?set UPDATES_UID}:${UPDATES_GID:?set UPDATES_GID}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:size=32m,nosuid,nodev,noexec,mode=1777"]
+  restart: unless-stopped
+  pids_limit: 64
+  logging:
+    driver: local
+    options: {max-size: "5m", max-file: "3"}
+
+x-web-env: &web-env
+  STOOLS_TLS_CERT: /tls/server.crt
+  STOOLS_TLS_KEY: /tls/server.key
+  STOOLS_KEYS_DB: /keys/keys.sqlite3
+  STOOLS_USAGE_DB: /usage/usage.sqlite3
+
+services:
+  delivery:
+    <<: *safe
+    image: stools-update-delivery:${UPDATES_TAG:-local}
+    mem_limit: 160m
+    networks: [clients]
+    environment:
+      <<: *web-env
+      STOOLS_PACKAGES: /packages
+    volumes:
+      - ${UPDATES_STATE:?set UPDATES_STATE}/packages:/packages:ro
+      - ${UPDATES_STATE}/delivery-tls:/tls:ro
+      - ${UPDATES_STATE}/keys:/keys:ro
+      - ${UPDATES_STATE}/usage:/usage
+
+  admin:
+    <<: *safe
+    image: stools-update-admin:${UPDATES_TAG:-local}
+    network_mode: none
+    mem_limit: 224m
+    environment:
+      <<: *web-env
+      STOOLS_ADMIN_SOCKET: /run/stools-updates/admin.sock
+      STOOLS_ADMIN_DB: /admin/admin.sqlite3
+    volumes:
+      - ${UPDATES_STATE}/admin-tls:/tls:ro
+      - ${UPDATES_STATE}/keys:/keys
+      - ${UPDATES_STATE}/admin:/admin
+      - ${UPDATES_STATE}/usage:/usage:ro
+      - ${UPDATES_STATE}/run:/run/stools-updates
+
+  publisher:
+    <<: *safe
+    image: stools-update-publisher:${UPDATES_TAG:-local}
+    networks: [providers]
+    mem_limit: 680m
+    stop_grace_period: 90s
+    environment:
+      STOOLS_SIGNING_KEY: /signing/ed25519.pem
+      STOOLS_PACKAGES: /packages
+      STOOLS_TRENDS_BUNDLE: /exchange/trends.zip
+      STOOLS_SOURCES: ${STOOLS_SOURCES:-trends,kev,epss,ghsa,nvd,attack,mitre,exploitdb,msf,os-lifecycle,trivy,oval,news,sigma,elastic}
+      STOOLS_INTERVAL_SECONDS: ${STOOLS_INTERVAL_SECONDS:-21600}
+      STOOLS_FEED_INTERVAL_SECONDS: ${STOOLS_FEED_INTERVAL_SECONDS:-1800}
+      STOOLS_FULL_DAYS: ${STOOLS_FULL_DAYS:-30}
+      STOOLS_QUOTA_BYTES: ${STOOLS_QUOTA_BYTES:-8589934592}
+      STOOLS_RESERVE_BYTES: ${STOOLS_RESERVE_BYTES:-3221225472}
+      STOOLS_PREVIOUS_SIGNING_PUBLIC_KEY: ${STOOLS_PREVIOUS_SIGNING_PUBLIC_KEY:-}
+      TMPDIR: /scratch
+    volumes:
+      - ${UPDATES_STATE}/signing:/signing:ro
+      - ${UPDATES_STATE}/packages:/packages
+      - ${UPDATES_STATE}/exchange:/exchange:ro
+      - ${UPDATES_STATE}/scratch:/scratch
+
+  collector:
+    <<: *safe
+    image: stools-update-collector:${UPDATES_TAG:-local}
+    mem_limit: 512m
+    stop_grace_period: 150s
+    networks: [feeds]
+    environment:
+      MALLOC_ARENA_MAX: "2"
+      STOOLS_TREND_SOURCES: ${STOOLS_TREND_SOURCES:-public}
+      STOOLS_EXPORT_SECONDS: ${STOOLS_EXPORT_SECONDS:-900}
+      STOOLS_COLLECTOR_QUOTA_BYTES: ${STOOLS_COLLECTOR_QUOTA_BYTES:-2147483648}
+      STOOLS_TREND_RETENTION_DAYS: ${STOOLS_TREND_RETENTION_DAYS:-7}
+      STOOLS_RESERVE_BYTES: ${STOOLS_RESERVE_BYTES:-3221225472}
+      TMPDIR: /data
+    volumes:
+      - ${UPDATES_STATE}/collector:/data
+      - ${UPDATES_STATE}/exchange:/exchange
+
+networks:
+  clients: {internal: true}
+  providers: {}
+  feeds: {}

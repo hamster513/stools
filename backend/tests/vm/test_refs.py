@@ -127,6 +127,7 @@ def test_refs_show_running_job(auth_client: TestClient, db_session: Any) -> None
     shown = ids()
     assert shown.pop("trivy") is None  # The scoring bundle does not contain scanner databases.
     assert shown.pop("oval") is None
+    assert shown.pop("os-lifecycle") is None
     assert len(shown) == 7 and set(shown.values()) == {bundle}
 
 
@@ -156,7 +157,7 @@ def test_feed_download_stops_at_limit(tmp_path: Path, monkeypatch: pytest.Monkey
     assert out.stat().st_size == 900
 
 
-def test_feed_download_closes_http_client(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_feed_download_closes_http_client(db_session: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Клиент загрузки справочника закрывается и после ошибки."""
     clients: list[httpx.Client] = []
 
@@ -165,7 +166,7 @@ def test_feed_download_closes_http_client(monkeypatch: pytest.MonkeyPatch) -> No
         return clients[-1]
 
     with pytest.raises(ValueError, match="HTTP 500"):
-        refs_service.run_ref_download(None, _Handle(), "epss", None, http_factory=factory, mode="full")  # type: ignore[arg-type]
+        refs_service.run_ref_download(db_session, _Handle(), "epss", None, http_factory=factory, mode="full")  # type: ignore[arg-type]
     assert len(clients) == 1 and clients[0].is_closed
 
 

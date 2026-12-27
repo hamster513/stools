@@ -1,6 +1,6 @@
 import {
   Bot,
-  Network,
+  Network, CloudDownload,
   Mail,
   Database,
   HardDrive,
@@ -25,6 +25,7 @@ const PLATFORM_ITEMS = [
   { key: 'access', label: 'Доступ', icon: KeyRound, admin: false },
   { key: 'audit', label: 'Журнал действий', icon: ScrollText, admin: false },
   { key: 'diagnostics', label: 'Диагностические пакеты', icon: Package, admin: true },
+  { key: 'updates', label: 'Обновления', icon: CloudDownload, admin: true },
   { key: 'proxy', label: 'Прокси', icon: Network, admin: true },
   { key: 'mail', label: 'Почта', icon: Mail, admin: true },
   { key: 'llm', label: 'Модель LLM', icon: Bot, admin: true },

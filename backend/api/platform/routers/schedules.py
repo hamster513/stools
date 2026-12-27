@@ -39,7 +39,7 @@ def _sources(db: Session, module: str) -> list[Target]:
         rows = db.execute(select(model.id, model.title, model.host).order_by(model.id))
         return [Target("collect", id_, title or host) for id_, title, host in rows]
     if module == "assets":
-        from api.modules.assets.models import AssetDns, AssetRacktables, AssetInventoryFeed
+        from api.modules.assets.models import AssetDns, AssetInventoryFeed, AssetRacktables
 
         result = [Target("sync", 0, "Синхронизация активов из VM, KSC и AD")]
         for kind, label, model in (("dns", "DNS", AssetDns), ("rt", "RackTables", AssetRacktables), ("inventoryfeed", "InventoryFeed", AssetInventoryFeed)):
@@ -48,11 +48,14 @@ def _sources(db: Session, module: str) -> list[Target]:
         return result
     if module == "vm":
         from api.modules.vm.services.refs_view import TITLES
+        from api.modules.vm.services.remote_settings import load_remote_settings
+
+        intel = {"news": "Новости ИБ", "sigma": "Правила Sigma", "elastic": "Правила Elastic"} if load_remote_settings(db).mode == "server" else {}
 
         return [Target("import_vm", 0, "Импорт MaxPatrol VM"), Target("harbor", 0, "Синхронизация Harbor"),
                 Target("weekly_stats", 0, "Недельный замер уязвимостей VM"),
                 Target("trends_pull", 0, "Получение трендовых уязвимостей"),
-                *(Target(f"ref_{name}", 0, title) for name, title in TITLES.items())]
+                *(Target(f"ref_{name}", 0, title) for name, title in {**TITLES, **intel}.items())]
     if module == "siem":
         return [Target("kb_collect", 0, "Сбор базы знаний MaxPatrol SIEM"),
                 Target("logons", 0, "Импорт авторизаций из табличного списка SIEM")]
@@ -70,8 +73,8 @@ def list_schedules(db: Session = Depends(get_db), access: Access = Depends(curre
     for module in modules:
         for target in _sources(db, module):
             s = schedules.get((module, target.kind, target.id))
-            items.append(dict(module=module, kind=target.kind, target_id=target.id, title=target.title,
-                              schedule=schedule_view(s) if s else None))
+            items.append({"module": module, "kind": target.kind, "target_id": target.id,
+                          "title": target.title, "schedule": schedule_view(s) if s else None})
     return {"items": items, "tz": get_settings().tz}
 
 
@@ -88,7 +91,7 @@ def _target(db: Session, module: str, kind: str, target_id: int, access: Access)
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                {"key": f"sync_schedule:{module}:{kind}:{target_id}"})
     from api.modules.ad.models import AdConnection
-    from api.modules.assets.models import AssetDns, AssetRacktables, AssetInventoryFeed
+    from api.modules.assets.models import AssetDns, AssetInventoryFeed, AssetRacktables
     from api.modules.ksc.models import KscConnection
 
     owners = {("ad", "collect"): AdConnection, ("ksc", "collect"): KscConnection,

@@ -1,0 +1,9 @@
+services:
+  delivery:
+    build: {context: .., dockerfile: update_server/Dockerfile, target: delivery}
+  admin:
+    build: {context: .., dockerfile: update_server/Dockerfile, target: admin}
+  publisher:
+    build: {context: .., dockerfile: update_server/Dockerfile, target: publisher}
+  collector:
+    build: {context: .., dockerfile: update_server/Dockerfile, target: collector}

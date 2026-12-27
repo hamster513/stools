@@ -1,0 +1,9 @@
+# Add only for an explicitly authorized client endpoint.
+services:
+  delivery:
+    ports:
+      - "${UPDATES_BIND:?set client-facing IPv4 address}:${UPDATES_PORT:-8443}:8443"
+networks:
+  clients:
+    name: "${COMPOSE_PROJECT_NAME:-stools-updates}_client_ingress"
+    internal: false

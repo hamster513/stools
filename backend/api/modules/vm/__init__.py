@@ -79,10 +79,11 @@ scheduler.register_schedule_kind("vm", HARBOR_SCHEDULE_KIND, harbor_schedule_han
 
 scheduler.register_schedule_kind("vm", "import_vm", scheduled(import_.start_vm_import))
 scheduler.register_schedule_kind("vm", "weekly_stats", scheduled(start_weekly_stats))
+from api.modules.vm.services.remote_settings import INTEL
 from api.modules.vm.services.trends.sync import start_trend_sync
 
 scheduler.register_schedule_kind("vm", "trends_pull", scheduled(start_trend_sync))
-for name in DOWNLOADABLE_REFS:
+for name in (*DOWNLOADABLE_REFS, *INTEL):
     scheduler.register_schedule_kind("vm", f"ref_{name}", scheduled(partial(refs.start_download, name=name)))
 
 __all__ = ["router"]

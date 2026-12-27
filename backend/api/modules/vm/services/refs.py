@@ -315,7 +315,7 @@ def load_ref(
 
 def _load_ref(
     db: Session, handle: JobHandle, name: str, path: Path, source: str, detail: str = "", append: bool = False,
-    *, rebuild_software: bool = True
+    *, rebuild_software: bool = True, merge_nvd: bool = False
 ) -> int:
     if name not in REF_NAMES:
         raise ValueError(f"неизвестный справочник: {name}")
@@ -323,7 +323,9 @@ def _load_ref(
     if name == "epss":
         n = _load_epss(db, path, handle)
     elif name == "nvd":
-        n, years = _load_nvd(db, path, handle)
+        n, years = _load_nvd(db, path, handle, delta=merge_nvd)
+        if merge_nvd and not n:
+            raise ValueError(f"{path.name}: в снимке NVD нет записей")
         loaded = _state_detail_years(db) | years
         detail = "годы: " + ", ".join(str(y) for y in sorted(loaded))
     elif name == "exploitdb":
@@ -433,11 +435,21 @@ def run_ref_download(
     http_factory: Callable[[], httpx.Client] | None = None,
     mode: str = "auto",
 ) -> None:
+    from api.modules.vm.services import remote_settings
     from api.modules.vm.services.ref_updates import export_state, rebuild_pending, run_update_bundle
     from api.modules.vm.sync_models import VmRefSyncState
 
     if mode not in {"auto", "updates", "full"}:
         raise ValueError("Invalid reference download mode")
+    source = remote_settings.load_remote_settings(db).mode
+    if source == "files":
+        raise ValueError(remote_settings.FILES_ONLY)
+    if source == "server":
+        from api.modules.vm.services.remote_import import ALL_YEARS, run_remote_download
+        if name == "nvd" and years and set(years) != set(nvd_years_default()):
+            raise ValueError(ALL_YEARS)
+        run_remote_download(db, handle, name, weights, mode)
+        return
     if name == "os-lifecycle":
         from api.modules.vm.services import os_lifecycle_reference
         os_lifecycle_reference.download(db, handle, http_factory)
