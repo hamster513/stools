@@ -161,3 +161,86 @@ def test_test_button_reports_proxy_auth_failure_without_echo(auth_client, monkey
     result = auth_client.post(PATH + "/test")
     assert result.status_code == 502 and "407" in result.text
     assert FORM["password"] not in result.text and "upstream diagnostics" not in result.text
+
+
+def test_proxy_preview_uses_draft_without_writing_or_reusing_secrets(auth_client, db_session, monkeypatch):
+    import api.platform.routers.proxy as route
+
+    old = {**FORM, "enabled": False}
+    assert auth_client.put(PATH, json=old).is_success
+    before = db_session.get(AppSetting, KEY, populate_existing=True).value_json
+    calls = []
+
+    class Preview:
+        def __init__(self, **options):
+            assert options["trust_env"] is False
+            self.proxy = options["proxy"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def head(self, url):
+            assert url == "https://api.github.com/"
+            calls.append((self.proxy.url.host, self.proxy.url.port, self.proxy.raw_auth))
+            return httpx.Response(200)
+
+    monkeypatch.setattr(route.httpx, "Client", Preview)
+    keep = {k: v for k, v in FORM.items() if k != "password"}
+    for change in ({"address": "http://other.example:3128"}, {"address": "http://proxy.example:8888"},
+                   {"address": "https://proxy.example:3128"}, {"username": "other"}):
+        assert auth_client.post(PATH + "/test", json={**keep, **change}).status_code == 422
+    assert not calls
+    assert auth_client.post(PATH + "/test", json=keep).is_success
+    draft = {**FORM, "address": "https://[2001:db8::1]:8443", "password": "temporary@:#"}
+    result = auth_client.post(PATH + "/test", json=draft)
+    assert result.is_success and draft["password"] not in result.text
+    assert calls == [("proxy.example", 3128, (b"user@test", FORM["password"].encode())),
+                     ("2001:db8::1", 8443, (b"user@test", draft["password"].encode()))]
+    assert db_session.get(AppSetting, KEY, populate_existing=True).value_json == before
+    assert not load_proxy(db_session).enabled
+
+
+def test_proxy_preview_in_server_mode_only_contacts_configured_server(auth_client, db_session, monkeypatch):
+    from api.modules.vm.services import remote_settings
+
+    target = remote_settings.RemoteSettings(mode="server", url="https://updates.example:8443",
+                                              token="enc:not-for-the-proxy", use_proxy=False)
+    monkeypatch.setattr(remote_settings, "load_remote_settings", lambda db: target)
+    calls = []
+
+    class Preview:
+        status = 401
+
+        def __init__(self, **options):
+            assert options["trust_env"] is False
+            assert options["proxy"].url.host == "proxy.example"
+            assert not options.get("headers") and not options.get("auth")
+            assert not options.get("follow_redirects")
+            assert options.get("verify") is not False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def head(self, url):
+            calls.append(url)
+            return httpx.Response(self.status, headers={"WWW-Authenticate": "Bearer"})
+
+    monkeypatch.setattr(httpx, "Client", Preview)
+    response = auth_client.post(PATH + "/test", json=FORM)
+    assert response.is_success and response.json()["ok"]
+    assert calls == ["https://updates.example:8443/v1/catalog"]
+    for status in (302, 407, 503):
+        Preview.status = status
+        result = auth_client.post(PATH + "/test", json=FORM)
+        assert result.status_code == 502 and str(status) in result.text
+        assert FORM["password"] not in result.text
+    target.mode = "files"
+    assert auth_client.post(PATH + "/test", json=FORM).status_code == 400
+    assert len(calls) == 4
+    assert db_session.get(AppSetting, KEY) is None
