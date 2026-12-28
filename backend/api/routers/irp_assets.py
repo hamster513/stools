@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import Select, case, cast, func, literal, or_, select, true, union_all
 from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB
 from sqlalchemy.orm import Session, aliased
-from sqlalchemy.sql import ColumnElement, Subquery
+from sqlalchemy.sql import Subquery
 
 from api.modules.assets.core.matching import normalize_ip
 from api.modules.assets.models import Asset, AssetObservation
@@ -99,20 +99,22 @@ def resolve_assets(
 ) -> list[Asset]:
     """Resolve ordinary identity, with an opt-in for exposure to look up named endpoint records."""
     value = value.strip().lower()
-    match: ColumnElement[bool]
     if kind == 'ip':
         if '%' in value or not (address := normalize_ip(value)):
             return []
         matches = _ip_asset_matches([address])
         return list(db.scalars(select(Asset).join(matches, matches.c.asset_id == Asset.id)
                                .order_by(Asset.id).limit(limit)))
-    if kind == 'host':
-        match = or_(Asset.name_key == value, func.lower(Asset.name) == value, func.lower(Asset.fqdn) == value)
-    elif kind == 'domain':
-        match = func.lower(Asset.fqdn) == value
-    else:
+    if kind not in {"host", "domain"}:
         return []
-    origins = select(Asset.id).where(match)
+    obs = AssetObservation
+    observed = select(obs.asset_id).where(
+        obs.gone_at.is_(None), or_(func.lower(obs.name) == value, func.lower(obs.fqdn) == value),
+    )
+    origins = select(Asset.id).where(or_(
+        func.lower(Asset.name_key) == value, func.lower(Asset.name) == value,
+        func.lower(Asset.fqdn) == value, Asset.id.in_(observed),
+    ))
     result = select(Asset)
     if not include_endpoints:
         endpoint_record = select(1).where(HostEndpoint.record_asset_id == Asset.id).exists()

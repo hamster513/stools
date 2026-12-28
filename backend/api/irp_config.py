@@ -18,7 +18,10 @@ from api.settings import Settings
 
 KEY = "thewasp"
 policy_changed = threading.Event()
-Scope = Literal["assets", "accounts", "av", "vm", "attack", "owners", "exposure", "software", "vm_findings"]
+Scope = Literal[
+    "assets", "accounts", "av", "vm", "attack", "owners", "exposure", "software", "vm_findings",
+    "siem_coverage", "network_path", "firewall_access",
+]
 SCOPES: tuple[Scope, ...] = get_args(Scope)
 
 

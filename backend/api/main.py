@@ -24,9 +24,8 @@ tests/api/test_auth_boundary.py перебирает `app.routes` и прове�
 состояния с чужого сайта получает 403 до маршрутизации, и журнал этот отказ
 видит.
 
-`BodyLimitMiddleware` (`api/limits.py`) подключена последней, то есть
-снаружи всех: лимит тела срабатывает до маршрутизации и до проверки сессии,
-потому что FastAPI читает тело раньше зависимостей.
+`BodyLimitMiddleware` (`api/limits.py`) проверяет размер тела до маршрутизации
+и проверки сессии. Журнал видит окончательный ответ, включая отказ 413.
 
 Сборка вынесена в `create_app()`, а не сделана прямо на уровне модуля,
 потому что `docs_url`/`redoc_url`/`openapi_url` (см. `Settings.expose_docs`)
@@ -112,11 +111,10 @@ def create_app() -> FastAPI:
         redoc_url="/redoc" if expose_docs else None,
         openapi_url="/openapi.json" if expose_docs else None,
     )
-    #: Внутри журнала: отказ по источнику запроса тоже пишется как 403.
+    #: Отказы по Origin и по размеру запроса должны попадать в журнал с итоговым кодом.
     app.add_middleware(OriginMiddleware)
-    app.add_middleware(AuditMiddleware)
-    #: Последней — значит, снаружи всех остальных.
     app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(AuditMiddleware)
     app.add_middleware(NoStore)
     if settings.request_timing_enabled:
         from api.platform.request_timing import RequestTimingMiddleware

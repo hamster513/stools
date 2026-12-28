@@ -45,6 +45,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.db.base import get_sessionmaker
 from api.deps import find_session, session_expired
+from api.routers import irp_context
 from api.settings import get_settings
 
 MB = 1024 * 1024
@@ -69,6 +70,7 @@ DEFAULT_LIMIT = 2 * MB
 #: (метод, путь ручки загрузки, лимит тела в байтах). Путь сравнивается целиком,
 #: `{name}` — любой непустой сегмент. Всё, чего здесь нет, — DEFAULT_LIMIT.
 BODY_LIMITS: list[tuple[str, str, int]] = [
+    *(("POST", path, irp_context.MAX_BYTES) for path in irp_context.PATHS),
     ("POST", "/api/radar/external-domains/collection/import", 65 * MB),
     ("POST", "/api/assets/inventory-xlsx/preview", 11 * MB),
     ("POST", "/api/assets/inventory-xlsx/import", 11 * MB),
@@ -132,6 +134,8 @@ def batch_upload_allowed(token: str | None) -> bool:
 
 
 def _detail(limit: int) -> str:
+    if limit == irp_context.MAX_BYTES:
+        return "request_too_large"
     return f"тело запроса больше лимита ({limit // MB} МБ)"
 
 

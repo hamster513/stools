@@ -76,6 +76,7 @@ def test_manual_generation_and_service_contract(auth_client, db_session, caplog)
     view = c.get(PATH).json()
     assert set(view["available_scopes"]) == {
         "assets", "accounts", "av", "vm", "attack", "owners", "exposure", "software", "vm_findings",
+        "siem_coverage", "network_path", "firewall_access",
     }
     updated = c.put(PATH, json={"revision": view["revision"], "scopes": ["assets", "owners"], "token": MANUAL})
     assert updated.status_code == 200 and MANUAL not in updated.text

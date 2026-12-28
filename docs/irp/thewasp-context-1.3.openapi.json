@@ -1,0 +1,771 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "STools service API for TheWASP — snapshot checks",
+    "version": "1.3"
+  },
+  "paths": {
+    "/api/integrations/irp/v1/capabilities": {
+      "post": {
+        "tags": [
+          "TheWASP integration"
+        ],
+        "summary": "Discovery",
+        "description": "Effective permissions and local snapshot readiness. Send an empty JSON object.",
+        "operationId": "discovery_api_integrations_irp_v1_capabilities_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service Bearer missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or result too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service authentication or snapshot unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Required service scope missing or Origin rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Service rate limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/integrations/irp/v1/firewall-access": {
+      "post": {
+        "tags": [
+          "TheWASP integration"
+        ],
+        "summary": "Firewall",
+        "description": "Requires firewall_access. External side of a publication, public IPv4 source.",
+        "operationId": "firewall_api_integrations_irp_v1_firewall_access_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Flow"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Firewall"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ContextMissing"
+                    }
+                  ],
+                  "title": "Response Firewall Api Integrations Irp V1 Firewall Access Post"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service Bearer missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or result too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service authentication or snapshot unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Required service scope missing or Origin rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Service rate limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/integrations/irp/v1/network-path": {
+      "post": {
+        "tags": [
+          "TheWASP integration"
+        ],
+        "summary": "Path",
+        "description": "Requires network_path. Only a matching saved evaluation can prove reachability.",
+        "operationId": "path_api_integrations_irp_v1_network_path_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Flow"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Path"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ContextMissing"
+                    }
+                  ],
+                  "title": "Response Path Api Integrations Irp V1 Network Path Post"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service Bearer missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or result too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service authentication or snapshot unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Required service scope missing or Origin rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Service rate limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/integrations/irp/v1/siem-coverage": {
+      "post": {
+        "tags": [
+          "TheWASP integration"
+        ],
+        "summary": "Siem",
+        "description": "Requires siem_coverage. One IP, half-open interval up to seven days, no rounding.",
+        "operationId": "siem_api_integrations_irp_v1_siem_coverage_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Period"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SiemCoverage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ContextMissing"
+                    }
+                  ],
+                  "title": "Response Siem Api Integrations Irp V1 Siem Coverage Post"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Service Bearer missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or result too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service authentication or snapshot unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Required service scope missing or Origin rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Service rate limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Capabilities": {
+        "properties": {
+          "contract_version": {
+            "type": "string",
+            "const": "1.3",
+            "title": "Contract Version",
+            "default": "1.3"
+          },
+          "capabilities": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "ready",
+                "forbidden",
+                "disabled",
+                "unavailable",
+                "unsupported"
+              ]
+            },
+            "type": "object",
+            "title": "Capabilities",
+            "description": "One state per supported scope. Missing means unsupported."
+          }
+        },
+        "type": "object",
+        "required": [
+          "contract_version",
+          "capabilities"
+        ],
+        "title": "Capabilities"
+      },
+      "ContextMissing": {
+        "properties": {
+          "contract_version": {
+            "type": "string",
+            "const": "1.3",
+            "title": "Contract Version",
+            "default": "1.3"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "not_found",
+              "ambiguous",
+              "not_configured",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Period"
+              },
+              {
+                "$ref": "#/components/schemas/Flow"
+              }
+            ],
+            "title": "Query"
+          }
+        },
+        "type": "object",
+        "required": [
+          "contract_version",
+          "status",
+          "query"
+        ],
+        "title": "ContextMissing"
+      },
+      "Empty": {
+        "properties": {},
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Empty"
+      },
+      "FeedError": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "FeedError"
+      },
+      "Firewall": {
+        "properties": {
+          "contract_version": {
+            "type": "string",
+            "const": "1.3",
+            "title": "Contract Version",
+            "default": "1.3"
+          },
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "default": "ok"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "query": {
+            "$ref": "#/components/schemas/Flow"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny",
+              "unknown"
+            ],
+            "title": "Decision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "contract_version",
+          "status",
+          "as_of",
+          "query",
+          "decision"
+        ],
+        "title": "Firewall"
+      },
+      "Flow": {
+        "properties": {
+          "source_ip": {
+            "type": "string",
+            "maxLength": 45,
+            "title": "Source Ip"
+          },
+          "target_ip": {
+            "type": "string",
+            "maxLength": 45,
+            "title": "Target Ip"
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "tcp",
+              "udp"
+            ],
+            "title": "Protocol"
+          },
+          "target_port": {
+            "type": "integer",
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Target Port"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_ip",
+          "target_ip",
+          "protocol",
+          "target_port"
+        ],
+        "title": "Flow"
+      },
+      "Path": {
+        "properties": {
+          "contract_version": {
+            "type": "string",
+            "const": "1.3",
+            "title": "Contract Version",
+            "default": "1.3"
+          },
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "default": "ok"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "query": {
+            "$ref": "#/components/schemas/Flow"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "reachable",
+              "blocked",
+              "unknown"
+            ],
+            "title": "Decision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "contract_version",
+          "status",
+          "as_of",
+          "query",
+          "decision"
+        ],
+        "title": "Path"
+      },
+      "Period": {
+        "properties": {
+          "source_ip": {
+            "type": "string",
+            "maxLength": 45,
+            "title": "Source Ip"
+          },
+          "start": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d)$",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d)$",
+            "title": "End"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_ip",
+          "start",
+          "end"
+        ],
+        "title": "Period"
+      },
+      "SiemCoverage": {
+        "properties": {
+          "contract_version": {
+            "type": "string",
+            "const": "1.3",
+            "title": "Contract Version",
+            "default": "1.3"
+          },
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "default": "ok"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "query": {
+            "$ref": "#/components/schemas/Period"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "none"
+            ],
+            "title": "Decision"
+          },
+          "checked_windows": {
+            "type": "integer",
+            "maximum": 10080.0,
+            "minimum": 0.0,
+            "title": "Checked Windows"
+          },
+          "expected_windows": {
+            "type": "integer",
+            "maximum": 10080.0,
+            "minimum": 1.0,
+            "title": "Expected Windows"
+          },
+          "events": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "contract_version",
+          "status",
+          "as_of",
+          "query",
+          "decision",
+          "checked_windows",
+          "expected_windows",
+          "events"
+        ],
+        "title": "SiemCoverage"
+      }
+    }
+  }
+}

@@ -6,10 +6,10 @@ import re
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Annotated, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
-from sqlalchemy import ColumnElement, func, select, tuple_
+from sqlalchemy import ColumnElement, Select, func, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
@@ -226,14 +226,18 @@ def _owner_links(db: Session, asset_ids: Sequence[int]) -> dict[int, list[tuple[
     return links
 
 
-def _canonical_users(db: Session, linked_ids: set[int]) -> dict[int, int]:
+def canonical_user_links(linked_ids: Select[Any] | Sequence[int]) -> Select[Any]:
     u = AssetUser
     chain = (
         select(u.id.label("linked_id"), u.id, u.merged_into)
-        .where(u.id.in_(sorted(linked_ids))).cte(recursive=True)
+        .where(u.id.in_(linked_ids)).cte(recursive=True)
     )
     chain = chain.union(select(chain.c.linked_id, u.id, u.merged_into).join(chain, chain.c.merged_into == u.id))
-    rows = db.execute(select(chain.c.linked_id, chain.c.id).where(chain.c.merged_into.is_(None)))
+    return select(chain.c.linked_id, chain.c.id).where(chain.c.merged_into.is_(None))
+
+
+def _canonical_users(db: Session, linked_ids: set[int]) -> dict[int, int]:
+    rows = db.execute(canonical_user_links(sorted(linked_ids)))
     return {linked_id: user_id for linked_id, user_id in rows}
 
 

@@ -8,7 +8,18 @@ from ipaddress import ip_address
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
-from sqlalchemy import ColumnElement, RowMapping, Select, case, cast, false, func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    RowMapping,
+    Select,
+    String,
+    case,
+    cast,
+    false,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.dialects.postgresql import INET
 from sqlalchemy.exc import DBAPIError, PendingRollbackError, SQLAlchemyError
 from sqlalchemy.orm import Session, SessionTransaction
@@ -30,7 +41,7 @@ from api.routers.irp_assets import (
     resolve_assets,
 )
 from api.routers.irp_exposure import exposure
-from api.routers.irp_owners import OwnerDataError, account_details
+from api.routers.irp_owners import OwnerDataError, account_details, canonical_user_links
 from api.timeutil import as_aware_utc, utcnow
 
 Source = Literal["assets", "accounts", "av", "vm", "attack", "exposure"]
@@ -116,11 +127,12 @@ def _accounts(db: Session, entity: Entity) -> AdapterResult:
     if entity.kind != "user":
         return "not_found", {}, None
     value = entity.value.lower()
-    users = list(db.scalars(
-        select(AssetUser).where(AssetUser.merged_into.is_(None), or_(
-            AssetUser.name_key == value, func.lower(AssetUser.sam) == value, func.lower(AssetUser.upn) == value,
-        )).order_by(AssetUser.id).limit(MAX_MATCHES + 1)
+    origins = select(AssetUser.id).where(or_(
+        func.lower(AssetUser.name_key) == value, func.lower(AssetUser.sam) == value, func.lower(AssetUser.upn) == value,
     ))
+    links = canonical_user_links(origins).subquery()
+    users = list(db.scalars(select(AssetUser).where(AssetUser.id.in_(select(links.c.id)))
+                            .order_by(AssetUser.id).limit(MAX_MATCHES + 1)))
     details = account_details(db, users[:MAX_MATCHES])
     rows = [{"id": user.id, "sam": user.sam, "domain": user.domain, "enabled": user.enabled,
              "last_seen": user.last_seen, **details.get(user.id, {})} for user in users]
@@ -131,18 +143,26 @@ def _av(db: Session, entity: Entity) -> AdapterResult:
     value = entity.value.lower()
     if entity.kind == "ip":
         match = func.lower(KscHost.ip) == value
-    elif entity.kind == "host":
+    elif entity.kind in ("host", "domain"):
         match = or_(func.lower(KscHost.name) == value, func.lower(KscHost.fqdn) == value)
-    elif entity.kind == "domain":
-        match = func.lower(KscHost.fqdn) == value
     else:
         return "not_found", {}, None
+    assets = resolve_assets(db, entity.kind, value, limit=2)
+    if len(assets) > 1:
+        return "ambiguous", {"matches": [], "truncated": False}, None
     latest = select(
-        KscSnapshot.id, KscSnapshot.collected_at,
+        KscSnapshot.id, KscSnapshot.server_id, KscSnapshot.collected_at,
         func.row_number().over(
             partition_by=KscSnapshot.server_id, order_by=(KscSnapshot.collected_at.desc(), KscSnapshot.id.desc()),
         ).label("position"),
     ).subquery()
+    if assets:
+        aliases = asset_aliases([assets[0].id])
+        keys = select(AssetObservation.source_key).where(
+            AssetObservation.asset_id.in_(select(aliases.c.id)), AssetObservation.source == "ksc",
+            AssetObservation.gone_at.is_(None),
+        )
+        match = or_(match, (cast(latest.c.server_id, String) + ":" + KscHost.host_id).in_(keys))
     rows = db.execute(
         select(KscHost.id, KscHost.name, KscHost.fqdn, KscHost.ip, KscHost.protection, KscHost.status,
                KscHost.agent_alive, KscHost.product, latest.c.collected_at)

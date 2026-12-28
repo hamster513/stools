@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import re
+import time
 from typing import Any
 from typing import cast as typing_cast
 
@@ -23,6 +24,7 @@ from starlette.responses import Response
 
 from api.db.base import get_sessionmaker
 from api.db.models import AppUser, AuditEvent
+from api.routers.irp_context import PATHS as IRP_CONTEXT_PATHS
 
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 #: Вход через провайдера: строка запроса этих ручек в журнал не попадает.
@@ -115,14 +117,24 @@ def _should_record(method: str, path: str, status: int, summary: str) -> bool:
 
 class AuditMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        started = time.monotonic()
         response = await call_next(request)
         path = request.url.path
+        context = path in IRP_CONTEXT_PATHS
+        if not context and response.status_code == 413 and not hasattr(request.state, "user"):
+            return response  # Preserve the previous treatment of early anonymous upload refusals.
         #: Обработчик может сам сказать, что писать в сводку. У ручек входа
         #: через провайдера строка запроса не годится в неё никогда: там код
         #: авторизации и state, а до обработчика дело доходит не всегда.
         #: Сводка нужна до отбора: по ней /start отличает отказ от успеха.
         own_summary = getattr(request.state, "audit_summary", None)
-        if own_summary is not None:
+        if context:
+            elapsed = int((time.monotonic() - started) * 1000)
+            result = getattr(request.state, "irp_result", "ok") if response.status_code == 200 else "refused"
+            summary = f"result={result} elapsed_ms={elapsed}"
+            request.state.audit_anonymous = True
+            request.state.audit_login = "TheWASP" if hasattr(request.state, "irp_context_settings") else "—"
+        elif own_summary is not None:
             summary = str(own_summary)
         elif path.startswith((OIDC_PREFIX, "/api/settings/thewasp")):
             summary = ""
@@ -130,7 +142,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
             summary = request.url.query
         if not _should_record(request.method, path, response.status_code, summary):
             return response
-        user: AppUser | None = getattr(request.state, "user", None)
+        user: AppUser | None = None if context else getattr(request.state, "user", None)
         #: Без пользователя пишутся только вход и выход и отказ по источнику
         #: запроса (api/origin.py): анонимные 422 и 404 — не действия, а шум (L1).
         if user is None and path not in SESSION_PATHS and not getattr(request.state, "audit_anonymous", False):
@@ -150,7 +162,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
                     method=request.method,
                     path=path,
                     status=response.status_code,
-                    ip=request.client.host if request.client else None,
+                    ip=request.client.host if request.client and not context else None,
                     summary=summary[:MAX_SUMMARY] or None,
                 )
         except Exception:

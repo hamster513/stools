@@ -29,6 +29,62 @@ def observation(asset, key, **kwargs):
     return AssetObservation(asset_id=asset.id, source='vm', source_key=key, seen_at=utcnow(), **kwargs)
 
 
+def test_observation_aliases_across_sources(db_session, enrichment):
+    from api.modules.ksc.models import KscHost, KscServer, KscSnapshot
+    from api.routers.irp_owners import OwnersRequest, asset_owners
+
+    db = db_session
+    host = Asset(name='canonical')
+    server = KscServer(name='synthetic')
+    db.add_all([host, server])
+    db.flush()
+    previous = Asset(name='previous', merged_into=host.id)
+    snap = KscSnapshot(server_id=server.id, collected_at=utcnow(), source='file', hosts=1)
+    db.add_all([previous, snap])
+    db.flush()
+    db.add_all([
+        observation(previous, 'vm-alias|192.0.2.6', name='WEB-01', fqdn='WEB-01.example.org'),
+        observation(host, 'dup', name='web-01'), observation(host, 'dead', name='gone', gone_at=utcnow()),
+        AssetObservation(asset_id=previous.id, source='ksc', source_key=f'{server.id}:key', seen_at=utcnow()),
+        KscHost(snapshot_id=snap.id, host_id='key', name='ksc-alias'),
+    ])
+    db.commit()
+    for kind, value in [('host', 'web-01'), ('domain', 'Web-01.EXAMPLE.org')]:
+        asset, av = enrichment(kind, value, ['assets', 'av'])
+        assert asset['data']['matches'][0]['id'] == str(host.id) and asset['status'] == 'ok'
+        assert av['status'] == 'ok' and av['data']['matches'][0]['name'] == 'ksc-alias'
+    assert enrichment('host', 'gone', ['assets'])[0]['status'] == 'not_found'
+    rows = asset_owners(db, OwnersRequest(hosts=['web-01', 'web-01.example.org']), frozenset({'owners'}))
+    assert all(r.asset and r.asset['id'] == str(host.id) for r in rows.results)
+    db.add(Asset(name='web-01'))
+    db.commit()
+    assert all(r['status'] == 'ambiguous' for r in enrichment('host', 'web-01', ['assets', 'av']))
+    rows = asset_owners(db, OwnersRequest(hosts=['web-01']), frozenset({'owners'}))
+    assert rows.results[0].status == 'ambiguous' and not rows.results[0].owners
+
+
+def test_account_alias_before_limit_and_domain_collision(db_session, enrichment):
+    from api.modules.assets.models import AssetUser
+
+    db = db_session
+    user = AssetUser(sam='current', domain='example.org')
+    db.add(user)
+    db.flush()
+    mid = AssetUser(sam='mid', merged_into=user.id)
+    db.add(mid)
+    db.flush()
+    db.add_all(AssetUser(sam='old', name_key=r'example.org\old', upn='old@example.org', merged_into=mid.id)
+               for _ in range(24))
+    db.commit()
+    for value in ('OLD', 'Old@example.org', r'example.org\old'):
+        row, = enrichment('user', value, ['accounts'])
+        assert row['status'] == 'ok' and row['data']['matches'][0]['id'] == str(user.id)
+    assert enrichment('user', 'ol', ['accounts'])[0]['status'] == 'not_found'
+    db.add(AssetUser(sam='old', domain='other.example'))
+    db.commit()
+    assert enrichment('user', 'old', ['accounts'])[0]['status'] == 'ambiguous'
+
+
 @pytest.mark.parametrize('address,stored', [('198.51.100.7', '198.51.100.7'),
                                            ('2001:db8::7', '2001:0DB8:0:0:0:0:0:7')])
 def test_secondary_ip_returns_all_current_addresses(db_session, enrichment, address, stored):
