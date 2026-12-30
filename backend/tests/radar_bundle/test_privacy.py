@@ -320,3 +320,14 @@ def test_verifier_rejects_unsanitised_material_without_echoing(table, row):
     with pytest.raises(BundleError) as error:
         verify_row(table, row)
     assert SECRET not in str(error.value)
+
+
+def test_scanfactory_port_observations_share_masked_ip(masker):
+    host = '8.4.3.2'
+    snapshot = {'ips': [host], 'project': SECRET, 'port_observations': [
+        {'ip': host, 'protocol': 'tcp', 'port': 443, 'observed_at': '2026-12-20T13:00:00+00:00'}]}
+    safe = checked(masker, 'app_setting', {'key': 'radar.scanfactory.hosts', 'value_json': json.dumps(snapshot)})
+    result = json.loads(safe['value_json'])
+    record, = result['port_observations']
+    assert record['ip'] == result['ips'][0] != host
+    assert record['protocol'] == 'tcp' and record['port'] == 443

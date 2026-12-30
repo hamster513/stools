@@ -1,5 +1,7 @@
 import { useState } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { dateText } from './api'
+import { AllowedPorts } from './PublicationPorts'
 import { Link } from '@/lib/router'
 import { accessLabels, actionNames, firewallRulesUrl, groupSegments, ingressLabels, type FirewallAccess, type FirewallStatus } from './firewall'
 import type { PublicationGroup, PublicationRow } from './pathApi'
@@ -20,7 +22,7 @@ export function FirewallEvidence({ access, device }: { access?: FirewallAccess; 
   return <div className="space-y-1 break-words">
     {(collected || policy) && <p className="text-text-secondary">{[policy && 'Пакет ' + policy, collected && 'Снимок ' + dateText(collected)].filter(Boolean).join(' · ')}</p>}
     {access?.reason ? <p>{access.reason}</p> : !access && <p>В сохранённой выгрузке отсутствует анализ правил firewall.</p>}
-    {access?.segments?.length && !access.analysis_version
+    {access?.segments?.length && (access.analysis_version ?? 0) < 3
       ? <p className="text-kind-2">Старая оценка. Для пересчёта запустите синхронизацию NetTrace.</p> : null}
     {groupSegments(access?.segments ?? []).map(({ segment, services }, i) => <details className="rounded border border-grid p-2" key={i}>
       <summary className="cursor-pointer rounded-sm focus-visible:outline">
@@ -91,7 +93,7 @@ export function NetworkPathCell({ item }: { item: PublicationGroup | Publication
   </details>
 }
 
-export function FirewallAccessCell({ item }: { item: PublicationGroup | PublicationRow }) {
+export function FirewallAccessCell({ item, overview = false }: { item: PublicationGroup | PublicationRow; overview?: boolean }) {
   const [open, setOpen] = useState(false)
   const statuses = new Set<FirewallStatus>()
   if ('mappings' in item) {
@@ -99,8 +101,8 @@ export function FirewallAccessCell({ item }: { item: PublicationGroup | Publicat
   } else statuses.add(item.firewall_access?.status ?? 'unknown')
   const [status = 'unknown'] = statuses
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary className={`cursor-pointer rounded-sm py-1 text-sm focus-visible:outline ${statuses.size > 1 ? 'text-text' : accessColors[status]}`}>
-      {statuses.size > 1 ? 'Разные результаты' : accessLabels[status]}
+    <summary className={`cursor-pointer rounded-sm py-1 text-sm focus-visible:outline ${overview ? 'flex list-none items-start gap-1 text-text [&::-webkit-details-marker]:hidden' : statuses.size > 1 ? 'text-text' : accessColors[status]}`}>
+      {overview ? <><ChevronRight aria-hidden size={14} className="mt-0.5 shrink-0 [[open]>summary>&]:rotate-90" /><span><AllowedPorts item={item} /></span></> : statuses.size > 1 ? 'Разные результаты' : accessLabels[status]}
     </summary>
     {open && <div className="mt-1 min-w-44 space-y-3 text-xs">
       {'mappings' in item ? <MappingEvidence group={item} /> : <FirewallEvidence device={item.device_row_id} access={item.firewall_access} />}

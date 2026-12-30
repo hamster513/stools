@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from api.modules.radar import clusters
+from api.modules.radar import clusters, scanfactory
 from api.modules.radar.catalog import catalog_asset, nginx_catalog
 from api.modules.radar.destinations import DestinationIndex, DestinationReason
 from api.modules.radar.firewall_store import fill_legacy_ingress
@@ -25,6 +25,7 @@ from api.modules.radar.models import (
 )
 from api.modules.radar.nettrace_client import StrictModel
 from api.modules.radar.nettrace_service import connection_ready, saved_snapshot
+from api.modules.radar.observed_ports import attach_observations
 from api.modules.radar.paths import (
     ipv4,
     nat_candidates,
@@ -258,16 +259,18 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
         else:
             params['min_score'], params['max_score'] = level_bounds(levels)[severity_filter]
             clause += f" AND {score} BETWEEN :min_score AND :max_score"
+    transport = """(CASE lower(trim(p.value->>'protocol')) WHEN '6' THEN 'tcp' WHEN '17' THEN 'udp'
+                    WHEN '1' THEN 'icmp' ELSE lower(trim(p.value->>'protocol')) END)"""
     if protocol_filter:
-        clause += " AND lower(p.value->>'protocol') = :protocol_filter"
+        clause += f" AND {transport} = :protocol_filter"
         params['protocol_filter'] = protocol_filter
     if protocol:
-        clause += " AND lower(p.value->>'protocol') IN (:protocol, 'any')"
+        clause += f" AND {transport} IN (:protocol, 'any')"
         params['protocol'] = protocol
     for port_param, value in (('port', port), ('port_filter', port_filter)):
         if value is None:
             continue
-        clause += """ AND lower(p.value->>'protocol') IN ('tcp','udp','any') AND (lower(p.value->>'ports') = 'any' OR EXISTS (
+        clause += f" AND {transport} IN ('tcp','udp','any')" + """ AND (lower(p.value->>'ports') = 'any' OR EXISTS (
           SELECT 1 FROM regexp_split_to_table(p.value->>'ports', ',') AS token(value)
           CROSS JOIN LATERAL regexp_matches(trim(token.value), '^([0-9]{1,5})(?:-([0-9]{1,5}))?$') AS r(bounds)
           WHERE :port BETWEEN CAST(r.bounds[1] AS integer) AND CAST(COALESCE(r.bounds[2],r.bounds[1]) AS integer)
@@ -320,9 +323,13 @@ def publications(db: DB, q: str = Query('', max_length=255), with_checks: bool =
                                 "AND (document->'publications_meta'->>'status') IS DISTINCT FROM 'ok'"), params)
     if with_checks:
         latest_checks(db, snap, page)
+    groups = summarize_groups(page) if group_by else []
+    if overview and page:
+        routes = [m for group in groups for m in group['mappings']] if group_by else page
+        attach_observations(routes, scanfactory.host_snapshot(db))
     return {'configured': connection_ready(cfg), 'snapshot': {'id': snap.id, 'snapshot_set_id': snap.snapshot_set_id, 'collected_at': snap.collected_at, 'warnings': snap.warnings},
             'total': total, 'incomplete_devices': incomplete, 'items': [] if group_by else page,
-            **({'groups': summarize_groups(page)} if group_by else {})}
+            **({'groups': groups} if group_by else {})}
 
 
 @router.get('/paths/publications/{device_row_id}/{publication_index}')

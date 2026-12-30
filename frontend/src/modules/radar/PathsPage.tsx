@@ -1,4 +1,5 @@
 import { FirewallAccessCell, IngressEvidence, NetworkPathCell } from './FirewallAccess'
+import { ScanFactoryPorts } from './PublicationPorts'
 import { useState } from 'react'
 import { OverviewFilters } from './OverviewFilters'
 import { DestinationServers, OverviewGroupRows, PublicationHost } from './OverviewGroups'
@@ -166,7 +167,8 @@ export function PathsPage({ section }: { section: string }) {
           </th>
         })}
           {(overview || access) && <>
-            <th scope="col" className="min-w-36 p-2 align-top">Политика firewall</th>
+            <th scope="col" className="min-w-40 p-2 align-top">{overview ? 'Разрешено firewall' : 'Политика firewall'}</th>
+            {overview && <th scope="col" className="min-w-40 p-2 align-top">Доступно извне<span className="block text-xs font-normal text-text-secondary">По данным ScanFactory</span></th>}
             <th scope="col" className="min-w-36 p-2 align-top">Сетевой путь</th>
           </>}
           {overview && <th scope="col" className="p-2 align-top">Конечные серверы</th>}
@@ -187,7 +189,8 @@ export function PathsPage({ section }: { section: string }) {
               </>}
               <td className="px-2 py-1"><PublicationHost server={server} overview={overview} vmReadable={vmReadable} /></td>
               {!overview && assetsReadable && <td className="whitespace-nowrap px-2 py-1"><HostSeverity server={server} vmReadable={vmReadable} /></td>}
-              {overview && index === 0 && <td rowSpan={span} className="p-2"><FirewallAccessCell item={item} /></td>}
+              {overview && index === 0 && <td rowSpan={span} className="p-2"><FirewallAccessCell item={item} overview /></td>}
+              {overview && index === 0 && <td rowSpan={span} className="p-2"><ScanFactoryPorts item={item} /></td>}
               {overview && index === 0 && <td rowSpan={span} className="p-2"><NetworkPathCell item={item} /></td>}
               {overview && index === 0 && <td rowSpan={span} className="p-2">
                 <DestinationServers item={item} vmReadable={vmReadable} />

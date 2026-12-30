@@ -128,6 +128,14 @@ def service_query(query: str) -> tuple[str | None, int | None]:
     return (parts[0] if len(parts) == 2 else None, port) if port and 1 <= port <= 65535 else (None, None)
 
 
+def transport_name(value: object) -> str:
+    """Normalise explicit IP protocol names/numbers without inferring them from a port."""
+    if type(value) not in (int, str):
+        return ''
+    text = str(value).strip().lower()
+    return {'6': 'tcp', '17': 'udp', '1': 'icmp', '58': 'icmp6', 'icmpv6': 'icmp6'}.get(text, text)
+
+
 def port_ranges(value: Any) -> list[tuple[int, int]] | None:
     if not isinstance(value, str):
         return None

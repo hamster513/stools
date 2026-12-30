@@ -3,7 +3,7 @@ from ipaddress import ip_interface
 
 from sqlalchemy import text
 
-from api.modules.radar.paths import port_ranges
+from api.modules.radar.paths import port_ranges, transport_name
 
 
 def grouped_page(db, prefix, clause, params, order, server_groups, select_servers, clustered):
@@ -65,7 +65,7 @@ def _summarize(key, rows):
     for row in rows:
         pub = row['publication']
         route = (_address(pub.get('external')), _address(pub.get('internal')),
-                 str(pub.get('protocol') or '').lower().strip(), _ports(pub.get('ports')))
+                 transport_name(pub.get('protocol')), _ports(pub.get('ports')))
         if route not in mappings:
             mappings[route] = {'publication': dict(zip(('external', 'internal', 'protocol', 'ports'), route)), 'sources': {}}
         sources = mappings[route]['sources']

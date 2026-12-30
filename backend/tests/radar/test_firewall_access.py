@@ -290,3 +290,25 @@ def test_incomplete_order_or_rule_export_never_proves_access():
     fw['rules'][1]['position'] = 2
     fw['rules_meta']['incomplete_reasons'] = ['rule_details_not_collected']
     assert check(fw)['status'] == 'unknown'
+
+
+@pytest.mark.parametrize('protocol', ['TCP', ' tcp ', '6', 6])
+def test_service_transport_keeps_declared_ports(protocol):
+    service = {'id': 'https', 'kind': 'service', 'type': 'service', 'protocol': protocol, 'complete': True,
+               'source_ports': {'any': True}, 'destination_ports': {'any': False, 'ranges': [[443, 443]]}}
+    fw = policy([rule('web', 1, 'allow', service=cell(ref('https'))), rule('rest', 2, 'deny')], objects=[service])
+    segments = check(fw, dict(PUB, protocol='any', ports='any'))['segments']
+    assert [(s['protocol'], s['ports'], s['status']) for s in segments] == [
+        ('tcp', '1-442', 'blocked'), ('tcp', '443', 'all'), ('tcp', '444-65535', 'blocked'),
+        ('udp', '1-65535', 'blocked'), ('other', '—', 'blocked')]
+
+
+@pytest.mark.parametrize('protocol', ['UDP', '17', 17])
+def test_publication_udp_uses_its_own_transport(protocol):
+    svc = {'id': 'dns', 'kind': 'service', 'type': 'service', 'protocol': protocol, 'complete': True,
+           'source_ports': {'any': True}, 'destination_ports': {'any': False, 'ranges': [[53, 53]]}}
+    fw = policy([rule('dns', 1, 'allow', service=cell(ref('dns')))], objects=[svc])
+    s, = check(fw, dict(PUB, protocol=protocol, ports='53'))['segments']
+    assert s['protocol'] == 'udp' and s['status'] == 'all'
+    svc['protocol'] = 'unknown'
+    assert check(fw, dict(PUB, protocol='udp', ports='53'))['status'] == 'unknown'

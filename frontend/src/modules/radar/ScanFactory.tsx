@@ -12,7 +12,7 @@ import { dateText } from './api'
 const BASE = '/api/radar/scanfactory'
 const PAGE = 50
 interface Connection { url: string; project_id: string; enabled: boolean; api_token_set: boolean; generation: number }
-interface Hosts { items: string[]; total: number; hosts: number; project: string | null; imported_at: string | null; complete: boolean | null; exact_match: boolean }
+interface Hosts { open_port_count?: number; items: string[]; total: number; hosts: number; project: string | null; imported_at: string | null; complete: boolean | null; exact_match: boolean }
 
 function useHosts(q: string, offset = 0, limit = PAGE) {
   return useQuery({ queryKey: ['radar', 'scanfactory', 'hosts', q, offset, limit],
@@ -86,7 +86,8 @@ export function ScanFactoryPage() {
     {sync.data && <p role="status">Задача №{sync.data.run_id} в общей очереди. После завершения обновите список.</p>}
     {(sync.error || hosts.error) && <p role="alert">{(sync.error || hosts.error)?.message}</p>}
     {data && (data.imported_at ? <>
-      <p>Проект «{data.project}» · загружено {dateText(data.imported_at)} · уникальных IPv4 {data.hosts}</p>
+      <p>Проект «{data.project}» · загружено {dateText(data.imported_at)} · уникальных IPv4 {data.hosts} · подтверждённых портов {data.open_port_count ?? 0}</p>
+      {!data.open_port_count && <p className="text-text-secondary">В выгрузке нет сведений об открытых портах с указанием протокола. Наличие IP не подтверждает доступ к сервисам.</p>}
       {!data.complete && <p className="text-kind-2">Выгрузка неполная. За один сбор запрашивается до 2000 хостов.</p>}
       <input className={FIELD} aria-label="Поиск по IPv4" placeholder="Поиск по IPv4" value={q} onChange={e => { setQ(e.target.value); setOffset(0) }} />
       {data.items.length ? <ul className="divide-y divide-border">{data.items.map(ip => <li className="flex items-center gap-3 py-1" key={ip}><span className="font-mono">{ip}</span><DossierGraphLink value={ip} ipOnly /></li>)}</ul> : <p>{q ? 'Совпадений нет.' : 'В выбранном проекте нет активных нескрытых хостов.'}</p>}

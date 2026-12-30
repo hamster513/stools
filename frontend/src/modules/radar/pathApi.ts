@@ -15,8 +15,15 @@ export interface DestinationReason {
   code: 'variable' | 'invalid_target' | 'no_targets' | 'unknown_handler' | 'internal_route' | 'listener_protocol' | 'address_hint' | 'nat_port' | 'cycle' | 'catalog_limit'
   server: string; site: string; location: string; file: string; line: number; detail: string
 }
-export interface PublicationRow { firewall_access?: FirewallAccess; nginx_destination_reasons?: DestinationReason[]; nginx_destination_hosts?: DestinationHost[]; nginx_destinations?: string[]; nginx_incomplete?: boolean; servers?: PublicationServer[]; latest_check?: { id: number; request: PathRequest; verdict: string; finished_at: string; zone: string }; device_row_id: number; device_name: string; publication_index: number; publication: Record<string, unknown> }
+export interface ExternalObservation {
+  imported_at: string
+  complete: boolean | null
+  status: 'observed' | 'ip_only' | 'absent' | 'no_match' | 'unmatched'
+  ports: { protocol: 'tcp' | 'udp'; port: number; observed_at?: string }[]
+}
+export interface PublicationRow { scanfactory?: ExternalObservation; firewall_access?: FirewallAccess; nginx_destination_reasons?: DestinationReason[]; nginx_destination_hosts?: DestinationHost[]; nginx_destinations?: string[]; nginx_incomplete?: boolean; servers?: PublicationServer[]; latest_check?: { id: number; request: PathRequest; verdict: string; finished_at: string; zone: string }; device_row_id: number; device_name: string; publication_index: number; publication: Record<string, unknown> }
 export interface PublicationMapping {
+  scanfactory?: ExternalObservation
   publication: { external: string; internal: string; protocol: string; ports: string }
   sources: { device_row_id: number; publication_index: number; device_name: string; source_name: string; firewall_access?: FirewallAccess; reason_indices?: number[] }[]
 }
@@ -29,5 +36,5 @@ export const candidateKey = (items: Candidate[], total: number) => JSON.stringif
 
 export const overviewFields = [
   ['external_ip', 'Внешний адрес'], ['internal_ip', 'Внутренний адрес'], ['protocol_filter', 'Протокол'],
-  ['port_filter', 'Порт'], ['firewall', 'Firewall или кластер'], ['severity_filter', 'Критичность сервера'], ['firewall_access', 'Политика firewall'],
+  ['port_filter', 'Порт'], ['firewall', 'Firewall или кластер'], ['severity_filter', 'Критичность сервера'], ['firewall_access', 'Разрешено firewall'],
 ] as const

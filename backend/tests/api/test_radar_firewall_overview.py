@@ -84,3 +84,42 @@ def test_cluster_members_keep_distinct_firewall_decisions(inventory, db_session,
     access = auth_client.get(url, params={'with_checks': True}).json()
     assert access['total'] == 2
     assert {s['firewall_access']['ingress_status'] for s in access['items']} == {'unknown', 'inferred'}
+
+
+def test_external_observations_are_scoped_to_the_publication(inventory, db_session, client_as):
+    import json
+
+    from api.modules.radar import scanfactory
+    from api.platform.secret_fields import put_setting
+
+    _, _, _, _, device, _ = inventory
+    url = BASE + '/paths/publications'
+    who = client_as({'radar': 'read'})
+    pub = device.document['publications'][0]
+    assert 'scanfactory' not in who.get(url, params={'overview': True}).json()['items'][0]
+    device.document = {**device.document, 'publications': [
+        {**pub, 'protocol': 6}, {**pub, 'ports': '80'}, {**pub, 'external': '203.0.113.50'},
+        {**pub, 'external': '203.0.113.6'}, {**pub, 'protocol': 'any', 'ports': '53-80'},
+        {**pub, 'protocol': 'any', 'ports': 'any'}, {**pub, 'external': '203.0.113.0/24'}]}
+    saved = {'imported_at': '2026-12-21T00:00:00Z', 'complete': False, 'ips': ['203.0.113.5', '203.0.113.50'],
+             'port_observations': [{'ip': '203.0.113.5', 'protocol': 'tcp', 'port': 443},
+                                   {'ip': '203.0.113.5', 'protocol': 'udp', 'port': 53}]}
+    put_setting(db_session, scanfactory.SNAPSHOT, json.dumps(saved), None)
+    db_session.commit()
+    assert client_as({}).get(url, params={'overview': True}).status_code == 403
+    assert 'scanfactory' not in who.get(url).json()['items'][0]
+    numeric = who.get(url, params={'q': 'tcp/443', 'overview': True, 'protocol_filter': 'tcp'}).json()
+    assert any(item['publication_index'] == 0 for item in numeric['items'])
+    for mode in ('internal', 'server', None):
+        result = who.get(url, params={'overview': True, **({'group_by': mode} if mode else {})}).json()
+        rows = result['groups'][0]['mappings'] if mode else result['items']
+        observations = {(row['publication']['external'], row['publication']['ports']): row['scanfactory']
+                        for row in rows}
+        assert observations['203.0.113.5', '443']['ports'] == [{'protocol': 'tcp', 'port': 443}]
+        assert observations['203.0.113.5', '80']['status'] == 'no_match'
+        assert observations['203.0.113.50', '443']['status'] == 'ip_only'
+        assert observations['203.0.113.6', '443']['status'] == 'absent'
+        assert observations['203.0.113.5', '53-80']['ports'] == [{'protocol': 'udp', 'port': 53}]
+        assert len(observations['203.0.113.5', 'any']['ports']) == 2
+        assert observations['203.0.113.0/24', '443']['status'] == 'unmatched'
+        assert all(not o['complete'] for o in observations.values())

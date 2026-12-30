@@ -40,11 +40,13 @@ def upstream(monkeypatch):
     return hosts, requests
 
 
-def run_sync(client, session, expected='done'):
+def run_sync(client, session, expected='done', pending=None):
     queued = client.post(BASE + '/sync')
     assert queued.status_code == 202
     for _ in range(8):
         worker.dispatch(session)
+        if pending:
+            pending.pop(0)()
         session.expire_all()
         run = session.get(SyncRun, queued.json()['run_id'])
         if run.status in ('done', 'failed', 'partial'):
@@ -109,7 +111,9 @@ def test_http_errors_do_not_disclose_body_or_follow_redirect(status):
 
 def test_reconfiguration_during_import_rejects_old_result(auth_client, db_session, monkeypatch):
     auth_client.put(BASE + '/settings', json=FORM)
-    monkeypatch.setattr(collector_routes, 'spawn', lambda fn: fn())
+    # The worker must release DISPATCH_LOCK before a nested HTTP request can take its shared guard.
+    pending = []
+    monkeypatch.setattr(collector_routes, 'spawn', pending.append)
 
     def concurrent_change(cfg):
         changed = auth_client.put(BASE + '/settings', json={**FORM, 'enabled': False})
@@ -117,5 +121,32 @@ def test_reconfiguration_during_import_rejects_old_result(auth_client, db_sessio
         return {'project': 'Stale', 'ips': ['192.0.2.1'], 'complete': True}
 
     monkeypatch.setattr(sf, 'fetch', concurrent_change)
-    assert 'выключено' in run_sync(auth_client, db_session, 'failed')
+    assert 'выключено' in run_sync(auth_client, db_session, 'failed', pending)
     assert auth_client.get(BASE + '/hosts').json()['imported_at'] is None
+
+
+def test_scanfactory_retains_only_explicit_transport_port_observations(auth_client, db_session, upstream):
+    page, _ = upstream
+    page['items'] = [
+        {'ipv4': '192.0.2.1', 'ports': [
+            {'port': 80, 'protocol': 'tcp', 'state': 'closed'},
+            {'port': 81, 'protocol': 'tcp', 'state': 'filtered'},
+            {'port': 82, 'protocol': 'tcp'},
+            {'port': 83, 'state': 'open'},
+            {'port': 84, 'protocol': 'udp', 'state': 'open|filtered'},
+            {'port': 443, 'protocol': 'TCP', 'state': 'open', 'banner': 'not-for-storage',
+             'last_seen': '2026-12-29T10:00:00Z'}]},
+        {'ipv4': '192.0.2.1', 'open_ports': {'tcp': [443, -1, 0, 65536, True], 'udp': ['53']}},
+        {'ipv4': '192.0.2.11', 'open_ports': [80, '443', {'port': 80, 'protocol': 6, 'open': False}]},
+    ]
+    auth_client.put(BASE + '/settings', json=FORM)
+    run_sync(auth_client, db_session)
+    saved = sf.host_snapshot(db_session)
+    assert 'not-for-storage' not in json.dumps(saved)
+    assert saved['port_observations'] == [
+        {'ip': '192.0.2.1', 'protocol': 'tcp', 'port': 443, 'observed_at': '2026-12-29T10:00:00+00:00'},
+        {'ip': '192.0.2.1', 'protocol': 'udp', 'port': 53}]
+    assert auth_client.get(BASE + '/hosts').json()['open_port_count'] == 2
+    page['items'] = [{'ipv4': '192.0.2.1'}]
+    run_sync(auth_client, db_session)
+    assert sf.host_snapshot(db_session)['port_observations'] == []

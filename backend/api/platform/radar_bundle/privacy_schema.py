@@ -205,7 +205,10 @@ MANIFEST = fields(uid="bundle_id run_id", date="created_at started_at finished_a
     "domains": many("host"), "targets": many("url"), "reports": many("filename"),
     "scanner_sha256": {},  # The package does not carry source files or their hashes.
 }
-SCANFACTORY = fields(label="project", flag="complete", date="imported_at") | {"ips": many("ip")}
+SCANFACTORY = fields(label="project", flag="complete", date="imported_at") | {
+    "ips": many("ip"),
+    "port_observations": [{"ip": "ip", "port": "port", "observed_at": "date", "protocol": frozenset({"tcp", "udp"})}],
+}
 CLUSTERS = fields(integer="revision") | {"groups": many(fields(label="name") | {"members": many("uid")})}
 WEIGHTS = fields(number="prior_epss cvss_missing reach_unknown") | {
     "p_exdb": fields(number="remote webapps local hardware dos"),

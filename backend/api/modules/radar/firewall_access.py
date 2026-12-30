@@ -11,14 +11,19 @@ from ipaddress import IPv4Address, IPv4Network, summarize_address_range
 from itertools import pairwise
 from typing import Any, NamedTuple
 
-from api.modules.radar.paths import port_ranges, public_source, publication_interfaces
+from api.modules.radar.paths import (
+    port_ranges,
+    public_source,
+    publication_interfaces,
+    transport_name,
+)
 
 RangeSet = tuple[tuple[int, int], ...]
 IPV4 = ((0, 2**32 - 1),)
 PORTS = ((1, 65535),)
 MAX_PARTS = 4096
 MAX_WORK = 200_000
-ANALYSIS_VERSION = 2
+ANALYSIS_VERSION = 3
 
 
 class Match(NamedTuple):
@@ -242,7 +247,7 @@ class FirewallPolicy:
         elif proto is None and obj.get('type') in ('host', 'network', 'range'):
             value = _exact(_network(obj['value']))
         elif proto and obj.get('type') == 'service':
-            transport = obj.get('protocol')
+            transport = transport_name(obj.get('protocol'))
             if transport not in ('tcp', 'udp', 'ip', 'icmp', 'icmp6', 'sctp', 'gre', 'esp', 'ah') or (
                     proto == 'other' and transport not in ('tcp', 'udp', 'ip')):
                 value = Match((), PORTS, ('протокол сервиса не определён однозначно',))
@@ -346,7 +351,7 @@ class FirewallPolicy:
         if ports and len(ports) >= 64:
             result['reason'] = 'Экспорт NAT может обрезать список портов на 64 элементах.'
             return result
-        proto = pub.get('protocol')
+        proto = transport_name(pub.get('protocol'))
         if not ports or proto not in ('tcp', 'udp', 'any'):
             result['reason'] = 'Протокол или внешний порт публикации не определён.'
             return result

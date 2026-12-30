@@ -54,10 +54,10 @@ function ObjectRef({ item, catalog, parents }: { item: Ref; catalog: Map<string,
   const group = item.id ? catalog.get(item.id) : undefined
   if (!group) return <>{item.name ?? item.id} · нет описания объекта</>
   if (parents.includes(group.id)) return <>{group.name} · циклическая ссылка</>
-  return <details onToggle={e => setOpen(e.currentTarget.open)}><summary className="cursor-pointer text-primary">{group.name || group.protocol?.toUpperCase() || group.type || 'Объект'}</summary>
+  return <details onToggle={e => setOpen(e.currentTarget.open)}><summary className="cursor-pointer text-primary">{group.name || String(group.protocol ?? '').toUpperCase() || group.type || 'Объект'}</summary>
     {open && <div className="ml-2 border-l border-grid pl-2">
       {group.members ? <ul>{group.members.map((member, i) => <li key={i}><ObjectRef item={member} catalog={catalog} parents={[...parents, group.id]} /></li>)}</ul>
-        : group.protocol ? <p>{group.protocol.toUpperCase()} · порты источника {describePorts(group.source_ports)} · порты назначения {describePorts(group.destination_ports)}</p>
+        : group.protocol ? <p>{String(group.protocol).toUpperCase()} · порты источника {describePorts(group.source_ports)} · порты назначения {describePorts(group.destination_ports)}</p>
         : <p>{group.value ?? group.raw ?? 'Значение неизвестно'}</p>}
     </div>}
   </details>

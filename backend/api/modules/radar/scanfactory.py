@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from api.crypto import SecretUnreadable, decrypt, encrypt
 from api.db.models import AppSetting
 from api.jobs import JobCancelled, JobHandle
+from api.modules.radar.observed_ports import Endpoint, collect_open_ports
 from api.outbound_proxy import load_proxy
 from api.platform.secret_fields import put_setting
 from api.settings import get_settings
@@ -162,16 +163,24 @@ def fetch(cfg: dict[str, Any], limit: int = HOST_LIMIT) -> dict[str, Any]:
     if not isinstance(items, list) or len(items) > limit:
         raise ScanFactoryError('Неожиданный формат списка хостов ScanFactory')
     addresses: set[ipaddress.IPv4Address] = set()
+    observations: dict[Endpoint, str | None] = {}
     for host in items:
         if not isinstance(host, dict) or not isinstance(host.get('ipv4'), str):
             raise ScanFactoryError('В записи хоста ScanFactory отсутствует IPv4')
         try:
-            addresses.add(ipaddress.IPv4Address(host['ipv4']))
+            address = ipaddress.IPv4Address(host['ipv4'])
+            addresses.add(address)
         except ValueError:
             raise ScanFactoryError('Запись хоста ScanFactory содержит некорректный IPv4') from None
+        collect_open_ports(str(address), host, observations)
+        if len(observations) > 100_000:
+            raise ScanFactoryError('В проекте ScanFactory больше 100 000 открытых портов. Сузьте выборку проекта.')
     total = data.get('total')
     complete = (len(items) == total if type(total) is int else len(items) < limit)
-    return {'project': info['name'][:256], 'ips': [str(ip) for ip in sorted(addresses)], 'complete': complete}
+    return {'project': info['name'][:256], 'ips': [str(ip) for ip in sorted(addresses)], 'complete': complete,
+            'port_observations': [{'ip': ip, 'protocol': proto, 'port': port,
+                                   **({'observed_at': stamp} if stamp else {})}
+                                  for (ip, proto, port), stamp in sorted(observations.items())]}
 
 
 def synchronize(db: Session, handle: JobHandle) -> dict[str, Any]:
@@ -200,4 +209,5 @@ def inventory(db: Session, query: str, offset: int, limit: int) -> dict[str, Any
     matches = [ip for ip in ips if query in ip]
     return {'items': matches[offset:offset + limit], 'total': len(matches), 'hosts': len(ips),
             'project': snapshot.get('project'), 'imported_at': snapshot.get('imported_at'),
-            'complete': snapshot.get('complete'), 'exact_match': query in ips}
+            'complete': snapshot.get('complete'), 'exact_match': query in ips,
+            'open_port_count': len(snapshot.get('port_observations', []))}
