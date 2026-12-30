@@ -322,6 +322,27 @@ def test_real_client_contract_feeds_atomic_sync(auth_client, db_session, monkeyp
     assert service.synchronize(db_session)['unchanged']
     assert len(requested) == 2 and all(path.endswith('/snapshot-set') for path in requested)
 
+    # A previous algorithm already stored ingress. A failed refresh must roll back even after the writes.
+    saved.data = {**access, 'analysis_version': 1, 'status': 'unknown', 'segments': []}
+    saved.status = 'unknown'
+    db_session.commit()
+    requested.clear()
+    with monkeypatch.context() as patch:
+        save = service.save_assessments
+
+        def fail_after_write(*args):
+            save(*args)
+            raise RuntimeError('simulated failure')
+
+        patch.setattr(service, 'save_assessments', fail_after_write)
+        with pytest.raises(RuntimeError, match='simulated failure'):
+            service.synchronize(db_session)
+    assert auth_client.get(url).json()['firewall_access']['analysis_version'] == 1
+    assert not service.synchronize(db_session)['unchanged']
+    assert auth_client.get(url).json()['firewall_access'] == access
+    assert access['analysis_version'] > 1 and service.synchronize(db_session)['unchanged']
+    assert len(requested) == 3 and all(path.endswith('/snapshot-set') for path in requested)
+
 
 @pytest.mark.parametrize('missing', [403, 404])
 def test_firewall_upgrade_enriches_existing_device_without_nat_reload(auth_client, db_session, fake, missing):

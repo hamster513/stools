@@ -141,11 +141,13 @@ NETTRACE_DOCUMENT = {
     "device": DEVICE, "interfaces": many(INTERFACE), "rules": many(NAT_RULE), "publications": many(PUBLICATION),
     "interfaces_meta": META, "rules_meta": META, "publications_meta": META, "firewall": FIREWALL,
 }
-ACCESS_RULE = fields(uid="rule_id policy_id", label="name layer", numberlabel="number")
-ACCESS_SEGMENT = {"protocol": PROTOCOL, "status": STATUS, "ports": "service", "sources": many("network"),
-                  "exclusions": many("network"), "rule_ids": many("uid"), "reasons": many("text"),
-                  "rules": many(ACCESS_RULE)}
-ACCESS = fields(text="reason", label="package", uid="snapshot_id", date="collected_at") | {
+ACCESS_RULE = fields(uid="rule_id policy_id", label="name layer", numberlabel="number") | {"action": ACTION}
+ACCESS_SEGMENT = {
+    "protocol": PROTOCOL, "status": STATUS, "ports": "service",
+    **{key: many("network") for key in ("sources", "exclusions", "uncertain_sources", "uncertain_exclusions")},
+    "rule_ids": many("uid"), "reasons": many("text"), "rules": many(ACCESS_RULE),
+}
+ACCESS = fields(integer="analysis_version", text="reason", label="package", uid="snapshot_id", date="collected_at") | {
     "status": STATUS, "segments": many(ACCESS_SEGMENT), "interfaces": many("iface"),
     "ingress_status": one_of("explicit inferred ambiguous unknown"),
     "snapshot": SNAPSHOT, "policy_source": SNAPSHOT,

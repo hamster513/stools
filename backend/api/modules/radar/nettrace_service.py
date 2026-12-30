@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from api.crypto import decrypt
 from api.jobs import JobCancelled, JobHandle
-from api.modules.radar.firewall_access import FirewallPolicy
+from api.modules.radar.firewall_access import ANALYSIS_VERSION, FirewallPolicy
 from api.modules.radar.firewall_store import save_assessments, save_firewall
 from api.modules.radar.models import (
     FirewallEntry,
@@ -150,9 +150,11 @@ def _assessments(doc: dict, fw: dict) -> list[dict]:
 
 
 def _refresh_legacy_access(db: Session, snapshot_id: int) -> bool:
-    """Re-evaluate pre-split decisions once, from the same immutable catalogue."""
+    """Re-evaluate outdated decisions once, from the same immutable catalogue."""
     old = select(PublicationAccess.device_row_id).where(
-        PublicationAccess.device_row_id == NettraceDevice.id, PublicationAccess.data['ingress_status'].as_string().is_(None))
+        PublicationAccess.device_row_id == NettraceDevice.id,
+        PublicationAccess.data['ingress_status'].as_string().is_(None)
+        | PublicationAccess.data['analysis_version'].as_string().is_distinct_from(str(ANALYSIS_VERSION)))
     devices = db.scalars(select(NettraceDevice).where(
         NettraceDevice.snapshot_id == snapshot_id, old.exists(),
         NettraceDevice.document['firewall']['status'].as_string() == 'ok').execution_options(yield_per=1))

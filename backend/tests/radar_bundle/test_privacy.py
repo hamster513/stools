@@ -173,6 +173,10 @@ def test_firewall_policy_and_path_ids_use_one_map(masker):
     source_result = check(policy, rule, nat, pub, interface)
     saved = checked(masker, "radar_publication_access", {"status": "subset", "data": source_result})
     assert saved["data"]["ingress_status"] == "explicit"
+    assert saved["data"]["analysis_version"] == source_result["analysis_version"]
+    conditional = check(policy, rule | {"conditions": [{"type": "identity"}]}, nat, pub, interface)
+    masked = checked(masker, "radar_publication_access", {"status": "unknown", "data": conditional})
+    assert masked["data"]["segments"][0]["uncertain_sources"] == [masker.network("8.4.3.0/24")]
     assert saved["data"]["interfaces"] == [device["document"]["interfaces"][0]["name"]]
     pol = checked(masker, "radar_firewall_entry", {"kind": "policy", "ref": policy["id"], "data": policy})
     r = checked(masker, "radar_firewall_entry", {"kind": "rule", "ref": rule["rule_id"], "data": rule})

@@ -1,31 +1,52 @@
 import { useState } from 'react'
 import { dateText } from './api'
 import { Link } from '@/lib/router'
-import { accessLabels, firewallRulesUrl, ingressLabels, type FirewallAccess, type FirewallStatus } from './firewall'
+import { accessLabels, actionNames, firewallRulesUrl, groupSegments, ingressLabels, type FirewallAccess, type FirewallStatus } from './firewall'
 import type { PublicationGroup, PublicationRow } from './pathApi'
 
 const accessColors: Record<FirewallStatus, string> = {
   all: 'text-kind-1', subset: 'text-kind-2', blocked: 'text-text', unknown: 'text-text-secondary',
 }
 
+function describeSources(sources: string[], exclusions?: string[]) {
+  const list = sources.map(v => v === '0.0.0.0/0' ? 'Все внешние IPv4' : v).join(', ')
+  return exclusions?.length ? list + ', кроме ' + exclusions.join(', ') : list
+}
+
 export function FirewallEvidence({ access, device }: { access?: FirewallAccess; device: number }) {
   const collected = access?.collected_at ?? access?.snapshot?.collected_at
   const policy = access?.package ?? access?.policy_source?.name
+  const mixed = new Set(access?.segments?.map(segment => segment.status)).size > 1
   return <div className="space-y-1 break-words">
     {(collected || policy) && <p className="text-text-secondary">{[policy && 'Пакет ' + policy, collected && 'Снимок ' + dateText(collected)].filter(Boolean).join(' · ')}</p>}
     {access?.reason ? <p>{access.reason}</p> : !access && <p>В сохранённой выгрузке отсутствует анализ правил firewall.</p>}
-    {access?.segments?.map((segment, i) => <div className="border-l border-grid pl-2" key={i}>
-      <p className="font-medium">{segment.protocol === 'other' ? 'Другие IP-протоколы' : segment.protocol.toUpperCase() + '/' + segment.ports} · {segment.status === 'subset' ? 'Часть внешних источников' : accessLabels[segment.status]}</p>
-      {!!segment.sources.length && <p>Источники · {segment.sources.map(v => v === '0.0.0.0/0' ? 'Все внешние IPv4' : v).join(', ')}</p>}
-      {!!segment.exclusions.length && <p>Исключения · {segment.exclusions.join(', ')}</p>}
-      {segment.reasons.map(r => <p key={r}>{r}</p>)}
-      {!!segment.rule_ids.length && <div className="space-y-0.5">{segment.rule_ids.map(id => {
-        const rule = segment.rules?.find(r => r.rule_id === id)
-        return <div key={id}><Link to={firewallRulesUrl(device, id)} className="break-words text-primary underline">
-          {rule ? [rule.layer, rule.number && '№' + rule.number, rule.name || rule.rule_id].filter(Boolean).join(' · ') : 'Правило ' + id}
-        </Link></div>
-      })}</div>}
-    </div>)}
+    {access?.segments?.length && !access.analysis_version
+      ? <p className="text-kind-2">Старая оценка. Для пересчёта запустите синхронизацию NetTrace.</p> : null}
+    {groupSegments(access?.segments ?? []).map(({ segment, services }, i) => <details className="rounded border border-grid p-2" key={i}>
+      <summary className="cursor-pointer rounded-sm focus-visible:outline">
+        <span className="font-medium">{services.join(' · ')}</span>
+        {mixed && <span className={'block ' + accessColors[segment.status]}>
+          {segment.status === 'subset' ? 'Часть внешних источников' : accessLabels[segment.status]}
+        </span>}
+        {!!segment.rule_ids.length && <span className="block text-primary">
+          {segment.rules?.length && segment.rules.length <= 6 && segment.rules.every(rule => rule.number)
+            ? segment.rules.map(rule => '№' + rule.number).join(' → ') : 'Правил в расчёте · ' + segment.rule_ids.length}
+        </span>}
+      </summary>
+      <div className="mt-2 space-y-1">
+        {segment.reasons.map(r => <p key={r}>{r}</p>)}
+        {!!segment.sources.length && <p>Разрешено · {describeSources(segment.sources, segment.exclusions)}</p>}
+        {!!segment.uncertain_sources?.length && <p className="text-kind-2">Спорные источники · {describeSources(segment.uncertain_sources, segment.uncertain_exclusions)}</p>}
+        {segment.status === 'unknown' && !!segment.uncertain_sources?.length &&
+          <p>Если условие не выполнено, решение зависит от следующего правила или действия слоя по умолчанию.</p>}
+        {segment.rule_ids.map(id => {
+          const rule = segment.rules?.find(r => r.rule_id === id)
+          return <div key={id}><Link to={firewallRulesUrl(device, id)} className="break-words text-primary underline">
+            {rule ? [rule.layer, rule.number && '№' + rule.number, rule.name || rule.rule_id, rule.action && actionNames[rule.action]].filter(Boolean).join(' · ') : 'Правило ' + id}
+          </Link></div>
+        })}
+      </div>
+    </details>)}
     <Link className="inline-block py-1 text-primary underline" to={firewallRulesUrl(device)}>Правила устройства</Link>
   </div>
 }
@@ -44,7 +65,7 @@ function MappingEvidence({ group, path = false }: { group: PublicationGroup; pat
     {m.sources.map(s => <div key={s.device_row_id + '/' + s.publication_index} className="space-y-1 border-l border-grid pl-2">
       <Link className="break-words text-primary underline" to={`/radar/access/${s.device_row_id}/${s.publication_index}`}>{s.source_name} · запись {s.publication_index + 1}</Link>
       {path ? <IngressEvidence access={s.firewall_access} /> : <>
-        <p>{accessLabels[s.firewall_access?.status ?? 'unknown']}</p>
+        {(group.mappings.length > 1 || m.sources.length > 1) && <p>{accessLabels[s.firewall_access?.status ?? 'unknown']}</p>}
         <FirewallEvidence device={s.device_row_id} access={s.firewall_access} />
       </>}
     </div>)}

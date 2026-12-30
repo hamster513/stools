@@ -156,7 +156,7 @@ def test_unresolved_interface_condition_preserves_rule_and_other_service_decisio
     assert result['status'] == result['ingress_status'] == 'unknown'
     denied, uncertain = result['segments']
     assert denied['status'] == 'blocked' and denied['rule_ids'] == ['other']
-    assert uncertain['status'] == 'unknown' and uncertain['rule_ids'] == ['conditional']
+    assert uncertain['status'] == 'unknown' and uncertain['rule_ids'] == ['conditional', 'other']
     assert uncertain['reasons'] and not uncertain['sources']
 
 
@@ -186,3 +186,107 @@ def test_unspecified_ingress_uses_published_ip_observation_or_reports_unknown():
     assert check(fw, dict(pub, external='10.0.0.2'), interfaces=[lan, internet])['ingress_status'] == 'unknown'
     assert check(fw, dict(pub, external='8.8.4.4'), interfaces=[lan, internet])['ingress_status'] == 'unknown'
     assert check(fw, pub, interfaces=[dict(lan, network='203.0.113.2/24'), internet])['ingress_status'] == 'unknown'
+
+
+@pytest.mark.parametrize(('action', 'verdict'), [('allow', 'all'), ('deny', 'blocked'), ('reject', 'blocked')])
+def test_alternative_rules_agree(action, verdict):
+    maybe = rule('maybe', 1, action, conditions=[{'type': 'other'}], complete=False)
+    result = check(policy([maybe, rule('fallback', 2, action)]))
+    assert result['status'] == verdict
+    assert result['segments'][0]['rule_ids'] == ['maybe', 'fallback']
+    assert not result['segments'][0]['reasons']
+
+
+def test_partially_known_group_preserves_sources_and_reverses_bounds_on_negation():
+    group = {'id': 'clients', 'kind': 'network', 'type': 'group', 'complete': False,
+             'members': [{'kind': 'literal', 'value': '8.8.8.0/24'}, ref('missing')]}
+    allow = rule('clients', 1, 'allow', source=cell(ref('clients')), complete=False,
+                 incomplete_reasons=['unresolved_reference'])
+    fw = policy([allow, rule('fallback', 2, 'deny')], objects=[group])
+    segment, = check(fw)['segments']
+    assert segment['status'] == 'unknown'
+    assert segment['sources'] == segment['uncertain_exclusions'] == ['8.8.8.0/24']
+    assert 'источник' in segment['reasons'][0] and 'ссылк' in segment['reasons'][0]
+    allow['source']['negated'] = True
+    segment, = check(fw)['segments']
+    assert not segment['sources'] and segment['uncertain_exclusions'] == ['8.8.8.0/24']
+    allow['source'] = {'any': False, 'negated': False, 'items': [], 'complete': False}
+    assert check(fw)['status'] == 'unknown'
+
+
+def test_conditional_jump_and_ordered_layer():
+    layers = [layer('main', 1), layer('nested'), layer('second', 2)]
+    rules = [rule('jump', 1, 'jump', target_policy_id='nested', conditions=[{'type': 'other'}]),
+             rule('child', 1, 'allow', 'nested', parent_rule_id='jump'),
+             rule('fallback', 2, 'deny'), rule('last', 1, 'deny', 'second')]
+    assert check(policy(rules, layers))['status'] == 'blocked'
+    rules[-1]['action'] = 'allow'
+    assert check(policy(rules, layers))['status'] == 'unknown'
+    rules[1]['action'] = 'deny'
+    assert check(policy(rules, layers))['status'] == 'blocked'
+
+
+def test_unknown_action_order_and_analysis_limits(monkeypatch):
+    fw = policy([rule('a', 1, 'unknown'), rule('b', 2, 'allow')])
+    assert check(fw)['status'] == 'unknown'
+    fw['rules'][0].update(action='allow', position=2)
+    assert 'порядок' in check(fw)['reason']
+    fw['rules'][0]['position'] = 1
+    monkeypatch.setattr('api.modules.radar.firewall_access.MAX_WORK', 1)
+    assert 'предел' in check(fw)['reason']
+
+
+def test_nine_service_intervals_keep_the_actual_alternatives():
+    def service(uid, proto, *ports):
+        return {'id': uid, 'kind': 'service', 'type': 'service', 'protocol': proto, 'complete': True,
+                'source_ports': {'any': True},
+                'destination_ports': {'any': False, 'ranges': [[p, p] for p in ports]}}
+
+    objects = [service('admin', 'tcp', 22, 443), service('monitor', 'udp', 161), service('extra', 'icmp')]
+    bad = {'complete': False, 'conditions': [{'type': 'other'}], 'destination': cell({'kind': 'unsupported'}),
+           'incomplete_reasons': ['unsupported_condition', 'unsupported_object']}
+    rules = [rule('a', 3, 'allow', service=cell(ref('admin'), ref('extra')), **bad),
+             rule('b', 4, 'allow', service=cell(ref('monitor')), **bad),
+             rule('c', 11, 'deny', **bad), rule('fallback', 15, 'deny')]
+    pub = dict(PUB, protocol='any', ports='any')
+    fw = policy(rules, objects=objects)
+    segments = check(fw, pub)['segments']
+    assert [(s['protocol'], s['ports']) for s in segments] == [
+        ('tcp', '1-21'), ('tcp', '22'), ('tcp', '23-442'), ('tcp', '443'), ('tcp', '444-65535'),
+        ('udp', '1-160'), ('udp', '161'), ('udp', '162-65535'), ('other', '—')]
+    for s, first in zip(segments, 'cacaccbca', strict=True):
+        assert s['status'] == ('blocked' if first == 'c' else 'unknown')
+        assert s['rule_ids'][0] == first and s['rule_ids'][-1] == 'fallback'
+        assert 'unsupported_' not in str(s['reasons'])
+    rules[-1]['action'] = 'allow'
+    assert all(s['status'] == 'unknown' for s in check(fw, pub)['segments'])
+    for row in rules[:3]:
+        row['destination'] = cell('192.0.2.1')
+    assert check(fw, pub)['status'] == 'all'
+
+
+def test_service_group_and_negative_source_port_bounds():
+    web = {'id': 'web', 'kind': 'service', 'type': 'service', 'protocol': 'tcp', 'complete': True,
+           'source_ports': {'any': True}, 'destination_ports': {'any': False, 'ranges': [[443, 443]]}}
+    restricted = {**web, 'id': 'restricted', 'source_ports': {'any': False, 'ranges': [[555, 555]]},
+                  'destination_ports': {'any': False, 'ranges': [[444, 444]]}}
+    group = {'id': 'mixed', 'type': 'group', 'kind': 'service', 'complete': True,
+             'members': [ref('web'), ref('restricted')]}
+    allow = rule('a', 1, 'allow', service=cell(ref('mixed'), negated=True))
+    fw = policy([allow], objects=[web, restricted, group])
+    pub = dict(PUB, ports='442-445')
+    assert [s['status'] for s in check(fw, pub)['segments']] == ['all', 'blocked', 'unknown', 'all']
+    group['members'].append(ref('missing'))
+    allow['service']['negated'] = False
+    result = check(fw, pub)
+    assert [(s['ports'], s['status']) for s in result['segments']] == [
+        ('442', 'unknown'), ('443', 'all'), ('444-445', 'unknown')]
+
+
+def test_incomplete_order_or_rule_export_never_proves_access():
+    fw = policy([rule('a', 1, 'allow'), rule('b', 2, 'deny')])
+    fw['rules'][1]['position'] = '2'
+    assert 'порядок' in check(fw)['reason']
+    fw['rules'][1]['position'] = 2
+    fw['rules_meta']['incomplete_reasons'] = ['rule_details_not_collected']
+    assert check(fw)['status'] == 'unknown'
